@@ -319,7 +319,7 @@ export default { useFocusEffect, router, Link, useLocalSearchParams };
   }
 
   // 依赖：useOwnerKey（真实源码，新旧一致，只读）
-  place(path.join(repoRoot, 'src/hooks/useOwnerKey.js'), 'src/hooks/useOwnerKey.js');
+  place(path.join(repoRoot, 'src/hooks/useOwnerKey.ts'), 'src/hooks/useOwnerKey.js');
 
   // R5 已迁移的 Health 共享依赖（新旧一致）
   const SHARED = [

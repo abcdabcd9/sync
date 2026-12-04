@@ -313,14 +313,14 @@ export default { Platform, AppState };
     fs.writeFileSync(dst, code);
   };
   // 被测真实源码
-  copy('src/hooks/useOwnerKey.js');
+  copy('src/hooks/useOwnerKey.js', 'src/hooks/useOwnerKey.ts');
   // useSyncRoom：沙箱路径保持 .js，源码取自迁移后的 .ts（P1.4 R5）
   copy('src/hooks/useSyncRoom.js', 'src/hooks/useSyncRoom.ts');
   // useCinema：沙箱路径保持 .js，源码取自迁移后的 .tsx
   copy('src/hooks/useCinema.js', 'src/hooks/useCinema.tsx');
   // useCinema.tsx 依赖有界解耦出的纯函数模块（真实源码）
   copy('src/hooks/cinema/videoSource.ts');
-  copy('src/hooks/browser/watchHistoryLogic.js');
+  copy('src/hooks/browser/watchHistoryLogic.ts');
   copy('src/constants/browser/index.ts');
   // useChatMessages / useChatList：沙箱路径保持 .js，源码取自迁移后的 .ts（P1.4 R6）
   copy('src/hooks/chat/useChatMessages.js', 'src/hooks/chat/useChatMessages.ts');

@@ -50,7 +50,7 @@ export interface BrowserNavigationState {
 }
 
 /** 影院投屏命令（来自 useSyncRoom.emitCommand）。 */
-export type EmitCommand = (type: string, time?: number, url?: string | null) => void;
+export type EmitCommand = (type: 'PLAY', time?: number, url?: string | null) => void;
 
 /** 影院加载片源（来自 useCinema.loadUrl）。 */
 export type LoadUrl = (url: string, pageUrl?: string | null) => void;

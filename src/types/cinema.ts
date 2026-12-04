@@ -17,7 +17,7 @@
  */
 
 /** 播放控制指令类型（`useCinema` 实际 emit / 消费） */
-export type PlaybackCommandType = 'PLAY' | 'PAUSE' | 'FORCE_SYNC' | 'AUTO_SYNC';
+export type PlaybackCommandType = 'PLAY' | 'PAUSE' | 'FORCE_SYNC' | 'AUTO_SYNC' | 'SEEK';
 
 /**
  * `sync_command` 广播载荷。

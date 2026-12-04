@@ -703,7 +703,7 @@ test('AC-B3-05 源码契约 useHealthData 订阅 effect 依赖包含 authEpoch �
 // AC-B3-06：源码契约 —— bind_partner 页面级异步回调必须做身份快照校验
 // ---------------------------------------------------------------------------
 test('AC-B3-06 源码契约 bind_partner 页面级异步回调做身份快照校验', () => {
-  const src = fs.readFileSync(path.join(repoRoot, 'src/app/bind_partner.js'), 'utf8');
+  const src = fs.readFileSync(path.join(repoRoot, 'src/app/bind_partner.tsx'), 'utf8');
   assert.match(
     src,
     /import React,\s*\{\s*useState,\s*useEffect,\s*useRef,\s*useCallback\s*\}\s*from 'react'/,
@@ -808,12 +808,16 @@ test('源码契约 useHealthCloud 全路径纳入 authEpoch 闸门', () => {
 // L4 boundary probes — run the actual bind_partner component logic with JSX rendering
 // replaced by a state snapshot. The production async handlers and their awaits stay intact.
 function makePartnerPageHarness(options = {}) {
-  const source = fs.readFileSync(path.join(repoRoot, 'src/app/bind_partner.js'), 'utf8');
+  const source = fs.readFileSync(path.join(repoRoot, 'src/app/bind_partner.tsx'), 'utf8');
   const start = source.indexOf('export default function BindPartnerScreen() {');
   const stop = source.indexOf('  return (\n    <SafeAreaView', start);
   assert.ok(start >= 0 && stop > start, 'expected component source shape');
-  const runnable = source.slice(start, stop).replace('export default function', 'function') +
+  const typed = source.slice(start, stop).replace('export default function', 'function') +
     '  return {friends, boundPartnerId, loading, visibleFriends, visibleBoundPartnerId, visibleLoading, stateIsCurrentOwner, handleBindPartner, handleUnbind};\n}';
+  const runnable = ts.transpileModule(typed, {
+    fileName: 'bind_partner.ts',
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText;
   const slots = [];
   let cursor = 0;
   let effects = [];

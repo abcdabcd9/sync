@@ -1,3 +1,4 @@
+import type { LocalChatMessage } from './useChatMessages';
 // --- START OF FILE src/hooks/chat/useMediaUpload.ts ---
 import { useState, useCallback, useRef } from 'react';
 import { Platform } from 'react-native';
@@ -32,7 +33,7 @@ export interface MediaUploadUser {
 export interface MediaUploadOptions {
   targetId: string | null | undefined;
   user: MediaUploadUser | null | undefined;
-  saveAndSend: (msg: Record<string, unknown>) => void;
+  saveAndSend: (msg: LocalChatMessage) => void;
   patchMessage?: (id: string, patch: Record<string, unknown>) => void;
   deleteMessage?: (id: string) => void;
 }

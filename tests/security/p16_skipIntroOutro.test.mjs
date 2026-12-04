@@ -2,7 +2,7 @@
 // ============================================================================
 // Sync Cinema V1.2 — 自定义跳过片头（手动）/ 片尾 契约测试
 //
-// 覆盖 src/hooks/browser/skipIntroOutroLogic.js 的全部纯函数，
+// 覆盖 src/hooks/browser/skipIntroOutroLogic.ts 的全部纯函数，
 // 对应任务书要求的 16 项必要测试（纯逻辑层）：
 //   P16-01 片头自由输入（分钟+秒）→ 正确换算为秒
 //   P16-02 片尾自由输入（分钟+秒）→ 正确换算为秒
@@ -33,7 +33,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../..');
-const logicPath = path.join(repoRoot, 'src/hooks/browser/skipIntroOutroLogic.js');
+const logicPath = path.join(repoRoot, 'src/hooks/browser/skipIntroOutroLogic.ts');
 
 const L = await import(pathToFileURL(logicPath).href);
 

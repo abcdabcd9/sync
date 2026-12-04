@@ -3,7 +3,7 @@
 // P0.3 真机验收缺陷 iOS-02 — 退出登录 / 无会话冷启动白屏回归测试
 //
 // 背景（只读诊断结论）：
-//   旧实现 `src/app/_layout.js` 中，路由守卫与白屏分支共用同一个前置条件
+//   旧实现 `src/app/_layout.tsx` 中，路由守卫与白屏分支共用同一个前置条件
 //   `isInitialized`（来自 useHealthData → useHealthStorage.isLoaded）：
 //     · 路由守卫：`if (isAuthLoading || !isInitialized) return;` → 未登录时
 //       `isInitialized` 恒为 false，守卫永远提前 return，永不跳 /auth；
@@ -36,6 +36,8 @@
 //   - 退出码：0 全部通过；1 存在失败。
 // ============================================================================
 import test from 'node:test';
+import { createRequire } from 'node:module';
+const ts = createRequire(import.meta.url)('typescript');
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -43,7 +45,7 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../..');
-const layoutPath = path.join(repoRoot, 'src/app/_layout.js');
+const layoutPath = path.join(repoRoot, 'src/app/_layout.tsx');
 
 /**
  * 从 `_layout.js` 源码中静态提取纯函数 `computeAuthRedirect` 并求值。
@@ -100,7 +102,11 @@ function extractComputeAuthRedirect(src) {
 }
 
 const src = fs.readFileSync(layoutPath, 'utf8');
-const computeAuthRedirect = extractComputeAuthRedirect(src);
+const layoutJs = ts.transpileModule(src, {
+  fileName: layoutPath,
+  compilerOptions: { jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+}).outputText;
+const computeAuthRedirect = extractComputeAuthRedirect(layoutJs);
 
 // ---------------------------------------------------------------------------
 // 前置：纯函数必须存在（修复前此处即失败 → 先红）

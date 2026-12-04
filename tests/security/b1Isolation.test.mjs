@@ -601,8 +601,8 @@ process.stdout.write(JSON.stringify({ matchedForA, matchedForB, matchedForNull }
     assert.deepEqual(out.matchedForNull, [], '无 userId 时不得匹配任何 key');
 
     // 静态核验：security.js 必须使用 isCurrentUserV2Key 精确匹配，且旧全局 key 仍在白名单
-    const sec = fs.readFileSync(path.join(repoRoot, 'src/app/settings/security.js'), 'utf8');
-    assert.match(sec, /const isCurrentUserV2Key = \(key, userId\) =>/, 'security.js 必须定义精确匹配函数');
+    const sec = fs.readFileSync(path.join(repoRoot, 'src/app/settings/security.tsx'), 'utf8');
+    assert.match(sec, /const isCurrentUserV2Key = \(key: string, userId: string\) =>/, 'security.js 必须定义精确匹配函数');
     assert.match(sec, /USER_SCOPED_V2_KEY_PREFIXES\.some\(\(p\) => key\.startsWith\(p\)\)[\s\S]*?!isCurrentUserV2Key\(key, userId\)/, 'security.js 必须对 V2 key 做精确匹配守卫');
     assert.match(sec, /'@water', '@meals', '@maxWater', '@motto', '@mealGuides'/, '旧全局健康 key 必须仍在全局白名单');
     assert.match(sec, /'@browser_bookmarks', '@browser_history'/, '旧全局浏览器 key 必须仍在全局白名单');

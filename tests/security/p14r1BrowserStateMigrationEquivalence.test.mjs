@@ -357,8 +357,8 @@ export default AsyncStorage;
   //    import watchHistoryLogic（createResumeTaskId / RESUME_TASK_STATUS）以生成
   //    续播任务 ID。该模块为纯逻辑（无原生依赖），两侧沙箱都需复制真实源码。
   copyFile(
-    path.join(repoRoot, 'src/hooks/browser/watchHistoryLogic.js'),
-    'src/hooks/browser/watchHistoryLogic.js'
+    path.join(repoRoot, 'src/hooks/browser/watchHistoryLogic.ts'),
+    'src/hooks/browser/watchHistoryLogic.ts'
   );
 
   // useAuth 真实路径：Context 源码 import '../hooks/useAuth'。

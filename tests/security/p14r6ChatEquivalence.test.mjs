@@ -283,7 +283,7 @@ export default { useFocusEffect, router, Link, useLocalSearchParams };
   }
 
   // 依赖：useOwnerKey（真实源码，新旧一致）
-  place(path.join(repoRoot, 'src/hooks/useOwnerKey.js'), 'src/hooks/useOwnerKey.js');
+  place(path.join(repoRoot, 'src/hooks/useOwnerKey.ts'), 'src/hooks/useOwnerKey.js');
 
   // useAuth stub：由 __UID__ / __EPOCH__ 驱动
   fs.mkdirSync(path.join(dir, 'src/hooks'), { recursive: true });

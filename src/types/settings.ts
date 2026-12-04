@@ -1,3 +1,6 @@
+import type { Palette } from '../constants/colors';
+import type { Sizes, Typography } from '../constants/theme';
+
 /**
  * 设置 / 主题契约（TASK-P1.1 R0 / Phase C4）
  *
@@ -111,27 +114,11 @@ export type ThemeMode = 'system' | 'light' | 'dark';
  * 主题调色板（`colors`）。
  *
  * 结构：`constants/colors.js#getPalette(isDark)` 展开 + 语义别名 + 设计系统常量。
- * 本文件不重复定义具体色值，仅声明为开放对象（具体键由 colors.js 决定）。
+ * 从配色和尺寸常量复用键和值类型。
  */
-export interface ThemeColors {
-  /** 是否深色（语义别名） */
+export interface ThemeColors extends Palette, Sizes {
   isDark: boolean;
-  /** 卡片圆角（SIZES.radiusCard） */
-  radiusCard: number;
-  /** 列表圆角（SIZES.radiusList） */
-  radiusList: number;
-  /** 内边距（SIZES.padding） */
-  padding: number;
-  /**
-   * 排版常量（`constants/theme.ts#TYPOGRAPHY`，原样透传）。
-   *
-   * 说明：此处使用 `unknown` 而非 `Record<string, unknown>`，
-   * 因为 `Typography` 接口没有字符串索引签名，无法赋值给 `Record`。
-   * 运行时对象结构完全不变，仅放宽静态可赋值性。
-   */
-  typography: unknown;
-  /** 其余调色板键（来自 getPalette，开放） */
-  [key: string]: unknown;
+  typography: Typography;
 }
 
 /**

@@ -31,7 +31,7 @@ const configPath = path.join(repoRoot, 'src/services/supabaseConfig.ts');
 const supabasePath = path.join(repoRoot, 'src/services/supabase.ts');
 // P1.2 R5：authStorage 已迁移为 TypeScript。
 const authStoragePath = path.join(repoRoot, 'src/services/authStorage.ts');
-const layoutPath = path.join(repoRoot, 'src/app/_layout.js');
+const layoutPath = path.join(repoRoot, 'src/app/_layout.tsx');
 
 let pass = 0;
 let fail = 0;

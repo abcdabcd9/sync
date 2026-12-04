@@ -33,7 +33,7 @@ function effect(path, needle, env) {
   assert.ok(node, `Missing production effect: ${needle}`);
   return compileExpression(node.arguments[0].getText(), env);
 }
-const { startResumePosition } = await import('data:text/javascript;base64,' + Buffer.from(read('src/hooks/browser/resumePositionController.js')).toString('base64'));
+const { startResumePosition } = await import('../../src/hooks/browser/resumePositionController.ts');
 const ref = current => ({current});
 function clock() {
   let time=0, seq=0; const jobs=new Map();
@@ -54,7 +54,7 @@ test('manual scrub cancels resume',()=>{const x=setupResume();x.c.advance(250);x
 test('unmount disposer removes pending timer',()=>{const x=setupResume();x.stop();x.c.advance(10000);assert.equal(x.stats().seeks,0);assert.equal(x.c.count(),0);});
 test('completed record at zero actually returns to the start on same source',()=>{const x=setupResume(0);x.reset(700);x.c.advance(2000);assert.equal(x.stats().pos,0);assert.equal(x.stats().seeks,1);assert.equal(x.stats().applied,1);});
 test('unknown duration reaches deadline without seeking',()=>{const x=setupResume();x.player.duration=0;x.c.advance(10000);assert.equal(x.stats().seeks,0);assert.equal(x.stats().aborted,1);assert.equal(x.c.count(),0);});
-const NAV='src/hooks/browser/useBrowserNavigation.ts';const BROWSER='src/app/browser/index.js';const PROVIDER='src/hooks/useCinema.tsx';const HISTORY='src/app/browser/watch-history.js';const CINEMA='src/app/cinema.js';
+const NAV='src/hooks/browser/useBrowserNavigation.ts';const BROWSER='src/app/browser/index.tsx';const PROVIDER='src/hooks/useCinema.tsx';const HISTORY='src/app/browser/watch-history.tsx';const CINEMA='src/app/cinema.tsx';
 const ep=n=>`https://example.org/watch/${n}`;
 const noop=()=>{};
 const STATUS={PENDING:'PENDING',MATCHED:'MATCHED',APPLIED:'APPLIED',ABORTED:'ABORTED'};

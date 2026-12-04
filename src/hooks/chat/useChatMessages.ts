@@ -20,7 +20,20 @@ const FETCH_LIMIT = 50;
  * 与本地失败态标记（`status` / `resendBlocked`）。这些字段由本地乐观更新 /
  * 后台下载写入，云端行本身不含。
  */
-export interface LocalChatMessage extends ChatMessage {
+// Optimistic text, image and audio entries omit fields that the server formatter fills.
+export interface LocalChatMessage extends Omit<ChatMessage, 'subtype' | 'text' | 'mediaUrl' | 'thumbnailUrl' | 'duration'> {
+  subtype?: ChatMessage['subtype'];
+  text?: ChatMessage['text'];
+  mediaUrl?: ChatMessage['mediaUrl'];
+  thumbnailUrl?: ChatMessage['thumbnailUrl'];
+  duration?: ChatMessage['duration'];
+  created_at?: string | null;
+  uri?: string | null;
+  url?: string | null;
+  remotePath?: string | null;
+  remoteThumbPath?: string | null;
+  mediaWidth?: number;
+  mediaHeight?: number;
   localUri?: string | null;
   localThumbUri?: string | null;
   status?: string;

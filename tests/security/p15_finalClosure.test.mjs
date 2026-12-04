@@ -234,6 +234,9 @@ function buildSandbox() {
         .replace("from '@react-native-async-storage/async-storage'", `from '${'../'.repeat(3)}${STORAGE_FILE}'`)
         .replace("from './watchHistoryLogic'", "from './watchHistoryLogic.js'");
     }
+    if (rel === 'src/hooks/browser/watchHistoryLogic.js') {
+      code = code.replace("from '../../constants/browser/index'", "from '../../constants/browser/index.ts'");
+    }
     fs.writeFileSync(dst, code);
   });
   fs.writeFileSync(path.join(dir, RUNTIME_FILE), RUNTIME_SRC);

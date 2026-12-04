@@ -1,3 +1,4 @@
+import type { LocalChatMessage } from './useChatMessages';
 // --- START OF FILE src/hooks/chat/useAudioRecorder.ts ---
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { Platform } from 'react-native';
@@ -48,7 +49,7 @@ export interface AudioRecorderUser {
 export interface AudioRecorderOptions {
   targetId: string | null | undefined;
   user: AudioRecorderUser | null | undefined;
-  saveAndSend: (msg: Record<string, unknown>) => void;
+  saveAndSend: (msg: LocalChatMessage) => void;
   patchMessage?: (id: string, patch: Record<string, unknown>) => void;
 }
 

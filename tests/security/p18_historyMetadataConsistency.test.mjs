@@ -1,3 +1,4 @@
+import './resolveWatchHistoryDependencies.mjs';
 // --- START OF FILE tests/security/p18_historyMetadataConsistency.test.mjs ---
 // ============================================================================
 // 历史记录写入端「元数据与集数身份一致性」测试
@@ -56,7 +57,7 @@ const repoRoot = path.resolve(here, '../..');
 
 // 直接 import 真实生产逻辑（纯函数，无 React / 原生依赖）
 const LOGIC = await import(
-  path.join(repoRoot, 'src/hooks/browser/watchHistoryLogic.js')
+  path.join(repoRoot, 'src/hooks/browser/watchHistoryLogic.ts')
 );
 const {
   buildWatchMeta,

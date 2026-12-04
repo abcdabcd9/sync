@@ -386,7 +386,7 @@ test('T8 A→B→A 账号切换 → 自动刷新生命周期不受影响', async
 // T9 iOS-02 白屏回归测试仍通过（交叉断言：文件存在且纯函数仍在）
 // ---------------------------------------------------------------------------
 test('T9 iOS-02 白屏修复未被破坏（computeAuthRedirect 仍存在且语义正确）', () => {
-  const layoutSrc = fs.readFileSync(path.join(repoRoot, 'src/app/_layout.js'), 'utf8');
+  const layoutSrc = fs.readFileSync(path.join(repoRoot, 'src/app/_layout.tsx'), 'utf8');
   assert.ok(
     layoutSrc.includes('function computeAuthRedirect('),
     'iOS-02 修复的纯函数 computeAuthRedirect 必须仍然存在'

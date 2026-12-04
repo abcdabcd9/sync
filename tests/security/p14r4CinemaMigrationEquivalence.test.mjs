@@ -408,7 +408,7 @@ export default { notificationAsync, impactAsync, NotificationFeedbackType, Impac
   // P1.4 R4 有界纯逻辑解耦：播放源构造（after 侧 useCinema.tsx 依赖）。
   //   before 侧冻结基线内联了同一函数，不 import 它，复制到两侧无副作用。
   copyFile(path.join(repoRoot, 'src/hooks/cinema/videoSource.ts'), 'src/hooks/cinema/videoSource.ts');
-  for (const dependency of ['src/hooks/browser/watchHistoryLogic.js', 'src/constants/browser/index.ts']) {
+  for (const dependency of ['src/hooks/browser/watchHistoryLogic.ts', 'src/constants/browser/index.ts']) {
     copyFile(path.join(repoRoot, dependency), dependency);
   }
 

@@ -74,6 +74,9 @@ function buildSandbox() {
       }
       code = code.split(r.from).join(r.to);
     });
+    if (rel === 'src/hooks/browser/watchHistoryLogic.js') {
+      code = code.replace("from '../../constants/browser/index'", "from '../../constants/browser/index.ts'");
+    }
     fs.writeFileSync(dst, code);
   });
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module' }));

@@ -226,6 +226,9 @@ function buildSandbox() {
         // Node ESM 要求显式扩展名：把无扩展名的同目录导入补全为 .js
         .replace("from './watchHistoryLogic'", "from './watchHistoryLogic.js'");
     }
+    if (rel === 'src/hooks/browser/watchHistoryLogic.js') {
+      code = code.replace("from '../../constants/browser/index'", "from '../../constants/browser/index.ts'");
+    }
     fs.writeFileSync(dst, code);
   });
   fs.writeFileSync(path.join(dir, RUNTIME_FILE), RUNTIME_SRC);

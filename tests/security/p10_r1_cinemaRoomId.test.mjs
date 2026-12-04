@@ -162,26 +162,24 @@ export default {};
   relStub('src/hooks/browser/watchHistoryLogic', `export const buildWatchMeta = () => null; export const confirmTargetPageLoaded = () => false; export const buildMediaKey = () => 'm:stub'; export const buildRecordKey = () => 'r:stub'; export const isPendingResumeMatch = () => false; export const isResumeTargetCurrent = () => false; export const isResumeTaskExpired = () => false; export const parseEpisodeTriple = () => null; export const resolveEpisodeLabel = () => ''; export const RESUME_TASK_STATUS = { PENDING: 'PENDING', MATCHED: 'MATCHED', APPLIED: 'APPLIED', ABORTED: 'ABORTED' }; export default {};`);
   relStub('src/hooks/browser/resumePositionController', 'export const startResumePosition = () => () => {};');
   relStub('src/hooks/browser/useSkipIntroOutro', 'export const useSkipIntroOutro = () => ({});');
-  relStub('src/hooks/browser/skipIntroOutroLogic', fs.readFileSync(path.join(repoRoot, 'src/hooks/browser/skipIntroOutroLogic.js'), 'utf8'));
+  const ts = require('typescript');
+  const skipLogic = fs.readFileSync(path.join(repoRoot, 'src/hooks/browser/skipIntroOutroLogic.ts'), 'utf8');
+  relStub('src/hooks/browser/skipIntroOutroLogic', ts.transpileModule(skipLogic, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
   relStub('src/hooks/useCinema', `export const useCinema = () => ({}); export default {};`);
   relStub('src/hooks/useAuth', `export const useAuth = () => ({ user: null }); export default {};`);
   relStub('src/hooks/useOwnerKey', `export const useOwnerKey = () => ({ ownerKey: 'anon::0' }); export default {};`);
   relStub('src/components/cinema/EpisodeDrawer', `export default () => null;`);
   relStub('src/components/cinema/HiddenSnifferWebView', `export default () => null;`);
 
-  // 真实 cinema.js：Babel 转译 JSX
-  const babel = require('@babel/core');
-  const jsxPlugin = require.resolve('@babel/plugin-transform-react-jsx');
-  const src = path.join(repoRoot, 'src/app/cinema.js');
-  let code = fs.readFileSync(src, 'utf8');
-  const res = babel.transformSync(code, {
-    filename: 'src/app/cinema.js',
-    babelrc: false,
-    configFile: false,
-    sourceType: 'module',
-    plugins: [jsxPlugin],
-  });
-  code = res.code;
+  // Read the production TSX and transpile types and JSX for the Node sandbox.
+  const sourcePath = 'src/app/cinema.tsx';
+  const source = fs.readFileSync(path.join(repoRoot, sourcePath), 'utf8');
+  const code = ts.transpileModule(source, {
+    fileName: sourcePath,
+    compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText;
   const dst = path.join(dir, 'src/app/cinema.js');
   fs.mkdirSync(path.dirname(dst), { recursive: true });
   fs.writeFileSync(dst, code);
@@ -297,8 +295,8 @@ test('C6 上下文已带 roomId 时直接使用', () => {
 // C7：源码契约 —— cinema.js 必须使用 owner 绑定的 lastCinemaRoom（不得回退到裸 lastCinemaRoomId）
 // ---------------------------------------------------------------------------
 test('C7 cinema.js 使用 owner 绑定的房间号记录', () => {
-  const src = fs.readFileSync(path.join(repoRoot, 'src/app/cinema.js'), 'utf8');
-  assert.match(src, /lastCinemaRoom\s*=\s*\{\s*ownerKey/, '应存在 owner 绑定的 lastCinemaRoom 赋值');
+  const src = fs.readFileSync(path.join(repoRoot, 'src/app/cinema.tsx'), 'utf8');
+  assert.match(src, /lastCinemaRoom(?:\s*:\s*RememberedCinemaRoom)?\s*=\s*\{\s*ownerKey/, '应存在 owner 绑定的 lastCinemaRoom 赋值');
   assert.match(src, /resolveCinemaRoomId/, '应使用 resolveCinemaRoomId 纯函数');
   assert.doesNotMatch(src, /\blastCinemaRoomId\b/, '不得残留裸 lastCinemaRoomId 变量');
 });

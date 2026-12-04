@@ -1,3 +1,4 @@
+import './resolveWatchHistoryDependencies.mjs';
 // --- START OF FILE tests/security/p19_resumeNavigationFix.test.mjs ---
 // ============================================================================
 // Phase 5 — 历史导航与断点续播定向修复 · 生产逻辑测试
@@ -50,7 +51,7 @@ const repoRoot = path.resolve(here, '../..');
 
 // 直接 import 真实生产逻辑（纯函数，无 React / 原生依赖）
 const LOGIC = await import(
-  path.join(repoRoot, 'src/hooks/browser/watchHistoryLogic.js')
+  path.join(repoRoot, 'src/hooks/browser/watchHistoryLogic.ts')
 );
 const {
   resolveHistoryNavigationTarget,

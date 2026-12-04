@@ -1,3 +1,4 @@
+import './resolveWatchHistoryDependencies.mjs';
 // --- START OF FILE tests/security/p15_realWorldFix.test.mjs ---
 // ============================================================================
 // 视频观看历史 V1 — 真机故障修复（REAL WORLD FIX）测试
@@ -30,36 +31,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { register } from 'node:module';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../..');
 
-// 🧩 P1.x 重构后：`src/constants/browser/index.js` 已迁移为 `index.ts`，但生产源码
-//    watchHistoryLogic.js 仍以显式 `index.js` 导入。Node ESM 不做扩展名回退，
-//    故注册一个解析钩子：当请求的 .js 不存在而同名 .ts 存在时，重定向到 .ts
-//    （Node 24 对 .ts 做原生类型擦除，可直接执行）。
-register(
-  'data:text/javascript,' +
-    encodeURIComponent(`
-export async function resolve(specifier, context, nextResolve) {
-  try {
-    return await nextResolve(specifier, context);
-  } catch (err) {
-    if (err && err.code === 'ERR_MODULE_NOT_FOUND' && specifier.endsWith('.js')) {
-      const tsSpec = specifier.replace(/\\.js$/, '.ts');
-      try { return await nextResolve(tsSpec, context); } catch {}
-    }
-    throw err;
-  }
-}
-`),
-  import.meta.url
-);
 
-const LOGIC_PATH = path.join(repoRoot, 'src/hooks/browser/watchHistoryLogic.js');
-const BROWSER_PATH = path.join(repoRoot, 'src/app/browser/index.js');
-const CINEMA_PATH = path.join(repoRoot, 'src/app/cinema.js');
+
+const LOGIC_PATH = path.join(repoRoot, 'src/hooks/browser/watchHistoryLogic.ts');
+const BROWSER_PATH = path.join(repoRoot, 'src/app/browser/index.tsx');
+const CINEMA_PATH = path.join(repoRoot, 'src/app/cinema.tsx');
 
 const logic = await import(pathToFileURL(LOGIC_PATH).href);
 const browserSrc = fs.readFileSync(BROWSER_PATH, 'utf8');

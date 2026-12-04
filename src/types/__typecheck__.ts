@@ -204,7 +204,7 @@ type _HealthPendingOpSeqNumber = Expect<Equal<HealthPendingEntry['opSeq'], numbe
 type _HealthPendingOpIdString = Expect<Equal<HealthPendingEntry['opId'], string>>;
 
 type _SyncCommandTypeClosed = Expect<
-  Equal<SyncCommandPayload['type'], 'PLAY' | 'PAUSE' | 'FORCE_SYNC' | 'AUTO_SYNC'>
+  Equal<SyncCommandPayload['type'], 'PLAY' | 'PAUSE' | 'FORCE_SYNC' | 'AUTO_SYNC' | 'SEEK'>
 >;
 type _SyncCommandUrlNullable = Expect<Equal<SyncCommandPayload['url'], string | null>>;
 type _DanmakuTimestampNumber = Expect<Equal<DanmakuPayload['timestamp'], number>>;

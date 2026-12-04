@@ -38,7 +38,7 @@ const repoRoot = path.resolve(here, '../..');
  * 以 `export function computeAuthRedirect(` 起，到其后第一个「行首 }」结束。
  */
 function extractComputeAuthRedirect() {
-  const src = fs.readFileSync(path.join(repoRoot, 'src/app/_layout.js'), 'utf8');
+  const src = fs.readFileSync(path.join(repoRoot, 'src/app/_layout.tsx'), 'utf8');
   const start = src.indexOf('export function computeAuthRedirect(');
   if (start < 0) throw new Error('未在 _layout.js 中找到 computeAuthRedirect');
   const endMarker = '\n}\n';
@@ -61,7 +61,7 @@ function buildSandbox() {
   // 把从真实源码抽取的纯函数写入独立模块（无 JSX / 无外部依赖）。
   const fnSrc = extractComputeAuthRedirect();
   fs.mkdirSync(path.join(dir, 'src/app'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'src/app/_layout_pure.js'), `${fnSrc}\n`);
+  fs.writeFileSync(path.join(dir, 'src/app/_layout_pure.ts'), `${fnSrc}\n`);
 
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
   fs.writeFileSync(path.join(dir, 'resolve-hook.mjs'),
@@ -88,7 +88,7 @@ test('P04-E2-01 computeAuthRedirect 全分支决策正确', () => {
   const dir = buildSandbox();
   try {
     const out = runInSandbox(dir, `
-const { computeAuthRedirect } = await import('./src/app/_layout_pure.js');
+const { computeAuthRedirect } = await import('./src/app/_layout_pure.ts');
 const U = { id: 'u1' };
 const cases = {
   // 会话确认中 → 不跳转（避免误拦截 / 闪现私人页）

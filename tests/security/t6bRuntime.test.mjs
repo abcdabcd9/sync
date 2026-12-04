@@ -3905,14 +3905,12 @@ export function HealthProvider({ children }) { return children; }
 
   // 真实组件源码 + Babel JSX 转译
   const requireFromRepo = createRequire(path.join(repoRoot, 'package.json'));
-  const babel = requireFromRepo('@babel/core');
-  const src = fs.readFileSync(path.join(repoRoot, 'src/components/MealDetailSheet.js'), 'utf8');
-  const transformed = babel.transformSync(src, {
-    plugins: ['@babel/plugin-transform-react-jsx'],
-    configFile: false,
-    babelrc: false,
-    filename: 'MealDetailSheet.js',
-  }).code;
+  const tsCompiler = requireFromRepo('typescript');
+  const src = fs.readFileSync(path.join(repoRoot, 'src/components/MealDetailSheet.tsx'), 'utf8');
+  const transformed = tsCompiler.transpileModule(src, {
+    compilerOptions: { jsx: tsCompiler.JsxEmit.React, target: tsCompiler.ScriptTarget.ES2022, module: tsCompiler.ModuleKind.ESNext },
+    fileName: 'MealDetailSheet.tsx',
+  }).outputText;
   fs.mkdirSync(path.join(dir, 'src/components'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'src/components/MealDetailSheet.js'), transformed);
 
@@ -4007,14 +4005,12 @@ export function ThemeProvider({ children }) { return children; }
 
   // 真实 MealDetailSheet 源码 + Babel JSX 转译
   const requireFromRepo = createRequire(path.join(repoRoot, 'package.json'));
-  const babel = requireFromRepo('@babel/core');
-  const src = fs.readFileSync(path.join(repoRoot, 'src/components/MealDetailSheet.js'), 'utf8');
-  const transformed = babel.transformSync(src, {
-    plugins: ['@babel/plugin-transform-react-jsx'],
-    configFile: false,
-    babelrc: false,
-    filename: 'MealDetailSheet.js',
-  }).code;
+  const tsCompiler = requireFromRepo('typescript');
+  const src = fs.readFileSync(path.join(repoRoot, 'src/components/MealDetailSheet.tsx'), 'utf8');
+  const transformed = tsCompiler.transpileModule(src, {
+    compilerOptions: { jsx: tsCompiler.JsxEmit.React, target: tsCompiler.ScriptTarget.ES2022, module: tsCompiler.ModuleKind.ESNext },
+    fileName: 'MealDetailSheet.tsx',
+  }).outputText;
   fs.mkdirSync(path.join(dir, 'src/components'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'src/components/MealDetailSheet.js'), transformed);
 

@@ -302,6 +302,9 @@ function buildSandbox() {
         // 注入脚本常量与嗅探域无关，用空替身避免拉入整条脚本依赖链
         .replace("from '../../scripts/browser'", `from '${'../'.repeat(3)}__scripts.mjs'`);
     }
+    if (rel === 'src/hooks/browser/watchHistoryLogic.js') {
+      code = code.replace("from '../../constants/browser/index'", "from '../../constants/browser/index.ts'");
+    }
     fs.writeFileSync(dst, code);
   });
   fs.writeFileSync(path.join(dir, RUNTIME_FILE), RUNTIME_SRC);

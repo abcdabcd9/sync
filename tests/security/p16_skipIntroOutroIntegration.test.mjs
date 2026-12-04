@@ -33,6 +33,8 @@
 //   - 退出码：0 全部通过；1 存在失败。
 // ============================================================================
 import test from 'node:test';
+import { createRequire } from 'node:module';
+const ts = createRequire(import.meta.url)('typescript');
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -192,10 +194,14 @@ function buildSandbox() {
     'src/hooks/browser/useSkipIntroOutro.js',
   ];
   files.forEach((rel) => {
-    const src = path.join(repoRoot, rel);
+    const actual = rel.replace(/\.js$/, '.ts');
+    const src = path.join(repoRoot, actual);
     const dst = path.join(dir, rel);
     fs.mkdirSync(path.dirname(dst), { recursive: true });
-    let code = fs.readFileSync(src, 'utf8');
+    let code = ts.transpileModule(fs.readFileSync(src, 'utf8'), {
+      fileName: actual,
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText;
     if (rel === 'src/hooks/browser/useSkipIntroOutro.js') {
       // 把 react / AsyncStorage 指向内置运行时（仅测试替身，不改生产源码语义）
       code = code

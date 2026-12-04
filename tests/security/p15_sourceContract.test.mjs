@@ -1,3 +1,4 @@
+import './resolveWatchHistoryDependencies.mjs';
 // --- START OF FILE tests/security/p15_sourceContract.test.mjs ---
 // ============================================================================
 // 视频观看历史 V1 — Gatekeeper 修复：生产源码契约测试
@@ -20,32 +21,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { register } from 'node:module';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../..');
 
-// 🧩 P1.x 重构后：`src/constants/browser/index.js` 已迁移为 `index.ts`，但生产源码
-//    watchHistoryLogic.js 仍以显式 `index.js` 导入。Node ESM 不做扩展名回退，
-//    故注册一个解析钩子：当请求的 .js 不存在而同名 .ts 存在时，重定向到 .ts
-//    （Node 24 对 .ts 做原生类型擦除，可直接执行）。
-register(
-  'data:text/javascript,' +
-    encodeURIComponent(`
-export async function resolve(specifier, context, nextResolve) {
-  try {
-    return await nextResolve(specifier, context);
-  } catch (err) {
-    if (err && err.code === 'ERR_MODULE_NOT_FOUND' && specifier.endsWith('.js')) {
-      const tsSpec = specifier.replace(/\\.js$/, '.ts');
-      try { return await nextResolve(tsSpec, context); } catch {}
-    }
-    throw err;
-  }
-}
-`),
-  import.meta.url
-);
+
 
 const read = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
 
@@ -67,16 +47,16 @@ const resolveSrc = (rel) => {
 };
 
 const SRC = {
-  browser: read('src/app/browser/index.js'),
-  cinema: read('src/app/cinema.js'),
+  browser: read('src/app/browser/index.tsx'),
+  cinema: read('src/app/cinema.tsx'),
   session: read(resolveSrc('src/context/BrowserSessionContext.js')),
-  hook: read('src/hooks/browser/useWatchHistory.js'),
-  logic: read('src/hooks/browser/watchHistoryLogic.js'),
+  hook: read('src/hooks/browser/useWatchHistory.ts'),
+  logic: read('src/hooks/browser/watchHistoryLogic.ts'),
 };
 
 // 直接 import 真实纯逻辑模块（无 RN 依赖，可安全执行）
 const LOGIC = await import(
-  path.join(repoRoot, 'src/hooks/browser/watchHistoryLogic.js')
+  path.join(repoRoot, 'src/hooks/browser/watchHistoryLogic.ts')
 );
 
 // ===========================================================================
@@ -259,13 +239,13 @@ test('P0-4 契约：迟到回调按 authEpoch 拒绝（A→B→A 不跨代污染
 test('依赖完整性：测试引用的源码与常量文件均存在', () => {
   // 🧩 P1.x 重构后部分模块已迁移为 .ts/.tsx，按「原路径 → .ts → .tsx」顺序校验存在性。
   const required = [
-    'src/hooks/browser/watchHistoryLogic.js',
-    'src/hooks/browser/useWatchHistory.js',
+    'src/hooks/browser/watchHistoryLogic.ts',
+    'src/hooks/browser/useWatchHistory.ts',
     'src/constants/browser/index.js',
-    'src/app/browser/index.js',
-    'src/app/cinema.js',
+    'src/app/browser/index.tsx',
+    'src/app/cinema.tsx',
     'src/context/BrowserSessionContext.js',
-    'src/app/browser/watch-history.js',
+    'src/app/browser/watch-history.tsx',
   ];
   required.forEach((rel) => {
     const candidates = [
