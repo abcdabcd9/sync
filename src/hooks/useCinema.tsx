@@ -167,7 +167,9 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
             allowsRecording: true,
           });
         }
-      } catch (_e) {}
+      } catch {
+        // 音频模式设置失败不阻断播放（保持既有容错行为）
+      }
     };
     setupAudioMixing();
   }, []);
@@ -300,10 +302,46 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   }, [player, currentUrl, startPolling, stopPolling]);
 
   // 2️⃣ 监听前后台切换：后台暂停轮询，前台恢复
+  //    🍎 BUG-P1-FINAL-002：iOS 在后台可能回收解码管线，回前台后播放器进入
+  //    不可恢复的 error 态（AVFoundation "Cannot Complete Action"）。原生
+  //    reloadIfFailed 仅在 status==.failed 时触发，且回前台瞬间状态可能被
+  //    loading 掩盖，导致错误态无法自愈。这里在回前台时做一次「单次、防抖」
+  //    的强制重载：仅当存在有效播放源且播放器处于 error 态时，对当前源执行
+  //    一次完整 replaceAsync 并恢复播放位置与播放态。绝不无限重试。
+  const foregroundRecoveryRef = useRef<{ lastAt: number; inFlight: boolean }>({ lastAt: 0, inFlight: false });
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
         startPolling();
+        // 回前台错误态自愈（单次 + 防抖，避免无限重载）
+        const url = currentUrlRef.current;
+        if (player && url && player.status === 'error') {
+          const now = Date.now();
+          const guard = foregroundRecoveryRef.current;
+          if (!guard.inFlight && now - guard.lastAt > 3000) {
+            guard.inFlight = true;
+            guard.lastAt = now;
+            const resumeTime = player.currentTime;
+            const wasPlaying = lastPlayingState.current;
+            const source = buildVideoSource(url, episodePageUrlRef.current);
+            localReplaceTailRef.current = localReplaceTailRef.current.catch(() => {}).then(async () => {
+              try {
+                await player.replaceAsync(source);
+                if (typeof resumeTime === 'number' && isFinite(resumeTime) && resumeTime > 0) {
+                  player.currentTime = resumeTime;
+                }
+                if (wasPlaying) {
+                  player.play();
+                  setIsPlaying(true);
+                }
+              } catch {
+                // 重载失败：保持错误态，交由用户手动重试，不自动循环
+              } finally {
+                guard.inFlight = false;
+              }
+            });
+          }
+        }
       } else {
         // 'background' | 'inactive'（iOS 切屏/来电/下拉通知中心）一律暂停
         stopPolling();
@@ -313,7 +351,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       subscription?.remove();
       stopPolling();
     };
-  }, [startPolling, stopPolling]);
+  }, [startPolling, stopPolling, player]);
 
   // 🐞 修复「最小化后点悬浮窗/影院卡回到影院，视频从 0 秒重播」：
   //    remoteCommand 由 useSyncRoom 持有（CinemaProvider 内），影院页卸载后仍残留。

@@ -139,6 +139,21 @@ export default function CinemaScreen() {
     addListener(event: 'beforeRemove', callback: (event: { preventDefault: () => void }) => void): () => void;
   }>();
   const params = useLocalSearchParams<CinemaParams>();
+  // 🐞 BUG-P1-FINAL-001 修复：expo-router 的 useLocalSearchParams() 每次渲染都会
+  //    重新构造返回对象；当同一路由累积了重复的 roomId 参数时，roomId 会变成
+  //    string[]，且每次渲染都是**新的数组引用**（见 expo-router useLocalSearchParams
+  //    的 Object.fromEntries + value.map 实现）。
+  //    旧实现把 params.roomId 直接放进 effect 依赖数组，并在 effect 内
+  //    setActiveRoomId(params.roomId) —— 数组引用每次渲染都变 → effect 每次渲染都重跑
+  //    → setState 写入新数组 → 再渲染 → 无限循环（Maximum update depth exceeded）。
+  //    这里把 roomId 归一化为「单个稳定字符串」，从源头消除不稳定引用：
+  //      · string[] → 取首段（与邀请链接语义一致：一个房间号）；
+  //      · string   → 原样；
+  //      · 缺失     → undefined。
+  //    归一化后 routeRoomId 是原始字符串，effect 依赖按值比较稳定，不再循环。
+  const routeRoomId = Array.isArray(params.roomId)
+    ? params.roomId[0]
+    : params.roomId;
   const { user } = useAuth()!; // CinemaScreen mounts below AuthProvider.
   
   const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = useWindowDimensions(); 
@@ -174,7 +189,7 @@ export default function CinemaScreen() {
   const initialRouteOwnerKeyRef = useRef(currentOwnerKey);
   const [roomBinding, setRoomBinding] = useState(() => ({
     ownerKey: currentOwnerKey,
-    roomId: params.roomId || resolveCinemaRoomId({
+    roomId: routeRoomId || resolveCinemaRoomId({
       cinemaRoomId: cinemaOwnerKey === currentOwnerKey ? cinemaRoomId : null,
       lastRoom: lastCinemaRoom,
       currentOwnerKey,
@@ -364,14 +379,14 @@ export default function CinemaScreen() {
     }
     // 只允许此路由最初所属身份消费既有邀请参数；换账号后旧 params
     // 不再自动被重用。如 B 收到新邀请，应通过新导航进入房间。
-    const targetRoom = initialRouteOwnerKeyRef.current === currentOwnerKey && params.roomId
-      ? params.roomId
+    const targetRoom = initialRouteOwnerKeyRef.current === currentOwnerKey && routeRoomId
+      ? routeRoomId
       : roomId;
     lastCinemaRoom = { ownerKey: currentOwnerKey, roomId: targetRoom };
     if (targetRoom !== cinemaRoomId) setCinemaRoomId(targetRoom);
     setActiveRoomId(targetRoom);
     (async () => { await Brightness.requestPermissionsAsync(); })();
-  }, [params.roomId, roomId, cinemaRoomId, setCinemaRoomId, currentOwnerKey]);
+  }, [routeRoomId, roomId, cinemaRoomId, setCinemaRoomId, currentOwnerKey]);
 
   useEffect(() => {
     if (isImmersive) {
@@ -1079,7 +1094,9 @@ export default function CinemaScreen() {
           resumeRetryTimer.current = setTimeout(() => {
             if (!player) return;
             if (!wasPlayingRef.current) return;
-            if (!player.playing) { player.play(); setIsPlaying(true); }
+            if (!player.playing) {
+              player.play(); setIsPlaying(true);
+            }
           }, 800);
         }
         // 🎚️ 解除拖动标记：放在 seek 之后，让轮询以新位置为基准重新计算漂移

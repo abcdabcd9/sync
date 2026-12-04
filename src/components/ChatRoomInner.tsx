@@ -443,7 +443,9 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       return;
     }
     if (wasCinemaPlayingRef.current) {
-      setTimeout(() => { if (cinemaPlayer && !cinemaPlayer.playing) cinemaPlayer.play(); }, 250);
+      setTimeout(() => {
+        if (cinemaPlayer && !cinemaPlayer.playing) cinemaPlayer.play();
+      }, 250);
     }
   }, [globalAudioPlayer, playingAudioId, cinemaPlayer]);
 

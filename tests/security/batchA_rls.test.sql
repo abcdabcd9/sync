@@ -381,7 +381,8 @@ BEGIN
   INSERT INTO public.messages (user_id, receiver_id, type, text, media_url)
   VALUES ('aaaaaaaa-0000-0000-0000-000000000001',
           'bbbbbbbb-0000-0000-0000-000000000002',
-          'image', 'to be recalled', 'chat_media/a/x.jpg')
+          'image', 'to be recalled',
+          'aaaaaaaa-0000-0000-0000-000000000001/x.jpg')
   RETURNING id INTO v_msg;
 
   SET LOCAL ROLE authenticated;
@@ -928,7 +929,9 @@ BEGIN
   INSERT INTO public.messages (user_id, receiver_id, type, text, media_url, thumbnail_url)
   VALUES ('aaaaaaaa-0000-0000-0000-000000000001',
           'bbbbbbbb-0000-0000-0000-000000000002',
-          'image', 'pic', 'chat_media/a/orig.jpg', 'chat_media/a/thumb.jpg')
+          'image', 'pic',
+          'aaaaaaaa-0000-0000-0000-000000000001/orig.jpg',
+          'aaaaaaaa-0000-0000-0000-000000000001/thumb.jpg')
   RETURNING id INTO v_msg;
 
   SET LOCAL ROLE authenticated;
@@ -949,7 +952,8 @@ BEGIN
 
   -- 确认原值未被篡改
   RESET ROLE;
-  IF (SELECT media_url FROM public.messages WHERE id = v_msg) <> 'chat_media/a/orig.jpg' THEN
+  IF (SELECT media_url FROM public.messages WHERE id = v_msg)
+       <> 'aaaaaaaa-0000-0000-0000-000000000001/orig.jpg' THEN
     RAISE EXCEPTION 'FAIL 用例25：media_url 被意外改写';
   END IF;
   RAISE NOTICE 'PASS 用例25：接收方改写媒体字段被列级权限拒绝';
@@ -967,7 +971,8 @@ BEGIN
   INSERT INTO public.messages (user_id, receiver_id, type, text, media_url)
   VALUES ('aaaaaaaa-0000-0000-0000-000000000001',
           'bbbbbbbb-0000-0000-0000-000000000002',
-          'image', 'pic', 'chat_media/a/orig.jpg')
+          'image', 'pic',
+          'aaaaaaaa-0000-0000-0000-000000000001/orig.jpg')
   RETURNING id INTO v_msg;
 
   SET LOCAL ROLE authenticated;
@@ -975,7 +980,7 @@ BEGIN
 
   BEGIN
     UPDATE public.messages
-    SET media_url = 'chat_media/a/other.jpg'
+    SET media_url = 'aaaaaaaa-0000-0000-0000-000000000001/other.jpg'
     WHERE id = v_msg;
   EXCEPTION
     WHEN OTHERS THEN
@@ -1004,7 +1009,9 @@ BEGIN
   INSERT INTO public.messages (user_id, receiver_id, type, text, media_url, thumbnail_url)
   VALUES ('aaaaaaaa-0000-0000-0000-000000000001',
           'bbbbbbbb-0000-0000-0000-000000000002',
-          'image', 'pic', 'chat_media/a/orig.jpg', 'chat_media/a/thumb.jpg')
+          'image', 'pic',
+          'aaaaaaaa-0000-0000-0000-000000000001/orig.jpg',
+          'aaaaaaaa-0000-0000-0000-000000000001/thumb.jpg')
   RETURNING id INTO v_msg;
 
   SET LOCAL ROLE authenticated;
@@ -1037,7 +1044,9 @@ BEGIN
   INSERT INTO public.messages (user_id, receiver_id, type, text, media_url, thumbnail_url)
   VALUES ('aaaaaaaa-0000-0000-0000-000000000001',
           'bbbbbbbb-0000-0000-0000-000000000002',
-          'image', 'pic', 'chat_media/a/orig.jpg', 'chat_media/a/thumb.jpg')
+          'image', 'pic',
+          'aaaaaaaa-0000-0000-0000-000000000001/orig.jpg',
+          'aaaaaaaa-0000-0000-0000-000000000001/thumb.jpg')
   RETURNING id INTO v_msg;
 
   SET LOCAL ROLE authenticated;
