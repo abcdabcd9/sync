@@ -15,6 +15,7 @@ import {
   formatDuration,
   formatWatchTime,
   RESUME_ACTION,
+  resolveHistoryNavigationTarget,
   resolveResumeSeconds,
   shouldResume,
 } from '../../hooks/browser/watchHistoryLogic';
@@ -63,31 +64,25 @@ export default function WatchHistoryScreen() {
         Alert.alert('无法续播', '该记录缺少可用的播放地址，请重新搜索该视频。');
         return;
       }
+      const decisionUrl = decision.action === RESUME_ACTION.NAVIGATE_TO_PAGE ? decision.url : '';
+      const target = resolveHistoryNavigationTarget({ record: item, decisionUrl });
+      if (!target) {
+        Alert.alert('无法打开播放页', '该记录缺少可用的剧集播放页，请重新搜索该视频。');
+        return;
+      }
       haptic.light();
       const seekSeconds = resolveResumeSeconds(item);
-      // 🎬 先写入待续播任务（含 recordKey / mediaKey / seekSeconds），再写入待加载 URL。
-      //    浏览器页消费 pendingUrl 时会读取 pendingResume 决定是否 seek。
-      //    🛡️ 最终收口（媒体身份语义统一）：
-      //       recordKey = 观看记录身份（ep: 站点:剧:源:集，与 CDN 无关）
-      //       mediaKey  = 记录写入时实际加载的媒体身份（m: 脱敏直链）
-      //       影院页用「当前播放媒体」的 recordKey 与之比对：
-      //         · recordKey 一致 → 同一集，换 CDN 也能续播
-      //         · 仅 pageUrl 相同 → 拒绝（防同页广告 / 同页不同集）
+      // The same validated page is used by both halves of the handoff.
       setPendingResume({
         recordKey: item.recordKey || item.mediaKey,
         mediaKey: item.mediaKey,
-        // 🎯 P0-6：任务携带「那一集」的播放页，供浏览器页 / 影院页精确比对
-        pageUrl: item.episodePageUrl || item.pageUrl,
+        pageUrl: target,
         mediaUrl: item.mediaUrl,
         seekSeconds,
         title: item.title,
         episodeLabel: item.episodeLabel,
       });
-      // 🔗 打开目标页：优先「那一集」的播放页（Case B），无播放页时退化为直链（Case A）
-      //    🎯 P0-6：decision.url 已由 decideResume 通过 resolveTargetEpisodePage 解析，
-      //       保证直达目标集数播放页，而不是站点首页 / 剧集详情页。
-      const target = decision.url || item.episodePageUrl || item.pageUrl || item.mediaUrl;
-      if (target) setPendingUrl(target);
+      setPendingUrl(target);
       router.back();
     },
     [setPendingUrl, setPendingResume]

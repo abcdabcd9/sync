@@ -180,7 +180,7 @@ export function BrowserSessionProvider({ children, userId: userIdProp = null, au
       if (status === RESUME_TASK_STATUS.APPLIED || status === RESUME_TASK_STATUS.ABORTED) {
         return null;
       }
-      return { ...prev, status };
+      return prev.status === status ? prev : { ...prev, status };
     });
   }, []);
 

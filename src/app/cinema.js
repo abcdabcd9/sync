@@ -24,16 +24,28 @@ import HiddenSnifferWebView from '../components/cinema/HiddenSnifferWebView';
 // 🎬 视频观看历史（V1）：播放进度采集 + 续播匹配
 import { useWatchHistory } from '../hooks/browser/useWatchHistory';
 import { useWatchProgressRecorder } from '../hooks/browser/useWatchProgressRecorder';
+import { startResumePosition } from '../hooks/browser/resumePositionController';
 import {
   buildMediaKey,
   buildRecordKey,
+  buildWatchMeta,
+  confirmTargetPageLoaded,
   isPendingResumeMatch,
   isResumeTargetCurrent,
   isResumeTaskExpired,
   parseEpisodeTriple,
-  resolveEpisodeLabel,
   RESUME_TASK_STATUS,
 } from '../hooks/browser/watchHistoryLogic';
+// ⏭️ Sync Cinema V1.1：自定义跳过片头 / 片尾
+import { useSkipIntroOutro } from '../hooks/browser/useSkipIntroOutro';
+import {
+  buildShowKey,
+  decideIntroButton,
+  decideOutroButton,
+  formatSkipDuration,
+  parseDurationInput,
+  splitDuration,
+} from '../hooks/browser/skipIntroOutroLogic';
 
 const IS_ANDROID = Platform.OS === 'android';
 
@@ -44,6 +56,15 @@ const IS_ANDROID = Platform.OS === 'android';
 //    partnerStatus 变化 → 广播 PLAY → 播放器被 replaceAsync/seek 到 0。
 //    用模块级变量记住上一次的房间号，保证同一次 App 会话内房间号稳定不变。
 let lastCinemaRoomId = null;
+
+// Expo's native player exposes mutable playback properties.
+function setNativePlaybackRate(player, rate) {
+  player.playbackRate = rate;
+}
+
+function enableNativePitchPreservation(player) {
+  player.preservesPitch = true;
+}
 
 const DanmakuItem = React.memo(({ text, color, screenWidth }) => {
   const translateX = useRef(new Animated.Value(screenWidth)).current;
@@ -82,6 +103,11 @@ export default function CinemaScreen() {
     playNextEpisode,
     // 📺 当前播放页 URL（用于观看历史记录原始网页）
     episodePageUrl,
+    // 🎬 当前播放源实际对应的播放页（切集过渡期为 null，用于写入端一致性）
+    mediaPageUrl,
+    localLoad, isLocalLoadCurrent,
+    // 🎬 当前集展示标签（已在 useCinema 内解析，写入端直接使用，避免组件体引用 episodeList）
+    currentEpisodeLabel,
   } = useCinema();
 
   // 🎬 视频观看历史（V1）：按 owner 隔离的写入 + 待续播任务消费
@@ -100,7 +126,6 @@ export default function CinemaScreen() {
   //       彻底避免「同一毫秒两次点击」导致 nonce 相同、任务被误判为已应用。
   const appliedResumeTaskIdRef = useRef(null);
   // 🎯 续播 seek 定时器：等播放器 readyToPlay 后再 seek，避免「资源未就绪就 seek」失败
-  const resumeSeekTimerRef = useRef(null);
   // 🎯 续播超时定时器：任务创建后若在 RESUME_TASK_TIMEOUT_MS 内未能完成，
   //    主动作废任务，避免「历史 URL 存在就无限等待」。
   const resumeTimeoutTimerRef = useRef(null);
@@ -444,152 +469,131 @@ export default function CinemaScreen() {
   //         ③ 都无法确认 → 留空，绝不编造数字
   //       ⚠️ episodeId 仍完整保留在 URL 定位与 recordKey / mediaKey 身份计算中，
   //          本处只影响「展示给用户的文字」。
-  const watchMetaRef = useRef({
-    mediaUrl: '',
-    pageUrl: '',
-    episodePageUrl: '',
-    episodeId: 0,
-    episodeTitle: '',
-    title: '',
-    episodeLabel: '',
-  });
-  useEffect(() => {
-    const epTitle = (currentEpisodeIndex >= 0 && episodeList[currentEpisodeIndex]?.title) || '';
-    // 🎯 P0-5：落盘「实际成功播放的那一集」的定位信息。
-    //    episodePageUrl 是播放器真正加载的播放页（不是首页 / 详情页）；
-    //    episodeId 仅用于定位，绝不作为集数展示（故障 A 已隔离）。
-    const triple = parseEpisodeTriple(episodePageUrl || '');
-    watchMetaRef.current = {
-      mediaUrl: currentUrl || '',
-      pageUrl: episodePageUrl || '',
-      episodePageUrl: episodePageUrl || '',
-      episodeId: triple ? triple.episodeId : 0,
-      episodeTitle: epTitle,
-      title: epTitle,
-      episodeLabel: resolveEpisodeLabel(episodeList, currentEpisodeIndex),
-    };
-  }, [currentUrl, episodePageUrl, currentEpisodeIndex, episodeList]);
-
-  const { markCompleted } = useWatchProgressRecorder({
+  // 🎯 P0-5：落盘「实际成功播放的那一集」的定位信息。
+  //    episodePageUrl 是播放器真正加载的播放页（不是首页 / 详情页）；
+  //    episodeId 仅用于定位，绝不作为集数展示（故障 A 已隔离）。
+  // 🐞 真机故障（切集后点历史无法打开对应网页）根因修复（第三处·过渡期保护）：
+  //    切集时 requestEpisode 会先同步 episodePageUrl（新集），而 currentUrl（mediaUrl）
+  //    要等隐藏 WebView 嗅探到新 m3u8 后才更新。这中间存在一个极短的过渡窗口：
+  //    pageUrl 已是新集、mediaUrl 仍是旧集。若此时恰好触发写入，会落盘
+  //    「新集 pageUrl + 旧集 mediaUrl」的错配记录。
+  //    一致性保护逻辑已收敛到纯函数 buildWatchMeta（生产与测试共用）：
+  //    当 mediaUrl 与 pageUrl 的剧集三元组不一致时，mediaUrl 置空，使
+  //    buildMediaKey 走「媒体缺失」分支，仅以 pageUrl 三元组作为身份。
+  //    ⚠️ 只影响「写入端元数据」，不触碰播放 / 嗅探 / 续播逻辑。
+  //
+  //    实现说明：getMeta 仅在真正落盘时（500ms 采样 / 暂停 / 卸载）被调用，
+  //    此时组件闭包内的 currentUrl / episodePageUrl / mediaPageUrl / currentEpisodeLabel
+  //    均为最新值；useWatchProgressRecorder 内部用 getMetaRef 每次渲染刷新该闭包。
+  //    因此直接在此闭包内惰性计算 buildWatchMeta 即可，无需新增 effect / ref。
+  //    ⚠️ 集数标签由 useCinema 预先解析（currentEpisodeLabel），此处只传原始字符串，
+  //       不在组件体内引用 episodeList / currentEpisodeIndex，避免扰动 React Compiler
+  //       对本组件既有 useCallback 记忆化的推断。
+  // 🎯 P18 Gatekeeper 补充修复（切集过渡期暂停写入）：
+  //    mediaPageUrl 为 null 表示「播放源已与目标集脱钩、新媒体尚未加载完成」，
+  //    即切集过渡期。此时播放器仍持有旧集 currentTime / duration，必须暂停写入，
+  //    否则会把旧集进度写到新集身份上（旧集进度污染新集）。
+  //    只有 loadUrl 把 mediaPageUrl 同步为新集播放页（身份一致）后才恢复记录。
+  //    ⚠️ 旧集最后一次有效进度由 requestEpisode 在切集「之前」主动 flush 保留。
+  const isSwitchTransition = mediaPageUrl === null;
+  const { markCompleted, flush } = useWatchProgressRecorder({
     player,
     enabled: !!currentUrl,
-    getMeta: () => watchMetaRef.current,
+    paused: isSwitchTransition || localLoad?.status === 'loading' || !!pendingResume,
+    getMeta: () => buildWatchMeta({
+      currentUrl,
+      episodePageUrl,
+      mediaPageUrl,
+      episodeLabel: currentEpisodeLabel,
+    }),
     saveWatchRecord,
   });
 
-  // 🎬 视频观看历史（V1）：Case A 续播 —— 播放器就绪后 seek 到历史位置
-  //    🛡️ P0-1 / P0-3 修复要点：
-  //      1. 身份核验：seek 前必须确认「当前播放媒体」与任务目标一致
-  //         （isResumeTargetCurrent），不一致绝不 seek，避免第 8 集进度套到第 9 集。
-  //      2. 就绪判定：只在 status === 'readyToPlay' 且时长已知时 seek。
-  //      3. 消费时机：只有 seek 成功执行后才 consumePendingResume(taskId)，
-  //         失败 / 越界 / 超时一律 ABORTED 清理，绝不残留。
-  //      4. 超时兜底：任务创建后超过 RESUME_TASK_TIMEOUT_MS 未完成 → 主动作废。
-  //      5. taskId 去重：同一任务只应用一次，避免重渲染重复 seek。
+  // 🎯 P18 Gatekeeper 补充修复：切集「之前」主动 flush 旧集最后一次有效进度。
+  //    切集瞬间 requestEpisode 会同步 episodePageUrl=新集、mediaPageUrl=null，
+  //    此后写入端进入暂停态（paused=true），旧集进度不再被采样。
+  //    因此必须在切集动作发生「之前」把旧集当前进度落盘一次，避免丢失。
+  //    ⚠️ flush 内部读取的是「切集前」的 getMeta（旧集身份），落盘到旧集记录，
+  //       不会污染新集。flush 自身也遵守 paused 规则（此处 paused 仍为 false）。
+  const flushBeforeSwitch = useCallback(() => {
+    try { flush(); } catch (_e) {}
+  }, [flush]);
+
+  // ⏭️ Sync Cinema V1.1：自定义跳过片头 / 片尾
+  //    · 设置按 owner（user.id）+ 剧集标识（showKey）隔离持久化；
+  //    · showKey 由播放页 URL 的剧集三元组（vodId + sourceId）推导，同剧所有集共享；
+  //    · 无法确定剧集（showKey 为 null）时安全降级：不持久化、不自动跳过。
+  const { getShowSettings, saveShowSettings } = useSkipIntroOutro(user?.id ?? null, authEpoch);
+  const currentShowKey = buildShowKey(episodePageUrl || '');
+  const skipSettings = getShowSettings(currentShowKey);
+  // 🧠 片头按钮：记录本次加载是否已点击过「跳过片头」，避免重复触发
+  const introClickedTokenRef = useRef(null);
+  // 🧠 片尾按钮：记录本次加载是否已点击过「跳过片尾」，避免重复触发
+  const outroClickedTokenRef = useRef(null);
+  // 🧠 双人同步模式判定：partnerStatus 含「对方」表示房间内有另一人
+  const syncActive = typeof partnerStatus === 'string' && partnerStatus.includes('对方');
+  // 🧠 片头按钮可见性（由 500ms 轮询驱动 currentTime/duration 变化后重算）
+  const [introButtonVisible, setIntroButtonVisible] = useState(false);
+  // 🧠 片尾按钮可见性（由 500ms 轮询驱动 currentTime/duration 变化后重算）
+  const [outroButtonVisible, setOutroButtonVisible] = useState(false);
+  // 🧠 设置面板开关（在「更多」菜单中打开）
+  const [showSkipSettings, setShowSkipSettings] = useState(false);
+  // 🧠 设置面板的本地输入态（分钟 + 秒，字符串，允许用户自由输入）
+  const [introMinInput, setIntroMinInput] = useState('');
+  const [introSecInput, setIntroSecInput] = useState('');
+  const [outroMinInput, setOutroMinInput] = useState('');
+  const [outroSecInput, setOutroSecInput] = useState('');
+  const [introEnabledInput, setIntroEnabledInput] = useState(false);
+  const [outroEnabledInput, setOutroEnabledInput] = useState(false);
+  const [skipInputError, setSkipInputError] = useState('');
+
+  // The browser transfers ownership only when its route transition commits.
+  // Native source replacement must resolve before the resume controller can seek.
   useEffect(() => {
     const task = pendingResume;
-    if (!task || !player) return;
-    // 🆔 同一任务只处理一次
+    if (!task || !player || task.status !== RESUME_TASK_STATUS.MATCHED) return;
     if (appliedResumeTaskIdRef.current === task.taskId) return;
-    // ⏳ 已安排 seek（等待播放器 ready）→ 不再重复安排，也绝不因重渲染取消
-    if (resumeSeekTimerRef.current) return;
-
-    // ⏱️ 超时兜底：任务过期 → 作废，不再无限等待
     if (isResumeTaskExpired(task)) {
-      appliedResumeTaskIdRef.current = task.taskId;
       updatePendingResumeStatus(task.taskId, RESUME_TASK_STATUS.ABORTED);
       return;
     }
-
-    // 🛡️ 身份核验：当前播放媒体必须与任务目标一致，否则不 seek
-    //    ═══════════════════════════════════════════════════════════════════
-    //    🐞 最终收口修复（媒体身份语义统一）：
-    //       旧实现只传 { mediaUrl, pageUrl } 给 buildMediaKey，不传 episode，
-    //       于是得到 `m:<mediaUrl>`；而历史记录的 mediaKey 是
-    //       `ep:<site>:<vod>:<src>:<ep>`。两者永不相等 → seek 永不执行，
-    //       只有「媒体 URL 逐字节相同」才能侥幸续播，换 CDN 即彻底失效。
-    //       现在同时提供 recordKey（与 CDN 无关的「哪一集」身份）与 mediaKey
-    //       （实际加载的资源身份），由 isResumeTargetCurrent 按三层模型判定：
-    //         · recordKey 一致 → 同一集，允许续播（换 CDN 也成立）
-    //         · mediaKey 一致  → 同一片源，允许续播
-    //         · 仅 pageUrl 相同 → 拒绝（防同页广告 / 同页不同集）
-    //    ═══════════════════════════════════════════════════════════════════
-    const currentPageUrl = episodePageUrl || '';
-    const currentMediaUrl = currentUrl || '';
-    const current = {
-      // ① 观看记录身份：内部强制解析剧集三元组，与历史记录同源
-      recordKey: buildRecordKey({ mediaUrl: currentMediaUrl, pageUrl: currentPageUrl }),
-      // ② 实际媒体身份：播放器此刻真正加载的资源
-      mediaKey: buildMediaKey({ mediaUrl: currentMediaUrl, pageUrl: currentPageUrl }),
-      mediaUrl: currentMediaUrl,
-      pageUrl: currentPageUrl,
+    const pageUrl = episodePageUrl || '';
+    const mediaUrl = currentUrl || '';
+    if (localLoad?.url === mediaUrl && localLoad.status === 'error') {
+      updatePendingResumeStatus(task.taskId, RESUME_TASK_STATUS.ABORTED);
+      return;
+    }
+    if (!mediaUrl || !confirmTargetPageLoaded({ taskPageUrl: task.pageUrl, loadedUrl: mediaPageUrl }) ||
+        !confirmTargetPageLoaded({ taskPageUrl: task.pageUrl, loadedUrl: pageUrl }) || !isResumeTargetCurrent(task, {
+      recordKey: buildRecordKey({ mediaUrl, pageUrl }),
+      mediaKey: buildMediaKey({ mediaUrl, pageUrl }),
+      mediaUrl, pageUrl,
+    })) return;
+    if (localLoad?.status !== 'ready' || localLoad.url !== mediaUrl) return;
+    const generation = localLoad.generation;
+    const target = Number(task.seekSeconds);
+    const isCurrent = () => {
+      const active = pendingResumeRef.current;
+      return active?.taskId === task.taskId && active.status === RESUME_TASK_STATUS.MATCHED &&
+        isLocalLoadCurrent(generation, mediaUrl);
     };
-    if (!isResumeTargetCurrent(task, current)) {
-      // 媒体身份尚未确认（可能仍在切源 / 嗅探中）→ 等待，不消费、不 seek
-      //    ⚠️ 若任务已过期，上面的超时分支会兜底清理。
-      return;
-    }
-
-    const seekSeconds = Number(task.seekSeconds) || 0;
-    if (seekSeconds <= 0) {
-      // 从头播放：无需 seek，直接消费任务
-      appliedResumeTaskIdRef.current = task.taskId;
-      consumePendingResume(task.taskId);
-      return;
-    }
-    if (playerStatus !== 'readyToPlay') return;
-    const dur = player.duration || 0;
-    // 时长未知或目标越界 → 不 seek（避免 seek 到片尾外导致失败），作废任务
-    if (!(dur > 0) || seekSeconds >= dur - 1) {
-      appliedResumeTaskIdRef.current = task.taskId;
-      updatePendingResumeStatus(task.taskId, RESUME_TASK_STATUS.ABORTED);
-      return;
-    }
-    appliedResumeTaskIdRef.current = task.taskId;
-    // 标记为 MATCHED：身份已确认，等待 seek 执行
-    //    🐞 P0 修复（seek 定时器被 effect cleanup 取消）：
-    //       旧实现在本 effect 内 `return () => clearTimeout(resumeSeekTimerRef.current)`。
-    //       而 updatePendingResumeStatus(MATCHED) 会改变 pendingResume → 触发本 effect
-    //       重新执行 → 上一次的 cleanup 立即清掉刚安排的 120ms seek 定时器 →
-    //       seek 永不执行，续播彻底失效。
-    //       现在：seek 定时器不再由本 effect 的 cleanup 取消（改由卸载 effect 统一清理），
-    //       且用 resumeSeekTimerRef 作为「已安排」闸门，重渲染不会重复安排或取消。
-    updatePendingResumeStatus(task.taskId, RESUME_TASK_STATUS.MATCHED);
-    // 延后一帧再 seek，确保播放器已完成源切换
-    resumeSeekTimerRef.current = setTimeout(() => {
-      resumeSeekTimerRef.current = null;
-      let seekOk = false;
-      try {
-        player.currentTime = seekSeconds;
-        player.play();
-        seekOk = true;
-      } catch (_e) {
-        // seek 失败：静默降级为从头播放
-      }
-      if (seekOk) {
-        // ✅ seek 成功 → 消费任务（终态 APPLIED）
-        updatePendingResumeStatus(task.taskId, RESUME_TASK_STATUS.APPLIED);
+    return startResumePosition({
+      player,
+      targetSeconds: target,
+      isCurrent,
+      shouldCancel: () => isScrubbing.current || gestureLock.current === 'horizontal',
+      deadline: Number(task.createdAt) + 45000,
+      onApplied: () => {
+        appliedResumeTaskIdRef.current = task.taskId;
         consumePendingResume(task.taskId);
-      } else {
-        // ❌ seek 失败 → 作废任务，记录仍保留（用户可再次点击续播）
+      },
+      onAborted: () => {
+        appliedResumeTaskIdRef.current = task.taskId;
         updatePendingResumeStatus(task.taskId, RESUME_TASK_STATUS.ABORTED);
-      }
-    }, 120);
-    // ⚠️ 故意不返回 cleanup：seek 定时器必须活过本次 effect 重跑，
-    //    否则 MATCHED 状态更新会取消自己的 seek。卸载清理见下方独立 effect。
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- consumePendingResume/updatePendingResumeStatus 为稳定引用
-  }, [pendingResume, player, playerStatus, currentUrl, episodePageUrl]);
-
-  // 🧹 卸载时清理续播 seek 定时器（唯一清理点，避免 effect 重跑误取消）
-  useEffect(
-    () => () => {
-      if (resumeSeekTimerRef.current) {
-        clearTimeout(resumeSeekTimerRef.current);
-        resumeSeekTimerRef.current = null;
-      }
-    },
-    []
-  );
+      },
+    });
+  }, [pendingResume, player, currentUrl, episodePageUrl, mediaPageUrl, localLoad,
+    isLocalLoadCurrent, consumePendingResume, updatePendingResumeStatus]);
 
   // ⏱️ 续播任务超时兜底：任务存在但长时间未完成（如播放器一直未就绪）→ 主动作废
   //    避免「历史 URL 存在就无限等待」。切号 / 卸载时由 Context 渲染期清理。
@@ -615,6 +619,37 @@ export default function CinemaScreen() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- updatePendingResumeStatus 为稳定引用
   }, [pendingResume]);
+
+  // ⏭️ 片头按钮可见性（Sync Cinema V1.2：片头改为手动跳过）
+  //    与片尾按钮完全对称：只决定「是否展示按钮」，绝不自动 seek。
+  //    用户点击后由 handleSkipIntro 执行一次 seek 到 introSeconds。
+  //    · 切集：currentUrl 变化 → 已点击 token 失效 → 按新集实际进度重新评估；
+  //    · 已越过片头区间 → 自动隐藏；
+  //    · 历史续播位置由续播 effect 单独处理，本按钮不影响历史播放位置。
+  useEffect(() => {
+    const decision = decideIntroButton({
+      settings: skipSettings,
+      currentTime,
+      duration,
+    });
+    // 已点击过本集片头 → 不再展示（避免重复触发）
+    const clicked = introClickedTokenRef.current === currentUrl;
+    setIntroButtonVisible(decision.visible && !clicked);
+  }, [skipSettings, currentTime, duration, currentUrl]);
+
+  // ⏭️ 片尾按钮可见性（Sync Cinema V1.1）
+  //    由 currentTime / duration 变化驱动重算。只决定「是否展示按钮」，
+  //    绝不自动跳集 —— 点击行为由 handleSkipOutro 走「结束本集」流程。
+  useEffect(() => {
+    const decision = decideOutroButton({
+      settings: skipSettings,
+      currentTime,
+      duration,
+    });
+    // 已点击过本集片尾 → 不再展示（避免重复触发）
+    const clicked = outroClickedTokenRef.current === currentUrl;
+    setOutroButtonVisible(decision.visible && !clicked);
+  }, [skipSettings, currentTime, duration, currentUrl]);
 
   // 💡 屏幕常亮：仅在「沉浸式全屏 + 正在播放」时激活，其余情况立即释放。
   //    用固定 tag，保证多次激活/释放不会叠加锁；卸载时兜底释放。
@@ -657,6 +692,8 @@ export default function CinemaScreen() {
     // 边界判断：只有确实存在下一集才自动切换
     if (index < 0 || index >= total - 1) return;
     autoNextGuardRef.current = true;
+    // 🎯 切集前先落盘旧集最后一次有效进度（切集后进入暂停态，不再采样旧集）
+    flushBeforeSwitch();
     playNextEpisode();
     // 800ms 后解锁：足够覆盖一次切集请求，又不会长期锁死后续的片尾事件
     setTimeout(() => { autoNextGuardRef.current = false; }, 800);
@@ -702,6 +739,124 @@ export default function CinemaScreen() {
     showUI();
   };
 
+  // ⏭️ 点击「跳过片头」（Sync Cinema V1.2：片头改为手动跳过）
+  //    ═══════════════════════════════════════════════════════════════════
+  //    语义：用户主动点击后，执行「一次」seek 到设置的片头结束位置。
+  //      · 绝不自动 seek：只有本回调被点击时才跳；
+  //      · 只跳一次：记录已点击 token（currentUrl），按钮随即隐藏；
+  //      · 不点击 → 正常从头播放，不做任何干预；
+  //      · 不影响历史续播位置：续播由上方续播 effect 单独负责；
+  //      · 同步模式：与现有播放控制权限一致 —— 同步中点击时广播 SEEK，
+  //        让对端同步到相同位置，避免单侧进度分叉。
+  //    ═══════════════════════════════════════════════════════════════════
+  const handleSkipIntro = useCallback(() => {
+    if (!player) return;
+    const target = skipSettings.introSeconds;
+    if (!(target > 0)) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    // 标记本集片头已点击（隐藏按钮，避免重复触发）
+    introClickedTokenRef.current = currentUrl;
+    setIntroButtonVisible(false);
+    try {
+      player.currentTime = target;
+      // 同步模式：广播 SEEK，让对端跳到相同位置（与现有同步控制权限一致）
+      if (syncActive) emitCommand('SEEK', target);
+    } catch (_e) {
+      // seek 失败：静默降级，保持原位置
+    }
+    showUI();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- emitCommand / showUI 为稳定引用
+  }, [player, skipSettings, currentUrl, syncActive]);
+
+  // ⏭️ 点击「跳过片尾」（Sync Cinema V1.1）
+  //    ═══════════════════════════════════════════════════════════════════
+  //    语义：手动结束本集，绝不自动跳集。
+  //      · 标记本集为已完成（复用现有 markCompleted，与 playToEnd 一致）；
+  //      · 记录已点击 token，避免重复触发；
+  //      · 若有下一集 → 走现有 playNextEpisode（与自动连播同一路径，不新增同步逻辑）；
+  //      · 若为最后一集 → 仅标记完成，停在片尾（不弹任何东西）。
+  //    ⚠️ 不在此处写「下一集」的进度记录：markCompleted 只写当前集，
+  //       下一集由播放器真正加载后由 useWatchProgressRecorder 正常采集。
+  //    ⚠️ 同步模式：不绕过房间播放控制 —— 切集仍走 playNextEpisode（内部会广播），
+  //       与「自动连播」完全一致，不会造成单侧进度分叉。
+  //    ═══════════════════════════════════════════════════════════════════
+  const handleSkipOutro = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    // 标记本集片尾已点击（隐藏按钮，避免重复触发）
+    outroClickedTokenRef.current = currentUrl;
+    setOutroButtonVisible(false);
+    // 标记本集已完成（复用现有安全完成流程）
+    try { markCompleted(); } catch (_e) {}
+    // 有下一集 → 走现有切集路径（与自动连播一致，内部已做边界判断与同步广播）
+    const { index, total } = autoNextStateRef.current;
+    if (index >= 0 && index < total - 1) {
+      // 🎯 切集前先落盘旧集最后一次有效进度（切集后进入暂停态，不再采样旧集）
+      flushBeforeSwitch();
+      playNextEpisode();
+    }
+    showUI();
+  };
+
+  // ⏭️ 打开「跳过片头/片尾」设置面板：用当前剧集设置回填输入框
+  const openSkipSettings = useCallback(() => {
+    Haptics.selectionAsync();
+    const s = skipSettings;
+    const intro = splitDuration(s.introSeconds);
+    const outro = splitDuration(s.outroSeconds);
+    setIntroEnabledInput(!!s.introEnabled);
+    setIntroMinInput(s.introSeconds > 0 ? String(intro.minutes) : '');
+    setIntroSecInput(s.introSeconds > 0 ? String(intro.seconds) : '');
+    setOutroEnabledInput(!!s.outroEnabled);
+    setOutroMinInput(s.outroSeconds > 0 ? String(outro.minutes) : '');
+    setOutroSecInput(s.outroSeconds > 0 ? String(outro.seconds) : '');
+    setSkipInputError('');
+    setShowMoreMenu(false);
+    setShowSkipSettings(true);
+  }, [
+    skipSettings,
+    setIntroEnabledInput, setIntroMinInput, setIntroSecInput,
+    setOutroEnabledInput, setOutroMinInput, setOutroSecInput,
+    setSkipInputError, setShowMoreMenu, setShowSkipSettings,
+  ]);
+
+  // ⏭️ 保存「跳过片头/片尾」设置
+  //    · 自由输入分钟 + 秒，经 parseDurationInput 校验换算；
+  //    · 任一非法 → 显示错误、不保存；
+  //    · 无法确定剧集（showKey 为 null）→ 提示无法保存（安全降级）。
+  const handleSaveSkipSettings = () => {
+    if (!currentShowKey) {
+      setSkipInputError('无法识别当前剧集，设置无法保存');
+      return;
+    }
+    const introParsed = parseDurationInput(introMinInput, introSecInput);
+    if (!introParsed.ok) {
+      setSkipInputError('片头时长输入无效（秒需小于 60，且不能为负）');
+      return;
+    }
+    const outroParsed = parseDurationInput(outroMinInput, outroSecInput);
+    if (!outroParsed.ok) {
+      setSkipInputError('片尾时长输入无效（秒需小于 60，且不能为负）');
+      return;
+    }
+    if (introEnabledInput && introParsed.totalSeconds <= 0) {
+      setSkipInputError('启用片头跳过时，时长必须大于 0');
+      return;
+    }
+    if (outroEnabledInput && outroParsed.totalSeconds <= 0) {
+      setSkipInputError('启用片尾跳过时，时长必须大于 0');
+      return;
+    }
+    saveShowSettings(currentShowKey, {
+      introEnabled: introEnabledInput,
+      introSeconds: introParsed.totalSeconds,
+      outroEnabled: outroEnabledInput,
+      outroSeconds: outroParsed.totalSeconds,
+    });
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    setSkipInputError('');
+    setShowSkipSettings(false);
+  };
+
   // ⏩ 统一设置播放速率（幂等，且绝不触发多余的原生写入）
   //
   //    🐞 修复「点按 2X / 长按 2X / 结束 2X 时画面停顿一下」：
@@ -738,11 +893,11 @@ export default function CinemaScreen() {
     if (player.playbackRate === rate) return;
     // 2) preservesPitch 默认就是 true，只有被外部改成 false 时才需要纠正一次
     if (!pitchFixedRef.current && player.preservesPitch !== true) {
-      player.preservesPitch = true;
+      enableNativePitchPreservation(player);
       pitchFixedRef.current = true;
     }
     // 3) 只写速率，不附带 play()
-    player.playbackRate = rate;
+    setNativePlaybackRate(player, rate);
   }, [player]);
 
   // ⏩ 延后一帧写速率：让 React 先把「2X 高亮」渲染出来，
@@ -1034,7 +1189,7 @@ export default function CinemaScreen() {
     speedLockedRef.current = false;
     setSpeedLocked(false);
     // 同时把播放速率复位（新源默认 1.0x），避免继承上一集的 2x
-    if (player && player.playbackRate !== 1.0) player.playbackRate = 1.0;
+    if (player && player.playbackRate !== 1.0) setNativePlaybackRate(player, 1.0);
   }, [episodeSwitchRequest, player, currentUrl]);
 
   // 监听首次抓取请求 → 只抓选集列表（列表模式，不切集）
@@ -1292,8 +1447,32 @@ export default function CinemaScreen() {
             </TouchableOpacity>
           </Animated.View>
 
-          <Animated.View style={[styles.immersiveBottomBar, { 
-            opacity: controlsOpacity, 
+          {/* ⏭️ 跳过片头按钮：处于片头区间时显示，手动点击跳过一次（绝不自动跳） */}
+          {introButtonVisible && (
+            <TouchableOpacity
+              onPress={handleSkipIntro}
+              style={[styles.skipIntroBtn, { bottom: Math.max(insets.bottom + 76, 92) }]}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="play-skip-forward" size={18} color="#FFF" />
+              <Text style={styles.skipOutroText}>跳过片头</Text>
+            </TouchableOpacity>
+          )}
+
+          {/* ⏭️ 跳过片尾按钮：进入片尾窗口时显示，手动点击结束本集（绝不自动跳集） */}
+          {outroButtonVisible && (
+            <TouchableOpacity
+              onPress={handleSkipOutro}
+              style={[styles.skipOutroBtn, { bottom: Math.max(insets.bottom + 76, 92) }]}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="play-skip-forward" size={18} color="#FFF" />
+              <Text style={styles.skipOutroText}>跳过片尾</Text>
+            </TouchableOpacity>
+          )}
+
+          <Animated.View style={[styles.immersiveBottomBar, {
+            opacity: controlsOpacity,
             paddingBottom: Math.max(insets.bottom + 8, 24),
             paddingLeft: Math.max(insets.left || 0, 16),
             paddingRight: Math.max(insets.right || 0, 16)
@@ -1472,8 +1651,147 @@ export default function CinemaScreen() {
                       {autoNextEnabled ? '自动连播已开启' : '自动连播已关闭'}
                     </Text>
                   </TouchableOpacity>
+
+                  {/* ⏭️ 跳过片头 / 片尾设置 */}
+                  <TouchableOpacity
+                    style={styles.moreMenuItem}
+                    onPress={openSkipSettings}
+                  >
+                    <Ionicons
+                      name="play-skip-forward"
+                      size={22}
+                      color={(skipSettings.introEnabled || skipSettings.outroEnabled) ? '#FFF' : 'rgba(255,255,255,0.45)'}
+                    />
+                    <Text style={styles.moreMenuLabel}>
+                      {skipSettings.introEnabled
+                        ? `片头跳过 ${formatSkipDuration(skipSettings.introSeconds)}`
+                        : (skipSettings.outroEnabled
+                          ? `片尾跳过 ${formatSkipDuration(skipSettings.outroSeconds)}`
+                          : '跳过片头 / 片尾')}
+                    </Text>
+                  </TouchableOpacity>
                 </BlurView>
               </View>
+            </View>
+          )}
+
+          {/* ⏭️ 跳过片头/片尾设置面板（自由输入分钟 + 秒） */}
+          {showSkipSettings && (
+            <View style={styles.moreMenuOverlay}>
+              <TouchableOpacity
+                style={StyleSheet.absoluteFill}
+                activeOpacity={1}
+                onPress={() => { setShowSkipSettings(false); showUI(); }}
+              />
+              <KeyboardAvoidingView
+                behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+                style={[styles.moreMenu, { paddingBottom: Math.max(insets.bottom + 8, 24) }]}
+              >
+                <BlurView intensity={80} tint="dark" style={[styles.moreMenuCard, { paddingHorizontal: 20, paddingVertical: 16 }]}>
+                  <Text style={{ color: '#FFF', fontSize: 16, fontWeight: '700', marginBottom: 4 }}>跳过片头 / 片尾</Text>
+                  <Text style={{ color: 'rgba(255,255,255,0.55)', fontSize: 12, marginBottom: 16 }}>
+                    {currentShowKey ? '设置对本剧所有集生效' : '当前剧集无法识别，设置无法保存'}
+                  </Text>
+
+                  {/* 片头 */}
+                  <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
+                    <TouchableOpacity
+                      onPress={() => { Haptics.selectionAsync(); setIntroEnabledInput((v) => !v); }}
+                      style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}
+                    >
+                      <Ionicons
+                        name={introEnabledInput ? 'checkbox' : 'square-outline'}
+                        size={22}
+                        color={introEnabledInput ? '#34C759' : 'rgba(255,255,255,0.5)'}
+                      />
+                      <Text style={{ color: '#FFF', fontSize: 14, marginLeft: 8 }}>跳过片头</Text>
+                    </TouchableOpacity>
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 16 }}>
+                    <TextInput
+                      style={styles.skipInput}
+                      keyboardType="number-pad"
+                      placeholder="分"
+                      placeholderTextColor="#8E8E93"
+                      value={introMinInput}
+                      onChangeText={setIntroMinInput}
+                      editable={introEnabledInput}
+                    />
+                    <Text style={{ color: 'rgba(255,255,255,0.7)', marginHorizontal: 8 }}>分</Text>
+                    <TextInput
+                      style={styles.skipInput}
+                      keyboardType="number-pad"
+                      placeholder="秒"
+                      placeholderTextColor="#8E8E93"
+                      value={introSecInput}
+                      onChangeText={setIntroSecInput}
+                      editable={introEnabledInput}
+                    />
+                    <Text style={{ color: 'rgba(255,255,255,0.7)', marginLeft: 8 }}>秒</Text>
+                  </View>
+
+                  {/* 片尾 */}
+                  <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
+                    <TouchableOpacity
+                      onPress={() => { Haptics.selectionAsync(); setOutroEnabledInput((v) => !v); }}
+                      style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}
+                    >
+                      <Ionicons
+                        name={outroEnabledInput ? 'checkbox' : 'square-outline'}
+                        size={22}
+                        color={outroEnabledInput ? '#34C759' : 'rgba(255,255,255,0.5)'}
+                      />
+                      <Text style={{ color: '#FFF', fontSize: 14, marginLeft: 8 }}>片尾提示（剩余时长）</Text>
+                    </TouchableOpacity>
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 16 }}>
+                    <TextInput
+                      style={styles.skipInput}
+                      keyboardType="number-pad"
+                      placeholder="分"
+                      placeholderTextColor="#8E8E93"
+                      value={outroMinInput}
+                      onChangeText={setOutroMinInput}
+                      editable={outroEnabledInput}
+                    />
+                    <Text style={{ color: 'rgba(255,255,255,0.7)', marginHorizontal: 8 }}>分</Text>
+                    <TextInput
+                      style={styles.skipInput}
+                      keyboardType="number-pad"
+                      placeholder="秒"
+                      placeholderTextColor="#8E8E93"
+                      value={outroSecInput}
+                      onChangeText={setOutroSecInput}
+                      editable={outroEnabledInput}
+                    />
+                    <Text style={{ color: 'rgba(255,255,255,0.7)', marginLeft: 8 }}>秒</Text>
+                  </View>
+
+                  {syncActive && (
+                    <Text style={{ color: '#FF9F0A', fontSize: 12, marginBottom: 12 }}>
+                      同步观影中：点击「跳过片头」会同步双方进度，避免进度分叉
+                    </Text>
+                  )}
+                  {skipInputError !== '' && (
+                    <Text style={{ color: '#FF453A', fontSize: 12, marginBottom: 12 }}>{skipInputError}</Text>
+                  )}
+
+                  <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
+                    <TouchableOpacity
+                      onPress={() => { setShowSkipSettings(false); showUI(); }}
+                      style={{ paddingHorizontal: 16, paddingVertical: 10, marginRight: 8 }}
+                    >
+                      <Text style={{ color: 'rgba(255,255,255,0.7)', fontSize: 14 }}>取消</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={handleSaveSkipSettings}
+                      style={{ paddingHorizontal: 20, paddingVertical: 10, backgroundColor: '#0A84FF', borderRadius: 10 }}
+                    >
+                      <Text style={{ color: '#FFF', fontSize: 14, fontWeight: '600' }}>保存</Text>
+                    </TouchableOpacity>
+                  </View>
+                </BlurView>
+              </KeyboardAvoidingView>
             </View>
           )}
 
@@ -1484,6 +1802,8 @@ export default function CinemaScreen() {
             currentIndex={currentEpisodeIndex}
             onSelect={(index) => {
               setShowEpisodeDrawer(false);
+              // 🎯 手动换集前先落盘旧集最后一次有效进度（切集后进入暂停态）
+              flushBeforeSwitch();
               requestEpisode(index);
             }}
             onClose={() => setShowEpisodeDrawer(false)}
@@ -1695,6 +2015,43 @@ const styles = StyleSheet.create({
   inputOverlay: { position: 'absolute', width: '100%', height: '100%', justifyContent: 'flex-end', zIndex: 999 },
   inputRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(28,28,30,0.95)', paddingTop: 16 },
   input: { flex: 1, height: 44, backgroundColor: '#3A3A3C', borderRadius: 22, paddingHorizontal: 20, color: '#FFF', fontSize: 16 },
-  sendBtn: { marginLeft: 16, width: 44, height: 44, borderRadius: 22, backgroundColor: '#0A84FF', justifyContent: 'center', alignItems: 'center' }
+  sendBtn: { marginLeft: 16, width: 44, height: 44, borderRadius: 22, backgroundColor: '#0A84FF', justifyContent: 'center', alignItems: 'center' },
+
+  // ⏭️ 跳过片头按钮：悬浮在底栏上方，不遮挡核心控制（与片尾按钮对称）
+  skipIntroBtn: {
+    position: 'absolute',
+    right: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(10,132,255,0.92)',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 22,
+    zIndex: 30,
+  },
+  // ⏭️ 跳过片尾按钮：悬浮在底栏上方，不遮挡核心控制
+  skipOutroBtn: {
+    position: 'absolute',
+    right: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(10,132,255,0.92)',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 22,
+    zIndex: 30,
+  },
+  skipOutroText: { color: '#FFF', fontSize: 14, fontWeight: '700', marginLeft: 6 },
+  // ⏭️ 跳过片头/片尾设置面板的数字输入框
+  skipInput: {
+    flex: 1,
+    height: 40,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    color: '#FFF',
+    fontSize: 16,
+    textAlign: 'center',
+  },
 });
 // --- END OF FILE src/app/cinema.js ---
