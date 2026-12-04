@@ -159,7 +159,10 @@ export default {};
   //    本测试只验证 resolveCinemaRoomId 纯函数，故给出最小 stub。
   relStub('src/hooks/browser/useWatchHistory', `export const useWatchHistory = () => ({ watchList: [], upsertWatchRecord: () => {}, removeWatchRecord: () => {}, clearWatchHistory: () => {} }); export default {};`);
   relStub('src/hooks/browser/useWatchProgressRecorder', `export const useWatchProgressRecorder = () => ({ markCompleted: () => {}, flush: () => {} }); export default {};`);
-  relStub('src/hooks/browser/watchHistoryLogic', `export const buildMediaKey = () => 'm:stub'; export const buildRecordKey = () => 'r:stub'; export const isPendingResumeMatch = () => false; export const isResumeTargetCurrent = () => false; export const isResumeTaskExpired = () => false; export const parseEpisodeTriple = () => null; export const resolveEpisodeLabel = () => ''; export const RESUME_TASK_STATUS = { PENDING: 'PENDING', MATCHED: 'MATCHED', APPLIED: 'APPLIED', ABORTED: 'ABORTED' }; export default {};`);
+  relStub('src/hooks/browser/watchHistoryLogic', `export const buildWatchMeta = () => null; export const confirmTargetPageLoaded = () => false; export const buildMediaKey = () => 'm:stub'; export const buildRecordKey = () => 'r:stub'; export const isPendingResumeMatch = () => false; export const isResumeTargetCurrent = () => false; export const isResumeTaskExpired = () => false; export const parseEpisodeTriple = () => null; export const resolveEpisodeLabel = () => ''; export const RESUME_TASK_STATUS = { PENDING: 'PENDING', MATCHED: 'MATCHED', APPLIED: 'APPLIED', ABORTED: 'ABORTED' }; export default {};`);
+  relStub('src/hooks/browser/resumePositionController', 'export const startResumePosition = () => () => {};');
+  relStub('src/hooks/browser/useSkipIntroOutro', 'export const useSkipIntroOutro = () => ({});');
+  relStub('src/hooks/browser/skipIntroOutroLogic', fs.readFileSync(path.join(repoRoot, 'src/hooks/browser/skipIntroOutroLogic.js'), 'utf8'));
   relStub('src/hooks/useCinema', `export const useCinema = () => ({}); export default {};`);
   relStub('src/hooks/useAuth', `export const useAuth = () => ({ user: null }); export default {};`);
   relStub('src/hooks/useOwnerKey', `export const useOwnerKey = () => ({ ownerKey: 'anon::0' }); export default {};`);

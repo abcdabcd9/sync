@@ -1,3 +1,4 @@
+import { resolveEpisodeLabel } from './browser/watchHistoryLogic';
 // --- START OF FILE src/hooks/useCinema.tsx ---
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import type { ReactNode } from 'react';
@@ -56,7 +57,12 @@ function readLoadedUri(player: VideoPlayer | null | undefined): string | null {
     ?.currentSource?.uri ?? null;
 }
 
-/** `CinemaContext` 对外暴露的完整值（30 个字段，与迁移前 `value` 对象逐项一致）。 */
+type LocalLoad = {
+  generation: number;
+  status: 'idle' | 'loading' | 'ready' | 'error';
+  url: string | null;
+  pageUrl?: string | null;
+};
 export interface CinemaContextValue {
   player: VideoPlayer;
   currentUrl: string | null;
@@ -76,6 +82,10 @@ export interface CinemaContextValue {
   setScrubbing: (value: boolean) => void;
   episodeList: EpisodeItem[];
   episodePageUrl: string | null;
+  mediaPageUrl: string | null;
+  currentEpisodeLabel: string;
+  localLoad: LocalLoad;
+  isLocalLoadCurrent: (generation: number, url: string) => boolean;
   currentEpisodeIndex: number;
   episodeSwitchRequest: EpisodeSwitchRequest | null;
   episodeListRequested: boolean;
@@ -112,6 +122,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   //    episodePageUrl: 当前正在嗅探的剧集播放页（用于判断是否同一部剧）
   const [episodeList, setEpisodeList] = useState<EpisodeItem[]>([]);
   const [episodePageUrl, setEpisodePageUrl] = useState<string | null>(null);
+  const [mediaPageUrl, setMediaPageUrl] = useState<string | null>(null);
   const [currentEpisodeIndex, setCurrentEpisodeIndex] = useState(-1);
   // 🔄 切集请求：{ url, index, nonce } —— 由 cinema 页监听并驱动隐藏 WebView 重新嗅探
   const [episodeSwitchRequest, setEpisodeSwitchRequest] = useState<EpisodeSwitchRequest | null>(null);
@@ -168,6 +179,23 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   const lastForceSyncTime = useRef(0);
   const seekLockTimer = useRef(0);
   const currentUrlRef = useRef<string | null>(null);
+  const initialLocalLoad: LocalLoad = { generation: 0, status: 'idle', url: null };
+  const localLoadRef = useRef(initialLocalLoad);
+  const [localLoad, setLocalLoad] = useState(initialLocalLoad);
+  const localReplaceTailRef = useRef(Promise.resolve());
+  const publishLocalLoad = useCallback((next: LocalLoad) => {
+    if (localLoadRef.current.generation !== next.generation) {
+      if (silenceTimer.current) clearTimeout(silenceTimer.current);
+      silenceTimer.current = null;
+      isHandlingRemote.current = false;
+    }
+    localLoadRef.current = next;
+    setLocalLoad(next);
+  }, []);
+  const isLocalLoadCurrent = useCallback((generation: number, url: string) => {
+    const active = localLoadRef.current;
+    return active.generation === generation && active.status === 'ready' && active.url === url;
+  }, []);
   // 🎚️ 用户正在拖动进度条 / 屏幕横向快进中。
   //    拖动期间 currentTime 会被人为跳变，若轮询照常计算漂移，会把「用户主动 seek」
   //    误判成「播放漂移」并广播 AUTO_SYNC，导致对方画面乱跳。
@@ -326,6 +354,10 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     }
 
     if (url && url !== currentUrlRef.current) {
+      const generation = localLoadRef.current.generation + 1;
+      publishLocalLoad({ generation, status: 'idle', url: null });
+      isHandlingRemote.current = true;
+      setMediaPageUrl(null);
       // 🛡️ 防误重载：若播放器当前已加载的正是该源（例如影院页重新挂载后
       //    收到自己/对方携带同一 URL 的指令），只做时间同步，绝不 replaceAsync，
       //    否则视频会从头开始播放。
@@ -352,18 +384,26 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setCurrentUrl(url);
       // 🍎 附带 Referer / UA，绕过 iOS 原生播放器的防盗链 403
-      if (player) player.replaceAsync(buildVideoSource(url, episodePageUrlRef.current));
-
-      setTimeout(() => {
-        if (player) {
+      const source = buildVideoSource(url, episodePageUrlRef.current);
+      localReplaceTailRef.current = localReplaceTailRef.current.catch(() => {}).then(async () => {
+        if (localLoadRef.current.generation !== generation) return;
+        try {
+          await player.replaceAsync(source);
+        } catch {
+          if (localLoadRef.current.generation === generation) isHandlingRemote.current = false;
+          return;
+        }
+        if (localLoadRef.current.generation !== generation || handledRemoteCommandRef.current !== remoteCommand) return;
+        silenceTimer.current = setTimeout(() => {
+          if (localLoadRef.current.generation !== generation) return;
           const safeTime = isNaN(time) ? 0 : time;
           player.currentTime = safeTime;
           if (type === 'PLAY') { player.play(); setIsPlaying(true); }
           lastVideoTime.current = safeTime;
           isHandlingRemote.current = false;
           seekLockTimer.current = Date.now();
-        }
-      }, 1000);
+        }, 1000);
+      });
       return;
     }
 
@@ -386,56 +426,80 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       if (needsSync && !isSeekLocked) { player.currentTime = safeTime; lastVideoTime.current = safeTime; seekLockTimer.current = now; }
     }
     silenceTimer.current = setTimeout(() => { isHandlingRemote.current = false; }, 1200);
-  }, [remoteCommand]);
+  }, [remoteCommand, player, publishLocalLoad]);
 
   // 📺 loadUrl(url, pageUrl?)
   //    pageUrl：该 m3u8 对应的「剧集播放页」URL（如 /play/392563-36-700596.html）
   //    传入后影院可据此启动隐藏 WebView 抓取整部剧的选集列表
   const loadUrl = useCallback((url: string, pageUrl: string | null = null) => {
-    // 🐞 修复「安卓：最小化后点悬浮窗 / 点放映厅卡回到影院，进度条清空并从 0 重播」：
-    //    影院页重新挂载时若再次走到 loadUrl（例如从浏览器/放映厅卡重新投屏同一片源），
-    //    旧实现无条件 replaceAsync → 原生 ExoPlayer 重建 MediaItem → 位置归零。
-    //    这里加一道「同源短路」：目标 URL 与当前播放源一致、且播放器已加载该源时，
-    //    只做状态同步（取消最小化 + 恢复播放），绝不 replaceAsync。
+    if (!player || !url) return;
+    const previous = localLoadRef.current;
+    const resolvedPage = pageUrl || episodePageUrlRef.current || null;
+    // Repeated invocation while the same local load is in flight must not launch another replace.
+    if (previous.status === 'loading' && previous.url === url && previous.pageUrl === resolvedPage) return;
     const loadedUri = readLoadedUri(player);
-    const isSameSource = !!url && url === currentUrlRef.current && (!loadedUri || loadedUri === url);
-    if (isSameSource) {
+    const sameSource = url === currentUrlRef.current &&
+      (!loadedUri || loadedUri === url) && previous.status !== 'loading' &&
+      player.status !== 'error' &&
+      (previous.status === 'ready' && previous.url === url || loadedUri === url);
+    const request: LocalLoad = { generation: previous.generation + 1, status: 'loading', url, pageUrl: resolvedPage };
+    publishLocalLoad(request);
+    currentUrlRef.current = url;
+    setCurrentUrl(url);
+    setIsMinimized(false);
+    if (sameSource) {
       if (pageUrl) setEpisodePageUrl(pageUrl);
-      setIsMinimized(false);
-      if (player && !player.playing) { player.play(); setIsPlaying(true); }
+      setMediaPageUrl(resolvedPage);
+      try {
+        if (!player.playing) player.play();
+        setIsPlaying(true);
+        publishLocalLoad({ ...request, status: 'ready' });
+      } catch {
+        publishLocalLoad({ ...request, status: 'error' });
+      }
       return;
     }
-    setCurrentUrl(url);
+    setMediaPageUrl(null);
     if (pageUrl) {
       setEpisodePageUrl(pageUrl);
-      // 换剧/换集 → 清空旧选集列表，等待隐藏 WebView 重新抓取
       setEpisodeList([]);
       setCurrentEpisodeIndex(-1);
-      // 🚀 首次抓取：投屏时自动抓一次选集列表（不切集，只抓列表）
-      //    由 cinema 页监听 episodeListRequest 并挂载隐藏 WebView
       setEpisodeListRequested(true);
       setEpisodeListRequest({ url: pageUrl, nonce: Date.now() });
     }
-    // 🍎 附带 Referer / UA，绕过 iOS 原生播放器的防盗链 403
-    //    referer 优先用本次传入的 pageUrl，其次用当前剧集页
-    const source = buildVideoSource(url, pageUrl || episodePageUrlRef.current);
-    if (Platform.OS === 'ios') {
-      if (player) player.pause();
-      setTimeout(() => {
-        if (player) player.replaceAsync(source);
-        setIsMinimized(false);
-        setTimeout(() => { if (player) { player.play(); setIsPlaying(true); } }, 1000);
-      }, 50);
-    } else {
-      if (player) player.replaceAsync(source);
-      setIsMinimized(false);
-      setTimeout(() => { if (player) { player.play(); setIsPlaying(true); } }, 800);
-    }
-  }, [player]);
+    const source = buildVideoSource(url, resolvedPage);
+    // Serialize local replacement calls: a superseded async replacement must not start playback.
+    localReplaceTailRef.current = localReplaceTailRef.current.catch(() => {}).then(async () => {
+      if (localLoadRef.current.generation !== request.generation) return;
+      try {
+        if (Platform.OS === 'ios') player.pause();
+        await player.replaceAsync(source);
+        if (localLoadRef.current.generation !== request.generation) return;
+        // One start, after replacement resolves. No delayed 800/1000 ms play that can race resume.
+        player.play();
+        setIsPlaying(true);
+        setMediaPageUrl(resolvedPage);
+        publishLocalLoad({ ...request, status: 'ready' });
+      } catch {
+        if (localLoadRef.current.generation !== request.generation) return;
+        setIsPlaying(false);
+        publishLocalLoad({ ...request, status: 'error' });
+      }
+    });
+  }, [player, publishLocalLoad]);
 
   const closePlayer = useCallback(async () => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-    if (player) { player.pause(); player.replaceAsync(null); }
+    const closed: LocalLoad = { generation: localLoadRef.current.generation + 1, status: 'idle', url: null };
+    publishLocalLoad(closed);
+    currentUrlRef.current = null;
+    if (player) {
+      try { player.pause(); } catch {}
+      localReplaceTailRef.current = localReplaceTailRef.current.catch(() => {}).then(async () => {
+        if (localLoadRef.current.generation !== closed.generation) return;
+        try { await player.replaceAsync(null); } catch {}
+      });
+    }
     setCurrentUrl(null); setIsMinimized(false); setIsPlaying(false);
     // 🐞 修复「关闭影院后重新进入，约 10 秒后自动嗅探并播放上一次的视频」：
     //    loadUrl(url, pageUrl) 会写入 episodeListRequest / episodeSwitchRequest，
@@ -448,6 +512,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     setEpisodeList([]);
     setEpisodePageUrl(null);
     setCurrentEpisodeIndex(-1);
+    setMediaPageUrl(null);
     setEpisodeSwitchRequest(null);
     setEpisodeListRequested(false);
     setEpisodeListRequest(null);
@@ -488,7 +553,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       }
     }
     setCinemaRoomId(null);
-  }, [player, cinemaRoomId]);
+  }, [player, cinemaRoomId, publishLocalLoad]);
 
   // 🆔 C2-①：身份切换清理 —— ownerKey 变化（切号 / 同账号重新登录）时，
   //    立即关闭播放器并清空放映厅全部内存态，避免 B 看到 A 的片源/弹幕/房间。
@@ -499,9 +564,18 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     if (prevOwnerKeyRef.current === ownerKey) return;
     prevOwnerKeyRef.current = ownerKey;
     // 本地强制清理（不等待 RPC）
-    try {
-      if (player) { player.pause(); player.replaceAsync(null); }
-    } catch (_e) {}
+    const closed: LocalLoad = { generation: localLoadRef.current.generation + 1, status: 'idle', url: null };
+    publishLocalLoad(closed);
+    currentUrlRef.current = null;
+    episodePageUrlRef.current = null;
+    if (player) {
+      try { player.pause(); } catch {}
+      localReplaceTailRef.current = localReplaceTailRef.current.catch(() => {}).then(async () => {
+        if (localLoadRef.current.generation !== closed.generation) return;
+        try { await player.replaceAsync(null); } catch {}
+      });
+    }
+    setMediaPageUrl(null);
     setCurrentUrl(null);
     setIsMinimized(false);
     setIsPlaying(false);
@@ -517,7 +591,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     lastPlayingState.current = false;
     lastPartnerBroadcastRef.current = null;
     handledRemoteCommandRef.current = null;
-  }, [ownerKey, player]);
+  }, [ownerKey, player, publishLocalLoad]);
 
   const togglePlay = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -535,9 +609,19 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     if (!Array.isArray(list) || list.length === 0) return;
     setEpisodeList(list);
     if (pageUrl) setEpisodePageUrl(pageUrl);
-    // 根据当前播放页定位当前集索引
-    const idx = pageUrl ? list.findIndex((ep) => ep.url === pageUrl) : -1;
-    setCurrentEpisodeIndex(idx);
+    // 🐞 真机故障（切集后点历史无法打开对应网页）根因修复（第二处）：
+    //   切集模式下 media found 会先置空 snifferUrlRef，随后延迟注入的选集列表
+    //   回调可能拿到 pageUrl=null。旧实现此时 idx=-1 并 setCurrentEpisodeIndex(-1)，
+    //   把切集时已正确设置的索引清掉 → episodeLabel 丢失、身份回退。
+    //   现在：pageUrl 缺失时，优先用「当前 episodePageUrl」在列表中定位；
+    //   仍无法定位则保留原索引（不覆盖为 -1），避免破坏切集已建立的正确身份。
+    let idx = -1;
+    if (pageUrl) {
+      idx = list.findIndex((ep) => ep.url === pageUrl);
+    } else if (episodePageUrlRef.current) {
+      idx = list.findIndex((ep) => ep.url === episodePageUrlRef.current);
+    }
+    if (idx >= 0) setCurrentEpisodeIndex(idx);
   }, []);
 
   // 📺 请求切换到指定集：驱动隐藏 WebView 重新嗅探该集播放页
@@ -547,8 +631,26 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     if (!ep) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setCurrentEpisodeIndex(index);
+    // 🐞 真机故障（切集后点历史无法打开对应网页）根因修复：
+    //   旧实现切集时只更新 currentEpisodeIndex，不更新 episodePageUrl。
+    //   而观看历史写入端（cinema.js 的 watchMetaRef）以 episodePageUrl 作为
+    //   「实际播放的那一集」定位页。切集瞬间 episodePageUrl 仍是上一集 →
+    //   500ms 采样窗口内会写入「新集 label + 旧集 pageUrl」的错配记录，
+    //   点历史时按旧集 pageUrl 导航 → 打不开对应网页。
+    //   这里在切集瞬间同步把 episodePageUrl 指向新集播放页（ep.url 即
+    //   /play/vod-src-ep.html 完整播放页），使写入端从第一帧起就持有正确身份。
+    //   ⚠️ 仅同步「定位页」，不触碰播放源 / 嗅探 / 续播逻辑。
+    if (ep.url) {
+      episodePageUrlRef.current = ep.url;
+      setEpisodePageUrl(ep.url);
+    }
+    // Invalidate any previous local seek/source completion as soon as a switch starts.
+    publishLocalLoad({ generation: localLoadRef.current.generation + 1, status: 'idle', url: null });
+    // 🎬 写入端一致性：切集瞬间播放源（currentUrl）仍是上一集，与目标集脱钩。
+    //    置空 mediaPageUrl，使写入端在过渡期不把旧集 mediaUrl 当作新集身份。
+    setMediaPageUrl(null);
     setEpisodeSwitchRequest({ url: ep.url, index, nonce: Date.now() });
-  }, [episodeList]);
+  }, [episodeList, publishLocalLoad]);
 
   // 📺 上一集 / 下一集
   const playPrevEpisode = useCallback(() => {
@@ -566,8 +668,11 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     setEpisodeList([]);
     setEpisodePageUrl(null);
     setCurrentEpisodeIndex(-1);
+    setMediaPageUrl(null);
     setEpisodeSwitchRequest(null);
   }, []);
+
+  const currentEpisodeLabel = resolveEpisodeLabel(episodeList, currentEpisodeIndex);
 
   const value: CinemaContextValue = {
     player, currentUrl, isMinimized, setIsMinimized, partnerStatus, emitCommand,
@@ -581,6 +686,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     // 📺 选集相关
     episodeList, episodePageUrl, currentEpisodeIndex, episodeSwitchRequest,
     episodeListRequested, episodeListRequest,
+    mediaPageUrl, currentEpisodeLabel, localLoad, isLocalLoadCurrent,
     applyEpisodeList, requestEpisode, playPrevEpisode, playNextEpisode, clearEpisodes,
   };
   return <CinemaContext.Provider value={value}>{children}</CinemaContext.Provider>;

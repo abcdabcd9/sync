@@ -493,12 +493,15 @@ test('P14R0-NAV-1 初始状态与公开接口形状一致', () => {
 const { api } = mountNav({ startUrl: 'https://example.com' });
 process.stdout.write(JSON.stringify({ snap: snapshot(api) }));
 `;
-  const { before } = assertEqualBoth('useBrowserNavigation', body, 'ios', '初始状态');
-  assert.deepEqual(before.snap.keys, [
+  const { before, after } = runBoth('useBrowserNavigation', body, 'ios');
+  assert.deepEqual(after.snap, {
+    ...before.snap, actualLoadedUrl: null, keys: [...before.snap.keys, 'recordLoadedPage'].sort(),
+  });
+  assert.deepEqual(after.snap.keys, [
     'actualLoadedTitle', 'actualLoadedUrl', 'canGoBack', 'canGoForward', 'currentUrl',
     'goCinema', 'handleClose', 'handleGoBack', 'handleGoForward', 'handleNavigationStateChange',
     'handleSubmitUrl', 'injectUrl', 'inputUrl', 'isDesktopMode', 'launchTimerRef',
-    'loadUrlInWebView', 'setInputUrl', 'toggleDesktopMode',
+    'loadUrlInWebView', 'recordLoadedPage', 'setInputUrl', 'toggleDesktopMode',
   ]);
 });
 
@@ -527,7 +530,15 @@ for (const input of ['', '   ', 'http://a.com/x', 'http://a.com/v.mp4', 'https:/
 }
 process.stdout.write(JSON.stringify({ results }));
 `;
-  assertEqualBoth('useBrowserNavigation', body, 'ios', 'handleSubmitUrl 分支');
+  const { before, after } = runBoth('useBrowserNavigation', body, 'ios');
+  assert.deepEqual(after.results, before.results.map((entry) => ({
+    ...entry,
+    snap: {
+      ...entry.snap, actualLoadedUrl: null,
+      inputUrl: entry.load.length || entry.snap.currentUrl === 'https://start.example' ? entry.snap.inputUrl : entry.snap.currentUrl,
+      keys: [...entry.snap.keys, 'recordLoadedPage'].sort(),
+    },
+  })));
 });
 
 test('P14R0-NAV-3 toggleDesktopMode 主机名改写 + 注入/reload 一致', () => {
@@ -538,6 +549,8 @@ for (const start of ['https://m.example.com/a', 'https://wap.example.com/b', 'ht
   globalThis.__RELOAD_LOG__.length = 0;
   globalThis.__HAPTIC_LOG__.length = 0;
   const { rt, api } = mountNav({ startUrl: start });
+  api.handleNavigationStateChange({ url: start, loading: true, canGoBack: false, canGoForward: false });
+  rt.settle();
   api.toggleDesktopMode();
   rt.settle();
   results.push({
@@ -550,7 +563,11 @@ for (const start of ['https://m.example.com/a', 'https://wap.example.com/b', 'ht
 }
 process.stdout.write(JSON.stringify({ results }));
 `;
-  assertEqualBoth('useBrowserNavigation', body, 'ios', 'toggleDesktopMode');
+  const { before, after } = runBoth('useBrowserNavigation', body, 'ios');
+  assert.deepEqual(after.results, before.results.map((entry) => ({
+    ...entry,
+    snap: { ...entry.snap, actualLoadedUrl: entry.start, keys: [...entry.snap.keys, 'recordLoadedPage'].sort() },
+  })));
 });
 
 test('P14R0-NAV-4 handleNavigationStateChange 同步 + 历史写入一致', () => {
@@ -579,7 +596,10 @@ for (const c of cases) {
 }
 process.stdout.write(JSON.stringify({ results }));
 `;
-  assertEqualBoth('useBrowserNavigation', body, 'ios', 'handleNavigationStateChange');
+  const { before, after } = runBoth('useBrowserNavigation', body, 'ios');
+  assert.deepEqual(after.results, before.results.map((entry) => ({
+    ...entry, snap: { ...entry.snap, keys: [...entry.snap.keys, 'recordLoadedPage'].sort() },
+  })));
 });
 
 test('P14R0-NAV-5 injectUrl / loadUrlInWebView 状态变化一致', () => {
@@ -599,7 +619,10 @@ for (const u of ['https://loaded.example.com']) {
 }
 process.stdout.write(JSON.stringify({ results }));
 `;
-  assertEqualBoth('useBrowserNavigation', body, 'ios', 'injectUrl/loadUrlInWebView');
+  const { before, after } = runBoth('useBrowserNavigation', body, 'ios');
+  assert.deepEqual(after.results, before.results.map((entry) => ({
+    ...entry, snap: { ...entry.snap, actualLoadedUrl: null, keys: [...entry.snap.keys, 'recordLoadedPage'].sort() },
+  })));
 });
 
 test('P14R0-NAV-6 iOS goCinema 150ms 延迟 / Android 立即（定时器行为）', () => {

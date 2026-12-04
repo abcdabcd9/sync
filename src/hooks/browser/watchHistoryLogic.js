@@ -17,7 +17,7 @@
 //   - 媒体 URL 落盘前先做「敏感参数剥离」，但剥离后仍必须能区分不同视频
 //     （因此保留 path 与「非敏感」查询参数，并在 mediaKey 中体现）。
 
-import { getDomain, isSafeUrl } from '../../constants/browser/index.js';
+import { getDomain, isSafeUrl } from '../../constants/browser/index.ts';
 
 // ============================================================================
 // 常量
@@ -1274,6 +1274,277 @@ export function computeProgressRatio(positionMillis, durationMillis) {
   const dur = toSafeInt(durationMillis);
   if (dur <= 0) return 0;
   return Math.max(0, Math.min(1, pos / dur));
+}
+
+// ============================================================================
+// 历史导航流程（网页优先）—— 生产决策纯函数
+// ============================================================================
+// 说明：以下两个函数是浏览器页「历史点击 → 打开目标播放页 → 确认加载完成」
+// 流程的**唯一决策来源**。浏览器页直接调用它们，测试也直接 import 它们，
+// 从而保证测试覆盖的是真实生产导航逻辑，而不是另写一套模拟业务流。
+
+/**
+ * 历史导航决策（纯函数）：决定「点击历史后浏览器应如何打开目标页」。
+ *
+ * 背景（修复根因）：
+ *   旧实现允许「直链直达影院」——当历史记录带可用直链时，浏览器直接
+ *   loadUrl(直链) + goCinema()，**从未打开目标播放页**，导致：
+ *     · 浏览器尚未打开正确集数页面就开始媒体检测；
+ *     · 目标页导航不完成；
+ *     · 旧页 onLoadEnd 事件被误当作目标页加载完成。
+ *   新规则（网页优先，强制）：无论记录是否带直链，一律先打开目标播放页，
+ *   由浏览器页确认页面真正加载完成后，才允许后续嗅探 / 续播。
+ *
+ * 决策顺序：
+ *   1. 无待续播任务 → NOT_HISTORY（走普通 pendingUrl 注入）
+ *   2. 本任务已发起过导航（navTaskId === taskId）→ CONSUME_ONLY（去重，不重复触发）
+ *   3. 任务无可用目标播放页（pageUrl 缺失 / 非 http(s)）→ STOP_ABORT
+ *      （无法确认目标页 → 安全停止：作废任务、不嗅探、不进影院）
+ *   4. 目标页 == 实际已加载页（同一集）→ NAVIGATE + reload=true（强制刷新触发 onLoadEnd）
+ *   5. 目标页 != 实际已加载页 → NAVIGATE + reload=false（正常导航）
+ *
+ * @param {object} params
+ * @param {string} params.pendingUrl 待加载 URL（历史点击写入）
+ * @param {object|null} params.pendingResume 待续播任务（含 taskId / pageUrl）
+ * @param {string} [params.loadedUrl] WebView 实际已加载 URL
+ * @param {string} [params.navTaskId] 已发起导航的任务 ID（去重标记）
+ * @returns {{ action: 'NOT_HISTORY'|'CONSUME_ONLY'|'STOP_ABORT'|'NAVIGATE', url?: string, reload?: boolean, taskId?: string }}
+ */
+export function decideHistoryNavigation({ pendingUrl, pendingResume, loadedUrl, navTaskId } = {}) {
+  const task = pendingResume;
+  if (!task || !task.taskId) {
+    return { action: 'NOT_HISTORY' };
+  }
+  const taskId = task.taskId;
+  // ② 本任务已发起过导航 → 只消费，不重复触发（防重定向 / 多次 onLoadEnd 无限刷新）
+  if (navTaskId && navTaskId === taskId) {
+    return { action: 'CONSUME_ONLY', taskId };
+  }
+  // ③ 目标页确认前置：任务必须携带可确认的播放页 URL
+  const targetPage = typeof task.pageUrl === 'string' ? task.pageUrl.trim() : '';
+  if (!targetPage || !/^https?:/i.test(targetPage)) {
+    return { action: 'STOP_ABORT', taskId };
+  }
+  // ④ / ⑤ 同一集 → 强制刷新；不同页 → 正常导航
+  const samePage = isSameEpisodePage(targetPage, loadedUrl || '');
+  return { action: 'NAVIGATE', url: targetPage, reload: samePage, taskId };
+}
+
+/**
+ * 目标页加载完成确认（纯函数，严格）：判断某次 onLoadEnd 是否可作为
+ * 「目标播放页已真正加载完成」的依据。
+ *
+ * 修复根因：旧实现 `if (targetPage && loadedPage && !isSameEpisodePage(...))`
+ * 在 targetPage 或 loadedPage 缺失时会「放行」，导致：
+ *   · 地址缺失（任务无 pageUrl / WebView 未上报 URL）仍被当作目标页完成；
+ *   · 旧页迟到的 onLoadEnd 事件被误当作目标页加载完成 → 提前嗅探。
+ * 新规则（严格）：只有「目标页存在 且 加载页存在 且 同一集播放页」才确认。
+ *
+ * @param {object} params
+ * @param {string} params.taskPageUrl 任务目标播放页
+ * @param {string} params.loadedUrl 本次 onLoadEnd 实际上报的 URL
+ * @returns {boolean} true=确认到达目标页，可启动嗅探；false=未确认，必须忽略
+ */
+export function confirmTargetPageLoaded({ taskPageUrl, loadedUrl } = {}) {
+  const target = typeof taskPageUrl === 'string' ? taskPageUrl.trim() : '';
+  const loaded = typeof loadedUrl === 'string' ? loadedUrl.trim() : '';
+  if (!target || !loaded) return false;
+  if (!/^https?:/i.test(target) || !/^https?:/i.test(loaded)) return false;
+  return isSameEpisodePage(target, loaded);
+}
+
+/**
+ * 构造「观看历史写入端」的元数据（纯函数，生产与测试共用）。
+ *
+ * 背景（真机故障：切集后点历史无法打开对应网页）：
+ *   影院内部「下一集 / 换集」时，播放页（episodePageUrl）与播放源（currentUrl）
+ *   的更新并非原子：切集瞬间播放页已指向新集，而播放源要等隐藏 WebView 嗅探到
+ *   新 m3u8 后才更新。若此过渡窗口内写入历史，会落盘「新集 pageUrl + 旧集
+ *   mediaUrl」的错配记录 → 点历史时按错误身份导航。
+ *
+ * 本函数把「元数据一致性」收敛为单一纯逻辑，供 cinema.js 的 watchMetaRef 调用：
+ *   · pageUrl / episodePageUrl 始终取「当前实际播放的那一集」播放页；
+ *   · 当 mediaUrl 与 pageUrl 的剧集三元组不一致（媒体尚未切到新集）时，
+ *     mediaUrl 置空，使 buildMediaKey 走「媒体缺失」分支，仅以 pageUrl 三元组
+ *     作为身份（ep:site:vod:src:ep），保证记录身份纯净、可正确导航。
+ *   · episodeId 仅用于定位，绝不作为集数展示（故障 A 已隔离）。
+ *
+ * 🎯 P18 Gatekeeper 补充修复（切集过渡期暂停写入）：
+ *   仅「置空 mediaUrl」仍不足以保证过渡期不产生脏记录 —— 播放器此刻仍持有
+ *   旧集的 currentTime / duration，若此时落盘，会把「旧集进度」写到「新集身份」
+ *   上（旧集进度污染新集）。因此本函数额外返回 `pending` 标记：
+ *     · pending=true  → 处于切集过渡期（播放源尚未切到目标集），调用方必须
+ *       暂停写入，等新媒体真正加载完成（mediaPageUrl 与 episodePageUrl 同集）
+ *       后才恢复记录；
+ *     · pending=false → 播放身份已一致，可正常落盘。
+ *   判定与 mediaUrl 置空同源（mediaMatchesPage），保证「暂停写入」与「身份纯净」
+ *   两条规则永远一致，不会出现「身份已纯净但仍写入旧进度」的漏洞。
+ *
+ * @param {object} params
+ * @param {string} [params.currentUrl] 播放器当前播放源（m3u8）
+ * @param {string} [params.episodePageUrl] 当前实际播放的那一集播放页
+ * @param {string} [params.mediaPageUrl] 当前播放源实际对应的播放页
+ *        （切集过渡期为 null / 空，表示播放源已与目标集脱钩）
+ * @param {object[]} [params.episodeList] 选集列表（元素含 url / label / title）
+ * @param {number} [params.currentEpisodeIndex] 当前集索引（-1 表示未知）
+ * @returns {{ mediaUrl: string, pageUrl: string, episodePageUrl: string, episodeId: number, episodeTitle: string, title: string, episodeLabel: string, pending: boolean }}
+ */
+export function buildWatchMeta({
+  currentUrl,
+  episodePageUrl,
+  mediaPageUrl,
+  episodeList,
+  currentEpisodeIndex,
+  // 🎬 可选：由调用方预先解析好的集数展示标签（useCinema 内解析）。
+  //    提供时优先使用，避免调用方在组件体内引用 episodeList / currentEpisodeIndex。
+  episodeLabel: presetLabel,
+} = {}) {
+  const list = Array.isArray(episodeList) ? episodeList : [];
+  const idx = Number.isInteger(currentEpisodeIndex) ? currentEpisodeIndex : -1;
+  const epTitle = (idx >= 0 && list[idx]?.title) || '';
+  const pageUrl = typeof episodePageUrl === 'string' ? episodePageUrl : '';
+  const triple = parseEpisodeTriple(pageUrl);
+
+  // 🛡️ 过渡期一致性保护：播放源（currentUrl）必须仍属于「当前集」。
+  //    判定依据是 mediaPageUrl（播放源实际对应的播放页）是否与当前集播放页一致：
+  //      · mediaPageUrl 缺失（切集过渡期 requestEpisode 已置空）→ 播放源已脱钩 → 置空 mediaUrl
+  //      · mediaPageUrl 与 episodePageUrl 不同集 → 播放源仍是旧集 → 置空 mediaUrl
+  //      · 二者一致 → 播放源属于当前集 → 保留 mediaUrl
+  //    ⚠️ 不能用 mediaUrl 自身解析三元组判断：真实 m3u8 直链不含 /play/ 三元组。
+  const mediaUrlRaw = typeof currentUrl === 'string' ? currentUrl : '';
+  const mediaPage = typeof mediaPageUrl === 'string' ? mediaPageUrl : '';
+  let mediaMatchesPage;
+  if (!mediaUrlRaw) {
+    // 无播放源 → 无需保留
+    mediaMatchesPage = false;
+  } else if (!mediaPage) {
+    // 播放源存在但未标注所属播放页（切集过渡期）→ 视为脱钩，置空
+    mediaMatchesPage = false;
+  } else if (!pageUrl) {
+    // 无当前集播放页 → 无法核对，保守保留（浏览器来源等场景）
+    mediaMatchesPage = true;
+  } else {
+    // 播放源所属播放页必须与当前集播放页「同一集」
+    mediaMatchesPage = isSameEpisodePage(mediaPage, pageUrl);
+  }
+
+  // 🎯 过渡期标记：播放源存在、但尚未确认属于当前集 → 处于切集过渡期。
+  //    此时播放器仍持有旧集进度，必须暂停写入（避免旧集进度污染新集）。
+  //    无播放源（currentUrl 为空）时不算过渡期（影院未播放 / 已关闭），
+  //    由调用方的 enabled 统一控制，不在此处误判。
+  const pending = !!mediaUrlRaw && !mediaMatchesPage;
+
+  const episodeLabel = (typeof presetLabel === 'string' && presetLabel)
+    ? presetLabel
+    : resolveEpisodeLabel(list, idx);
+
+  return {
+    mediaUrl: mediaMatchesPage ? mediaUrlRaw : '',
+    pageUrl,
+    episodePageUrl: pageUrl,
+    episodeId: triple ? triple.episodeId : 0,
+    episodeTitle: epTitle,
+    title: epTitle,
+    episodeLabel,
+    pending,
+  };
+}
+
+// ============================================================================
+// 断点续播 seek 结果判定（Phase 5）—— 生产与测试共用纯函数
+// ============================================================================
+// 背景（真机故障：进入影院后未恢复到历史播放位置，而是从 0 开始）：
+//   expo-video 的 `player.currentTime = x` 赋值成功（不抛异常）**并不代表**
+//   位置真的到位。`useCinema.loadUrl` 在 `replaceAsync` 之后还会
+//   `setTimeout(play, 800/1000ms)`，而 `replaceAsync` 完成时原生 ExoPlayer
+//   会重建 MediaItem 并把位置归零；随后的 `play()` / 原生初始化也可能再次
+//   把 currentTime 重置为 0。旧实现「赋值未抛异常」即判定成功并消费任务，
+//   于是位置被重置后任务已消失、永不重试 → 用户看到从头播放。
+//
+// 因此 seek 之后必须**回读 player.currentTime 校验**，未到位则有界重试。
+// 本函数把「本次 seek 是否成功 / 是否应重试 / 是否放弃」收敛为单一纯逻辑，
+// cinema.js 的 seek 定时器直接调用它，测试也直接 import 它 —— 保证测试覆盖
+// 的是真实生产判定，而不是另写一套模拟。
+
+/** seek 结果判定枚举 */
+export const RESUME_SEEK_RESULT = {
+  /** 位置已确认到位 → 消费任务（APPLIED） */
+  APPLIED: 'APPLIED',
+  /** 位置尚未到位，但仍有重试次数 → 继续重试（保持 MATCHED） */
+  RETRY: 'RETRY',
+  /** 重试耗尽仍失败 → 作废任务（ABORTED） */
+  ABORTED: 'ABORTED',
+};
+
+/**
+ * 判定一次 seek 尝试的结果（纯函数）。
+ *
+ * @param {object} params
+ * @param {number} params.seekSeconds 目标秒数
+ * @param {number} params.actualSeconds 回读到的实际 currentTime（秒）
+ * @param {boolean} params.seekOk 赋值是否未抛异常
+ * @param {number} params.attempt 本次是第几次尝试（从 1 开始）
+ * @param {number} [params.maxAttempts] 最大尝试次数
+ * @param {number} [params.toleranceSec] 判定「到位」的容差（秒）
+ * @returns {'APPLIED'|'RETRY'|'ABORTED'}
+ */
+export function decideResumeSeekOutcome({
+  seekSeconds,
+  actualSeconds,
+  seekOk,
+  attempt,
+  maxAttempts = 6,
+  toleranceSec = 2,
+} = {}) {
+  const target = Number(seekSeconds);
+  const actual = Number(actualSeconds);
+  const tries = Number(attempt);
+  const max = Number(maxAttempts);
+  const tol = Number(toleranceSec);
+
+  // 目标无效（<=0）→ 无需 seek，视为已完成（调用方通常已提前处理）
+  if (!Number.isFinite(target) || target <= 0) return RESUME_SEEK_RESULT.APPLIED;
+
+  const reached =
+    seekOk === true &&
+    Number.isFinite(actual) &&
+    Math.abs(actual - target) <= (Number.isFinite(tol) && tol >= 0 ? tol : 2);
+  if (reached) return RESUME_SEEK_RESULT.APPLIED;
+
+  const maxTries = Number.isFinite(max) && max > 0 ? Math.floor(max) : 6;
+  const currentTry = Number.isFinite(tries) && tries > 0 ? Math.floor(tries) : 1;
+  if (currentTry < maxTries) return RESUME_SEEK_RESULT.RETRY;
+  return RESUME_SEEK_RESULT.ABORTED;
+}
+
+// ============================================================================
+// 历史导航目标解析（Phase 5）—— 生产与测试共用纯函数
+// ============================================================================
+// 背景（真机故障：点历史未严格「先打开对应集网页」）：
+//   旧实现 `targetPage || episodePageUrl || pageUrl || mediaUrl` 在记录**没有
+//   播放页**（仅直链）时会把 m3u8 直链写入 pendingUrl，浏览器页随后仍会加载
+//   该直链 —— 等于「绕过网页确认、直链直达」，违反「必须先打开对应集网页」。
+//
+// 本函数把「历史点击应导航到哪个 URL」收敛为单一纯逻辑：
+//   · 只接受「播放页」（episodePageUrl / pageUrl），**绝不**把 mediaUrl 直链
+//     当作导航目标；
+//   · 无可用播放页 → 返回空串，调用方必须安全停止并提示（不导航、不嗅探）。
+//
+// @param {object} params
+// @param {object} params.record 观看记录
+// @param {string} [params.decisionUrl] decideResume 给出的目标页（NAVIGATE_TO_PAGE 时）
+// @returns {string} 目标播放页 URL；无可用值时返回空串
+export function resolveHistoryNavigationTarget({ record, decisionUrl } = {}) {
+  if (!record || typeof record !== 'object') return '';
+  const candidates = [decisionUrl, record.episodePageUrl, record.pageUrl];
+  for (const raw of candidates) {
+    if (typeof raw !== 'string' || !raw) continue;
+    const safe = sanitizePageUrl(raw);
+    if (!safe || !/^https?:/i.test(safe)) continue;
+    return safe;
+  }
+  // ⚠️ 绝不回退到 record.mediaUrl（直链不是网页，无法确认集数身份）
+  return '';
 }
 
 // --- END OF FILE src/hooks/browser/watchHistoryLogic.js ---

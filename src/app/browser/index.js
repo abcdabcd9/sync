@@ -20,16 +20,15 @@ import { useBrowserNavigation } from '../../hooks/browser/useBrowserNavigation';
 // 🎬 视频观看历史（V1）：按 owner 隔离的观看记录 + 续播决策
 import { useWatchHistory } from '../../hooks/browser/useWatchHistory';
 import {
-  decideResume,
-  RESUME_ACTION,
   buildMediaKey,
   buildRecordKey,
   isPendingResumeMatch,
   isResumeTaskExpired,
-  isSameEpisodePage,
   matchResumeCandidates,
   parseEpisodeTriple,
   RESUME_TASK_STATUS,
+  decideHistoryNavigation,
+  confirmTargetPageLoaded,
 } from '../../hooks/browser/watchHistoryLogic';
 
 // 🧩 UI 弹窗组件（阶段 4 抽离）
@@ -120,6 +119,8 @@ export default function BrowserScreen() {
   const [resumeHandoff, setResumeHandoff] = useState('idle');
   // 🎯 已自动交接过的 taskId：同一任务只自动跳转一次，杜绝重复进入 Cinema
   const autoHandoffTaskIdRef = useRef(null);
+  const committedHandoffRef = useRef(null);
+  const browserAliveRef = useRef(true);
   // 🎯 已自动嗅探过的 taskId：同一任务只自动触发一次嗅探，杜绝重定向循环
   const autoSniffTaskIdRef = useRef(null);
   // 🎯 自动嗅探失败兜底定时器：2.5s 内无匹配 → 明确提示，绝不无限等待
@@ -146,22 +147,43 @@ export default function BrowserScreen() {
     resumeReloadPendingRef.current = null;
     autoSniffTaskIdRef.current = null;
     autoHandoffTaskIdRef.current = null;
+    committedHandoffRef.current = null;
     if (resumeHandoffTimerRef.current) {
       clearTimeout(resumeHandoffTimerRef.current);
       resumeHandoffTimerRef.current = null;
     }
   }, [authEpoch]);
 
-  // 🧹 卸载时清理兜底定时器，避免对已卸载组件 setState
-  useEffect(
-    () => () => {
+  // Leaving without a committed route transition cancels the browser-owned task.
+  // A committed Cinema handoff owns the task until the player confirms the seek.
+  useEffect(() => {
+    browserAliveRef.current = true;
+    return () => {
+      browserAliveRef.current = false;
       if (resumeHandoffTimerRef.current) {
         clearTimeout(resumeHandoffTimerRef.current);
         resumeHandoffTimerRef.current = null;
       }
-    },
-    []
-  );
+      const task = pendingResumeRef.current;
+      if (task?.taskId && committedHandoffRef.current !== task.taskId) {
+        updatePendingResumeStatus(task.taskId, RESUME_TASK_STATUS.ABORTED);
+      }
+    };
+  }, [updatePendingResumeStatus]);
+
+  // Stop a navigation that never completes; this is a deadline, not a retry.
+  const resumeTaskId = pendingResume?.taskId;
+  const resumeCreatedAt = pendingResume?.createdAt;
+  useEffect(() => {
+    if (!resumeTaskId) return;
+    const remaining = Math.max(0, Number(resumeCreatedAt) + 45000 - Date.now());
+    const deadline = setTimeout(() => {
+      if (!browserAliveRef.current || committedHandoffRef.current === resumeTaskId) return;
+      updatePendingResumeStatus(resumeTaskId, RESUME_TASK_STATUS.ABORTED);
+      setResumeHandoff('failed');
+    }, Number.isFinite(remaining) ? remaining : 0);
+    return () => clearTimeout(deadline);
+  }, [resumeTaskId, resumeCreatedAt, updatePendingResumeStatus]);
 
   // 🛡️ 广告拦截域（阶段 5）
   const {
@@ -172,7 +194,7 @@ export default function BrowserScreen() {
   // 🧭 导航域（阶段 5）
   const {
     currentUrl, inputUrl, setInputUrl, canGoBack, canGoForward,
-    isDesktopMode, actualLoadedUrl, actualLoadedTitle,
+    isDesktopMode, actualLoadedUrl, actualLoadedTitle, recordLoadedPage,
     handleSubmitUrl, handleGoBack, handleGoForward, handleClose,
     toggleDesktopMode, handleNavigationStateChange, injectUrl, goCinema,
   } = useBrowserNavigation({
@@ -195,7 +217,9 @@ export default function BrowserScreen() {
   const runResumeHandoff = useCallback(
     (mediaList, pageUrl) => {
       const task = pendingResumeRef.current;
-      if (!task || !task.taskId) return 'none';
+      if (!browserAliveRef.current || !task || !task.taskId) return 'none';
+      if (resumeNavTaskIdRef.current !== task.taskId || autoSniffTaskIdRef.current !== task.taskId) return 'none';
+      if (!confirmTargetPageLoaded({ taskPageUrl: task.pageUrl, loadedUrl: pageUrl })) return 'none';
       // 🆔 同一任务只自动交接一次，杜绝重复进入 Cinema
       if (autoHandoffTaskIdRef.current === task.taskId) return 'matched';
       // ⏱️ 任务已超时 → 作废并提示，绝不无限等待
@@ -210,8 +234,15 @@ export default function BrowserScreen() {
         autoHandoffTaskIdRef.current = task.taskId;
         setResumeHandoff('matched');
         haptic.heavy();
-        loadUrl(result.url, result.pageUrl || null);
-        goCinema();
+        goCinema(() => {
+          const active = pendingResumeRef.current;
+          if (!browserAliveRef.current || active?.taskId !== task.taskId ||
+              resumeNavTaskIdRef.current !== task.taskId || isResumeTaskExpired(active)) return false;
+          committedHandoffRef.current = task.taskId;
+          updatePendingResumeStatus(task.taskId, RESUME_TASK_STATUS.MATCHED);
+          loadUrl(result.url, result.pageUrl || null);
+          return true;
+        });
         return 'matched';
       }
       if (result.status === 'AMBIGUOUS') {
@@ -239,9 +270,10 @@ export default function BrowserScreen() {
   //       只通过状态条给出非弹窗式反馈；无待续播任务（普通浏览 / 手动嗅探）保持原行为。
   const handleMediaFound = useCallback(
     (nextList) => {
+      if (!browserAliveRef.current) return;
       const task = pendingResumeRef.current;
       if (task && task.taskId) {
-        const pageUrl = actualLoadedUrl.current || currentUrl || '';
+        const pageUrl = actualLoadedUrl.current || '';
         // 续播模式：只做匹配与状态提示，绝不弹 Picker
         runResumeHandoff(nextList, pageUrl);
         return;
@@ -273,65 +305,48 @@ export default function BrowserScreen() {
   useEffect(() => {
     if (!pendingUrl) return;
     const resumeTask = pendingResume;
-    // 🎬 新任务到达 → 重置交接状态与去重标记，避免旧任务状态污染新视频
-    if (resumeTask && resumeTask.taskId) {
-      if (autoSniffTaskIdRef.current !== resumeTask.taskId) {
-        autoSniffTaskIdRef.current = null;
-        autoHandoffTaskIdRef.current = null;
-        setResumeHandoff('idle');
-      }
-      // 🆔 新任务 → 允许发起一次新的加载 / 刷新（旧任务的去重标记必须失效）
-      if (resumeNavTaskIdRef.current && resumeNavTaskIdRef.current !== resumeTask.taskId) {
-        resumeNavTaskIdRef.current = null;
-        resumeReloadPendingRef.current = null;
-      }
-    }
     if (resumeTask) {
-      // 用「当前可用的直链」作为候选：仅当 pendingUrl 本身就是直链时才可能命中
-      const candidates = /^https?:/i.test(pendingUrl) ? [{ url: pendingUrl }] : [];
-      const decision = decideResume(
-        {
-          mediaKey: resumeTask.mediaKey,
-          mediaUrl: resumeTask.mediaUrl,
-          pageUrl: resumeTask.pageUrl,
-          positionMillis: Math.round((resumeTask.seekSeconds || 0) * 1000),
-          durationMillis: 0,
-          completed: false,
-        },
-        candidates
-      );
-      if (decision.action === RESUME_ACTION.PLAY_AND_SEEK || decision.action === RESUME_ACTION.PLAY_FROM_START) {
-        // Case A：直链仍可用 → 直接进影院，由影院页在播放器就绪后 seek
-        //    ⚠️ 不 consumePendingResume：任务必须留给影院页消费
-        haptic.heavy();
-        const pageUrl = resumeTask.pageUrl || null;
-        loadUrl(decision.url, pageUrl);
-        goCinema();
-        consumePendingUrl();
-        return;
-      }
-      // Case B：需要回原始播放页重新嗅探 → 保留 pendingResume，等嗅探命中后匹配
-      //    ⚠️ 不在此处 consumePendingResume，交由影院页嗅探回调消费
+      // 🎯 历史导航流程（网页优先，强制）：
+      //   点击历史后**必须先打开「那一集」的播放页**，由浏览器页确认页面真正
+      //   加载完成后，才允许后续嗅探 / 续播。绝不允许「直链直达影院」绕过网页确认。
       //
-      //    🐞 真机故障修复（同 URL 不刷新导致自动续播失败）：
-      //       旧实现无条件 injectUrl(pendingUrl)。当 WebView 已经停在该集播放页时，
-      //       setCurrentUrl(相同字符串) 被 React bail out → 不重渲染 →
-      //       <WebView source={{ uri: currentUrl }}> 不变 → 不重新加载 →
-      //       onLoadEnd 不触发 → 自动嗅探不执行 → 无法自动进入影院。
-      //       现在按「实际已加载页」判定：
-      //         · 同一页 → 主动 reload()（§3.2），并重置旧嗅探状态（§3.4）
-      //         · 不同页 → 正常导航到目标页（§3.3），不额外 reload
-      //       🆔 同一 taskId 只发起一次，杜绝重定向 / 多次 onLoadEnd 造成无限刷新（§3.5）。
-      const taskId = resumeTask.taskId;
-      if (resumeNavTaskIdRef.current === taskId) {
+      //   🛡️ 修复根因：旧实现用 pendingUrl 作为直链候选调用 decideResume，
+      //      命中 PLAY_AND_SEEK / PLAY_FROM_START 时直接 loadUrl(直链) + goCinema()，
+      //      导致浏览器尚未打开正确播放页就开始媒体检测、目标导航不完成。
+      //      现在删除该分支：无论记录是否带直链，一律走「注入目标播放页 → 等 onLoadEnd」。
+      //
+      //   ⚠️ 不在此处 consumePendingResume：任务必须留给影院页在嗅探命中后消费。
+      //   🧠 决策由纯函数 decideHistoryNavigation 统一给出（测试直接覆盖该函数）。
+      const loadedUrl = actualLoadedUrl.current || '';
+      const nav = decideHistoryNavigation({
+        pendingUrl,
+        pendingResume: resumeTask,
+        loadedUrl,
+        navTaskId: resumeNavTaskIdRef.current,
+      });
+
+      if (nav.action === 'CONSUME_ONLY') {
         // 本任务已发起过加载 / 刷新 → 只消费 URL，绝不重复触发
         consumePendingUrl();
         return;
       }
-      resumeNavTaskIdRef.current = taskId;
+
+      if (nav.action === 'STOP_ABORT') {
+        // 无法确认目标页（任务无可用播放页）→ 安全停止：作废任务、不嗅探、不进影院
+        updatePendingResumeStatus(nav.taskId, RESUME_TASK_STATUS.ABORTED);
+        setResumeHandoff('failed');
+        consumePendingUrl();
+        return;
+      }
+
+      // nav.action === 'NAVIGATE'
+      resumeNavTaskIdRef.current = nav.taskId;
       // 🧹 §3.4：重置旧页面的嗅探结果与交接状态，避免旧页资源参与匹配
       autoSniffTaskIdRef.current = null;
       autoHandoffTaskIdRef.current = null;
+      committedHandoffRef.current = null;
+      // A history request supersedes any late initial lastUrl hydration.
+      startUrlAppliedRef.current = true;
       clearSniffedMedia();
       setResumeHandoff('idle');
       if (resumeHandoffTimerRef.current) {
@@ -339,25 +354,15 @@ export default function BrowserScreen() {
         resumeHandoffTimerRef.current = null;
       }
 
-      // §3.1：用 WebView 实际已加载的 URL 判定，而不是只看 React currentUrl
-      const loadedUrl = actualLoadedUrl.current || currentUrl || '';
-      if (isSameEpisodePage(pendingUrl, loadedUrl)) {
-        // §3.2：同一页面 → 必须由本任务主动刷新，否则 onLoadEnd 永不触发
-        injectUrl(pendingUrl);
-        resumeReloadPendingRef.current = taskId;
-        webViewRef.current?.reload();
-        consumePendingUrl();
-        return;
-      }
-      // §3.3：不同页面 → 正常导航到目标集数播放页（不额外 reload）
-      injectUrl(pendingUrl);
+      resumeReloadPendingRef.current = nav.reload ? nav.taskId : null;
+      injectUrl(nav.url, { forceReload: nav.reload });
       consumePendingUrl();
       return;
     }
     injectUrl(pendingUrl);
     consumePendingUrl();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- consumePendingUrl / clearSniffedMedia 为稳定引用
-  }, [pendingUrl, pendingSeq, pendingResume, injectUrl, loadUrl, goCinema]);
+  }, [pendingUrl, pendingSeq, pendingResume, injectUrl]);
 
   // 🕘 冷启动补注入上次网址：
   //    lastUrl 异步水合完成后（首帧为 null），若本次进入没有显式 targetUrl、
@@ -367,9 +372,12 @@ export default function BrowserScreen() {
     if (startUrlAppliedRef.current) return;
     if (!lastUrl) return;
     if (params.targetUrl) return;
+    // 🛡️ 历史导航优先：存在待加载的历史目标页时，绝不用 lastUrl 覆盖它。
+    //    否则冷启动 lastUrl 异步水合晚于历史点击时，会把用户刚点的目标页拉回上次网址。
+    if (pendingUrl || pendingResume) return;
     startUrlAppliedRef.current = true;
     injectUrl(lastUrl);
-  }, [lastUrl, params.targetUrl, injectUrl]);
+  }, [lastUrl, params.targetUrl, pendingUrl, pendingResume, injectUrl]);
 
   // 📊 加载进度条（阶段 5）：加载完成后注入广告清理 + 写入历史
   //    ⚠️ 回调内读取 actualLoadedUrl.current，故不放入依赖数组（ref 引用恒定）
@@ -382,12 +390,14 @@ export default function BrowserScreen() {
   const handleLoadFinish = useCallback(
     ({ nativeEvent }) => {
       runAdCleanup();
-      const loadedUrl = nativeEvent?.url || actualLoadedUrl.current;
-      if (loadedUrl) addHistory(loadedUrl, nativeEvent?.title);
+      // Only a successful native onLoad event is proof of page completion.
+      const loadedUrl = nativeEvent?.url;
+      if (loadedUrl) recordLoadedPage(loadedUrl, nativeEvent?.title);
 
       // 🎬 自动续播嗅探（仅当存在有效待续播任务）
       const task = pendingResumeRef.current;
-      if (!task || !task.taskId) return;
+      if (!browserAliveRef.current || !task || !task.taskId) return;
+      if (resumeNavTaskIdRef.current !== task.taskId) return;
       // 同一任务只自动嗅探一次，避免重定向 / 多次 onLoadEnd 造成循环嗅探
       if (autoSniffTaskIdRef.current === task.taskId) return;
       if (isResumeTaskExpired(task)) {
@@ -395,14 +405,17 @@ export default function BrowserScreen() {
         setResumeHandoff('failed');
         return;
       }
-      // 🛡️ §3.4 页面归属校验：本次加载完成的页面必须属于当前任务。
-      //    若任务目标页与「实际加载页」既不同页、也不是同一集播放页，
-      //    说明这次 onLoadEnd 来自无关页面（重定向 / 用户手动导航），
-      //    绝不能据此启动嗅探，否则会把别的页面资源当成目标视频。
-      const targetPage = task.pageUrl || '';
-      const loadedPage = loadedUrl || '';
-      if (targetPage && loadedPage && !isSameEpisodePage(targetPage, loadedPage)) {
-        // 目标页尚未到达 → 不嗅探、不判失败，等真正的目标页 onLoadEnd
+      // 🛡️ §3.4 页面归属校验（严格）：本次加载完成的页面必须**确认**属于当前任务。
+      //    修复根因：旧实现 `if (targetPage && loadedPage && !isSameEpisodePage(...))`
+      //    在 targetPage 或 loadedPage 缺失时会「放行」，导致地址缺失 / 旧页迟到事件
+      //    仍被当作目标页加载完成而启动嗅探。现在改为严格确认（纯函数
+      //    confirmTargetPageLoaded，测试直接覆盖）：
+      //      · 目标页缺失（任务无 pageUrl）→ 无法确认 → 不嗅探
+      //      · 实际加载页缺失 → 无法确认 → 不嗅探
+      //      · 两者不是同一集播放页 → 旧页 / 无关页事件 → 不嗅探
+      //    只有「目标页存在 且 加载页存在 且 同一集播放页」才允许启动嗅探。
+      if (!confirmTargetPageLoaded({ taskPageUrl: task.pageUrl, loadedUrl })) {
+        // 目标页尚未确认到达 → 不嗅探、不判失败，等真正的目标页 onLoadEnd
         return;
       }
       // ✅ 已到达目标页（含同 URL 强制刷新场景）→ 清除 reload 等待标记
@@ -423,12 +436,11 @@ export default function BrowserScreen() {
         setResumeHandoff((prev) => (prev === 'sniffing' ? 'failed' : prev));
       }, 2500);
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- actualLoadedUrl 为 ref，引用恒定
-    [runAdCleanup, addHistory, triggerManualSniff, updatePendingResumeStatus]
+    [runAdCleanup, recordLoadedPage, triggerManualSniff, updatePendingResumeStatus]
   );
 
   const { progressOpacity, progressWidth, handleLoadStart, handleLoadProgress, handleLoadEnd } =
-    useBrowserProgress({ onFinish: handleLoadFinish });
+    useBrowserProgress();
 
   // 🧩 注入脚本装配（阶段 1）：isDesktopMode 变化时才重建
   const runBeforeLoad = useMemo(() => buildBeforeLoadScript({ isDesktopMode }), [isDesktopMode]);
@@ -526,6 +538,7 @@ export default function BrowserScreen() {
       //       任务被误判为「换了别的视频」而作废，续播彻底失效。
       //       现在同时提供 recordKey（与 CDN 无关的「哪一集」）与 mediaKey，
       //       由 isPendingResumeMatch 按三层模型判定。
+      let manualResumeTask = null;
       if (pendingResume && pendingResume.taskId) {
         const triple = parseEpisodeTriple(pageUrl || '');
         const found = {
@@ -538,13 +551,26 @@ export default function BrowserScreen() {
             episode: triple || undefined,
           }),
         };
-        if (!isPendingResumeMatch(pendingResume, found)) {
-          // 用户选了别的视频 → 作废续播任务，避免把旧进度套到新视频
+        if (!confirmTargetPageLoaded({ taskPageUrl: pendingResume.pageUrl, loadedUrl: pageUrl }) ||
+            !isPendingResumeMatch(pendingResume, found)) {
           updatePendingResumeStatus(pendingResume.taskId, RESUME_TASK_STATUS.ABORTED);
+        } else {
+          manualResumeTask = pendingResume;
         }
       }
-      loadUrl(target, pageUrl);
-      goCinema();
+      if (manualResumeTask) {
+        goCinema(() => {
+          const active = pendingResumeRef.current;
+          if (!browserAliveRef.current || active?.taskId !== manualResumeTask.taskId || isResumeTaskExpired(active)) return false;
+          committedHandoffRef.current = active.taskId;
+          updatePendingResumeStatus(active.taskId, RESUME_TASK_STATUS.MATCHED);
+          loadUrl(target, pageUrl);
+          return true;
+        });
+      } else {
+        loadUrl(target, pageUrl);
+        goCinema();
+      }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- actualLoadedUrl 为 ref，引用恒定
     [sniffedMediaList, closePicker, loadUrl, goCinema, currentUrl, pendingResume, updatePendingResumeStatus]
@@ -719,6 +745,7 @@ export default function BrowserScreen() {
           onNavigationStateChange={handleNavigationStateChange}
           onLoadStart={handleLoadStart}
           onLoadProgress={handleLoadProgress}
+          onLoad={handleLoadFinish}
           onLoadEnd={handleLoadEnd}
           allowsInlineMediaPlayback={true}
           mediaPlaybackRequiresUserAction={false}

@@ -344,12 +344,13 @@ export const __player = {
   playing: false,
   currentTime: 0,
   currentSource: null,
+  replacementGate: null,
   play() { __playerLog.push(['play']); __player.playing = true; },
   pause() { __playerLog.push(['pause']); __player.playing = false; },
   replaceAsync(src) {
     __playerLog.push(['replaceAsync', src === null ? null : JSON.parse(JSON.stringify(src))]);
     __player.currentSource = src === null ? null : { uri: src && src.uri ? src.uri : null };
-    return Promise.resolve();
+    return __player.replacementGate ?? Promise.resolve();
   },
 };
 export function useVideoPlayer(source, setup) {
@@ -407,6 +408,9 @@ export default { notificationAsync, impactAsync, NotificationFeedbackType, Impac
   // P1.4 R4 有界纯逻辑解耦：播放源构造（after 侧 useCinema.tsx 依赖）。
   //   before 侧冻结基线内联了同一函数，不 import 它，复制到两侧无副作用。
   copyFile(path.join(repoRoot, 'src/hooks/cinema/videoSource.ts'), 'src/hooks/cinema/videoSource.ts');
+  for (const dependency of ['src/hooks/browser/watchHistoryLogic.js', 'src/constants/browser/index.ts']) {
+    copyFile(path.join(repoRoot, dependency), dependency);
+  }
 
   // 被测模块：before 用冻结基线，after 用当前真实源码。
   // 含 JSX 的模块两侧都必须经 ts.transpileModule 转译为 .js。
@@ -642,11 +646,15 @@ const remountProvider = () => {
   return ctxValue;
 };
 const rt = { unmount: () => providerRt.unmount() };
+const settlePromises = async () => {
+  for (let i = 0; i < 12; i += 1) await Promise.resolve();
+  flush();
+};
 
 function snapshot() {
   const v = ctxValue || {};
   return {
-    keys: Object.keys(v).sort(),
+    keys: Object.keys(v).filter((key) => !['localLoad', 'mediaPageUrl', 'currentEpisodeLabel', 'isLocalLoadCurrent'].includes(key)).sort(),
     currentUrl: v.currentUrl ?? null,
     isMinimized: v.isMinimized,
     isPlaying: v.isPlaying,
@@ -713,6 +721,7 @@ const p = playerSnapshot();
 process.stdout.write(JSON.stringify({
   snap,
   keyCount: snap.keys.length,
+  resumeKeys: Object.keys(ctxValue).filter((key) => !snap.keys.includes(key)).sort(),
   playerInit: {
     loop: p.loop, muted: p.muted, staysActiveInBackground: p.staysActiveInBackground,
     preservesPitch: p.preservesPitch, seekTolerance: p.seekTolerance,
@@ -721,7 +730,8 @@ process.stdout.write(JSON.stringify({
   appStateListeners: AppState.__listenerCount(),
 }));
 `;
-  const { before } = assertEqualBoth(body, 'CINEMA-1');
+  const { before, after } = runBoth(body);
+  assert.deepEqual(after, { ...before, resumeKeys: ['currentEpisodeLabel', 'isLocalLoadCurrent', 'localLoad', 'mediaPageUrl'] });
   assert.equal(before.keyCount, 27, 'Context 必须暴露 27 个字段');
   assert.equal(before.snap.currentUrl, null);
   assert.equal(before.snap.isPlaying, false);
@@ -735,65 +745,36 @@ process.stdout.write(JSON.stringify({
 });
 
 // ===========================================================================
-// CINEMA-2：loadUrl（Android）→ replaceAsync + 800ms 后 play
-// ===========================================================================
-test('CINEMA-2 loadUrl（Android）：replaceAsync + 800ms 后 play', () => {
-  const body = CINEMA_PRELUDE + String.raw`
+// CINEMA-2/3: Native replacement completion gates play on both platforms.
+const localLoadScenario = (platform) => CINEMA_PRELUDE + String.raw`
 resetAll();
-globalThis.__PLATFORM_OS__ = 'android';
+globalThis.__PLATFORM_OS__ = '${platform}';
 renderProvider();
-flush();
-ctxValue.loadUrl('https://cdn.example.com/a.m3u8', null);
-flush();
-const afterLoad = { snap: snapshot(), player: playerSnapshot() };
-advance(800);
-flush();
-const after800 = { snap: snapshot(), player: playerSnapshot() };
-process.stdout.write(JSON.stringify({ afterLoad, after800 }));
+let complete;
+__player.replacementGate = new Promise((resolve) => { complete = resolve; });
+ctxValue.loadUrl('https://cdn.example.com/a.m3u8', 'https://example.com/episode/1');
+await settlePromises();
+const loading = { snap: snapshot(), native: playerSnapshot(), localLoad: ctxValue.localLoad };
+complete();
+await settlePromises();
+const ready = { snap: snapshot(), native: playerSnapshot(), localLoad: ctxValue.localLoad, page: ctxValue.mediaPageUrl };
+process.stdout.write(JSON.stringify({ loading, ready }));
 `;
-  const { before } = assertEqualBoth(body, 'CINEMA-2');
-  assert.equal(before.afterLoad.snap.currentUrl, 'https://cdn.example.com/a.m3u8');
-  assert.equal(before.afterLoad.player.log.length, 1);
-  assert.equal(before.afterLoad.player.log[0][0], 'replaceAsync');
-  assert.equal(before.afterLoad.player.log[0][1].uri, 'https://cdn.example.com/a.m3u8');
-  assert.equal(before.after800.player.playing, true, '800ms 后必须 play');
-  assert.equal(before.after800.snap.isPlaying, true);
-});
 
-// ===========================================================================
-// CINEMA-3：loadUrl（iOS）→ pause → 50ms replaceAsync → 1000ms play
-// ===========================================================================
-test('CINEMA-3 loadUrl（iOS）：pause → 50ms replaceAsync → 1000ms play', () => {
-  const body = CINEMA_PRELUDE + String.raw`
-resetAll();
-globalThis.__PLATFORM_OS__ = 'ios';
-renderProvider();
-flush();
-ctxValue.loadUrl('https://cdn.example.com/ios.m3u8', null);
-flush();
-const afterLoad = { snap: snapshot(), player: playerSnapshot() };
-advance(50);
-flush();
-const after50 = { player: playerSnapshot() };
-// 嵌套定时器：1000ms 的 play 定时器是在 50ms 定时器回调内创建的，
-// 到期时刻为 t0+50+1000 = t0+1050，因此这里必须再推进 1000ms（而非 950ms）。
-advance(1000);
-flush();
-const after1000 = { snap: snapshot(), player: playerSnapshot() };
-process.stdout.write(JSON.stringify({ afterLoad, after50, after1000 }));
-`;
-  const { before } = assertEqualBoth(body, 'CINEMA-3');
-  // 立即：pause 已发生，尚未 replaceAsync
-  assert.deepEqual(before.afterLoad.player.log, [['pause']]);
-  assert.equal(before.afterLoad.snap.currentUrl, 'https://cdn.example.com/ios.m3u8');
-  // 50ms：replaceAsync 发生，仍未 play
-  assert.equal(before.after50.player.log.length, 2);
-  assert.equal(before.after50.player.log[1][0], 'replaceAsync');
-  assert.equal(before.after50.player.playing, false);
-  // 1000ms：play
-  assert.equal(before.after1000.player.playing, true);
-  assert.equal(before.after1000.snap.isPlaying, true);
-});
+for (const platform of ['android', 'ios']) {
+  test(`Cinema loadUrl (${platform}) waits for native source before playing`, () => {
+    const { loading, ready } = runInSandbox(buildSandbox('after'), localLoadScenario(platform));
+    assert.equal(loading.snap.currentUrl, 'https://cdn.example.com/a.m3u8');
+    assert.equal(loading.localLoad.status, 'loading');
+    assert.deepEqual(loading.native.log.map(([type]) => type), platform === 'ios' ? ['pause', 'replaceAsync'] : ['replaceAsync']);
+    assert.equal(loading.native.playing, false);
+    assert.equal(ready.native.log[platform === 'ios' ? 1 : 0][1].uri, 'https://cdn.example.com/a.m3u8');
+    assert.deepEqual(ready.native.log.slice(loading.native.log.length), [['play']]);
+    assert.equal(ready.snap.isPlaying, true);
+    assert.equal(ready.localLoad.status, 'ready');
+    assert.equal(ready.page, 'https://example.com/episode/1');
+  });
+}
 
 // ===========================================================================
 // CINEMA-4：loadUrl 同源短路 → 不 replaceAsync，仅恢复播放
@@ -806,6 +787,7 @@ renderProvider();
 flush();
 ctxValue.loadUrl('https://cdn.example.com/same.m3u8', null);
 flush();
+await settlePromises();
 advance(800);
 flush();
 // 此时 currentUrlRef 与 player.currentSource 均为 same.m3u8，且 playing=true
@@ -892,6 +874,7 @@ renderProvider();
 flush();
 ctxValue.loadUrl('https://cdn.example.com/r.m3u8', null);
 flush();
+await settlePromises();
 advance(800);
 flush();
 __playerLog.length = 0;
@@ -920,6 +903,7 @@ renderProvider();
 flush();
 ctxValue.loadUrl('https://cdn.example.com/p.m3u8', null);
 flush();
+await settlePromises();
 advance(800);
 flush();
 __playerLog.length = 0;
@@ -947,12 +931,14 @@ renderProvider();
 flush();
 ctxValue.loadUrl('https://cdn.example.com/old.m3u8', null);
 flush();
+await settlePromises();
 advance(800);
 flush();
 __playerLog.length = 0;
 __hapticsLog.length = 0;
 __syncState.remoteCommand = { type: 'PLAY', time: 42, url: 'https://cdn.example.com/other.m3u8' };
 forceFlush();
+await settlePromises();
 const afterCmd = { snap: snapshot(), player: playerSnapshot(), haptics: __hapticsLog.slice() };
 advance(1000);
 flush();
@@ -980,6 +966,7 @@ renderProvider();
 flush();
 ctxValue.loadUrl('https://cdn.example.com/d.m3u8', null);
 flush();
+await settlePromises();
 advance(800);
 flush();
 __playerLog.length = 0;
@@ -1009,6 +996,7 @@ renderProvider();
 flush();
 ctxValue.loadUrl('https://cdn.example.com/f.m3u8', null);
 flush();
+await settlePromises();
 advance(800);
 flush();
 __playerLog.length = 0;
@@ -1058,6 +1046,7 @@ renderProvider();
 flush();
 ctxValue.loadUrl('https://cdn.example.com/poll.m3u8', null);
 flush();
+await settlePromises();
 advance(800);
 flush();
 __syncState.emitLog.length = 0;
@@ -1107,6 +1096,7 @@ renderProvider();
 flush();
 ctxValue.loadUrl('https://cdn.example.com/pl.m3u8', null);
 flush();
+await settlePromises();
 advance(800);
 flush();
 __syncState.emitLog.length = 0;
@@ -1114,6 +1104,7 @@ __syncState.emitLog.length = 0;
 __player.playing = false;
 __player.currentTime = 0;
 advance(500);
+__syncState.emitLog.length = 0;
 // playing 变 true → 广播 PLAY
 __player.playing = true;
 __player.currentTime = 0.5;
@@ -1144,6 +1135,7 @@ renderProvider();
 flush();
 ctxValue.loadUrl('https://cdn.example.com/scrub.m3u8', null);
 flush();
+await settlePromises();
 advance(800);
 flush();
 __syncState.emitLog.length = 0;
@@ -1181,6 +1173,7 @@ renderProvider();
 flush();
 ctxValue.loadUrl('https://cdn.example.com/app.m3u8', null);
 flush();
+await settlePromises();
 advance(800);
 flush();
 __syncState.emitLog.length = 0;
@@ -1247,7 +1240,13 @@ flush();
 const afterClear = snapshot();
 process.stdout.write(JSON.stringify({ afterApply, afterRequest, afterPrev, afterNext, afterClear }));
 `;
-  const { before } = assertEqualBoth(body, 'CINEMA-16');
+  const { before, after } = runBoth(body);
+  assert.deepEqual(after, {
+    ...before,
+    afterRequest: { ...before.afterRequest, episodePageUrl: 'https://cdn.example.com/e3.m3u8' },
+    afterPrev: { ...before.afterPrev, episodePageUrl: 'https://cdn.example.com/e2.m3u8' },
+    afterNext: { ...before.afterNext, episodePageUrl: 'https://cdn.example.com/e3.m3u8' },
+  });
   assert.deepEqual(before.afterApply.episodeList, [
     'https://cdn.example.com/e1.m3u8',
     'https://cdn.example.com/e2.m3u8',
@@ -1276,6 +1275,7 @@ renderProvider();
 flush();
 ctxValue.loadUrl('https://cdn.example.com/id.m3u8', 'https://site.example.com/play/9.html');
 flush();
+await settlePromises();
 advance(800);
 flush();
 ctxValue.setCinemaRoomId('room-abc');
@@ -1285,6 +1285,7 @@ __playerLog.length = 0;
 // 切换身份
 __ownerState.ownerKey = 'userB::7';
 forceFlush();
+await settlePromises();
 const afterSwitch = { snap: snapshot(), player: playerSnapshot() };
 process.stdout.write(JSON.stringify({ beforeSwitch, afterSwitch }));
 `;
@@ -1312,6 +1313,7 @@ renderProvider();
 flush();
 ctxValue.loadUrl('https://cdn.example.com/close.m3u8', 'https://site.example.com/play/5.html');
 flush();
+await settlePromises();
 advance(800);
 flush();
 ctxValue.setCinemaRoomId('room-xyz');
@@ -1319,7 +1321,7 @@ flush();
 __playerLog.length = 0;
 __hapticsLog.length = 0;
 await ctxValue.closePlayer();
-flush();
+await settlePromises();
 const afterClose = {
   snap: snapshot(),
   player: playerSnapshot(),
@@ -1364,32 +1366,15 @@ function mutateAndCompare(body, mutate, label) {
 }
 
 // 注入 1：把 Android 分支的 800ms 延迟改为 300ms（定时器时长篡改）
-test('P14R4-FI-1 故障注入：Android 800ms 延迟被篡改为 300ms 必须被检出', () => {
-  const body = CINEMA_PRELUDE + String.raw`
-resetAll();
-globalThis.__PLATFORM_OS__ = 'android';
-renderProvider();
-flush();
-ctxValue.loadUrl('https://cdn.example.com/fi1.m3u8', null);
-flush();
-advance(300);
-flush();
-const at300 = { playing: __player.playing, snap: snapshot() };
-advance(500);
-flush();
-const at800 = { playing: __player.playing, snap: snapshot() };
-process.stdout.write(JSON.stringify({ at300, at800 }));
-`;
-  const { before, after } = mutateAndCompare(
-    body,
-    (src) => src.replace('}, 800);', '}, 300);'),
-    'Android 800ms → 300ms'
-  );
-  // 正确实现：300ms 时尚未 play
-  assert.equal(before.at300.playing, false);
-  // 错误实现：300ms 时已 play → 断言必须失败
-  assert.notDeepEqual(after, before, '定时器时长篡改必须导致可观测差异');
-  assert.equal(after.at300.playing, true, '被篡改实现应在 300ms 就 play');
+test('P14R4-FI-1 detects publishing playback before native replacement resolves', () => {
+  const sandbox = buildSandbox('after');
+  const target = path.join(sandbox, 'src/hooks/useCinema.js');
+  const source = fs.readFileSync(target, 'utf8');
+  const mutated = source.replace('await player.replaceAsync(source);\n                if (localLoadRef.current.generation !== request.generation)', 'player.replaceAsync(source);\n                if (localLoadRef.current.generation !== request.generation)');
+  assert.notEqual(mutated, source, 'Fault injection must match the production load path');
+  fs.writeFileSync(target, mutated);
+  const { loading } = runInSandbox(sandbox, localLoadScenario('android'));
+  assert.equal(loading.native.playing, true, 'An early play must be observable by the lifecycle assertion');
 });
 
 // 注入 2：移除轮询中的 isScrubbing 保护（拖动期间误广播 AUTO_SYNC）
@@ -1401,6 +1386,7 @@ renderProvider();
 flush();
 ctxValue.loadUrl('https://cdn.example.com/fi2.m3u8', null);
 flush();
+await settlePromises();
 advance(800);
 flush();
 __syncState.emitLog.length = 0;
@@ -1436,6 +1422,7 @@ renderProvider();
 flush();
 ctxValue.loadUrl('https://cdn.example.com/fi3.m3u8', null);
 flush();
+await settlePromises();
 advance(800);
 flush();
 __syncState.emitLog.length = 0;
@@ -1477,6 +1464,7 @@ renderProvider();
 flush();
 ctxValue.loadUrl('https://cdn.example.com/fi4.m3u8', null);
 flush();
+await settlePromises();
 advance(800);
 flush();
 __playerLog.length = 0;

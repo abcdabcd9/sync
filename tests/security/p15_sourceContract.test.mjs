@@ -82,30 +82,21 @@ const LOGIC = await import(
 // ===========================================================================
 // P0-1：浏览器不得提前消费续播任务；消费只发生在影院 seek 成功后
 // ===========================================================================
-test('P0-1 契约：浏览器 Case A 不调用 consumePendingResume（任务留给影院）', () => {
+test('P0-1 契约：历史交接只导航目标页并保留续播任务', () => {
   const code = stripComments(SRC.browser);
-  // 定位 Case A 分支：loadUrl(decision.url ...) 之后到 return 之间
-  const caseA = code.match(/loadUrl\(decision\.url[\s\S]{0,400}?return;/);
-  assert.ok(caseA, '必须存在 Case A 直链分支');
-  assert.ok(
-    !/consumePendingResume\s*\(/.test(caseA[0]),
-    'Case A 内不得调用 consumePendingResume（否则影院拿不到任务）'
-  );
-  // 但必须消费 pendingUrl（导航态），避免重复注入
-  assert.ok(/consumePendingUrl\s*\(/.test(caseA[0]), 'Case A 必须消费 pendingUrl');
+  const navigation = code.match(/const nav = decideHistoryNavigation\([\s\S]+?injectUrl\(nav\.url, \{ forceReload: nav\.reload \}\);\s*consumePendingUrl\(\);\s*return;/);
+  assert.ok(navigation, '历史交接必须导航到已验证的目标页并消费 pendingUrl');
+  assert.doesNotMatch(navigation[0], /(?:loadUrl|goCinema|consumePendingResume)\s*\(/);
 });
 
-test('P0-1 契约：影院仅在 seek 成功后 consumePendingResume(taskId)', () => {
+test('P0-1 契约：影院仅在 seek 成功回调中消费对应任务', () => {
   const code = stripComments(SRC.cinema);
-  // 必须存在「seekOk → APPLIED + consumePendingResume(task.taskId)」的路径
-  assert.ok(
-    /consumePendingResume\s*\(\s*task\.taskId\s*\)/.test(code),
-    '影院必须以 taskId 精确消费任务'
-  );
-  // 必须存在 seek 成功判定（seekOk / APPLIED）
-  assert.ok(/RESUME_TASK_STATUS\.APPLIED/.test(code), '影院必须标记 APPLIED');
-  // 必须有 taskId 去重，避免重复 seek
-  assert.ok(/appliedResumeTaskIdRef/.test(code), '影院必须有 taskId 去重 ref');
+  const controller = code.match(/return startResumePosition\(\{([\s\S]+?)\n\s*\}\);/);
+  assert.ok(controller, '影院必须调用实际的续播控制器');
+  const consumption = /consumePendingResume\s*\(\s*task\.taskId\s*\)/g;
+  assert.equal([...code.matchAll(consumption)].length, 1);
+  assert.match(controller[1], /onApplied: \(\) => \{\s*appliedResumeTaskIdRef\.current = task\.taskId;\s*consumePendingResume\(task\.taskId\);\s*\}/);
+  assert.match(controller[1], /onAborted: \(\) => \{[\s\S]*?RESUME_TASK_STATUS\.ABORTED/);
 });
 
 test('P0-1 契约：影院 seek 前必须校验当前媒体身份（isResumeTargetCurrent）', () => {

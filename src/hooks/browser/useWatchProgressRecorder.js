@@ -25,17 +25,27 @@ import {
  *   - 进度 < WATCH_MIN_PROGRESS_SECONDS（避免 0:01 也产生记录）；
  *   - 广告 / 嗅探探测结果（调用方只在「确认播放」后才启用本 Hook）。
  *
+ * 🎯 P18 Gatekeeper 补充修复（切集过渡期暂停写入）：
+ *   切集时播放页（episodePageUrl）先指向新集，而播放器仍持有旧集的
+ *   currentTime / duration，直到隐藏 WebView 嗅探到新 m3u8 并 loadUrl 后才切换。
+ *   若此过渡窗口内落盘，会把「旧集进度」写到「新集身份」上（旧集进度污染新集）。
+ *   因此新增 `paused` 参数：为 true 时，**所有写入入口**（正常采样 tick /
+ *   暂停保存 / 完成标记 markCompleted / 卸载保存 / 主动 flush）一律跳过，
+ *   直到调用方确认新媒体已加载、播放身份一致（paused=false）后才恢复记录。
+ *   ⚠️ 旧集最后一次有效进度由调用方在切集「之前」主动 flush 保留，不依赖本 Hook。
+ *
  * ⚠️ 所有写入都经过 saveWatchRecord 的 owner + authEpoch 校验，
  *    账号切换后的迟到写入会被静默丢弃。
  *
  * @param {object} opts
  * @param {object|null} opts.player expo-video 播放器实例
  * @param {boolean} opts.enabled 是否启用采集（有播放源 + 已确认播放）
+ * @param {boolean} [opts.paused] 是否暂停采集（切集过渡期 / 身份未确认时为 true）
  * @param {() => object|null} opts.getMeta 返回当前媒体元信息
- *        { mediaUrl, pageUrl, title, episodeLabel }
+ *        { mediaUrl, pageUrl, title, episodeLabel, pending }
  * @param {(input: object) => boolean} opts.saveWatchRecord 来自 useWatchHistory
  */
-export function useWatchProgressRecorder({ player, enabled, getMeta, saveWatchRecord }) {
+export function useWatchProgressRecorder({ player, enabled, paused = false, getMeta, saveWatchRecord }) {
   // 🧠 最近一次已落盘的「进度秒数」，用于节流判定与去重
   const lastSavedSecRef = useRef(-1);
   // 🧠 最近一次落盘时间戳
@@ -57,11 +67,21 @@ export function useWatchProgressRecorder({ player, enabled, getMeta, saveWatchRe
     saveRef.current = saveWatchRecord;
   }, [saveWatchRecord]);
 
+  // 🎯 切集过渡期暂停标记：用 ref 承载，使 tick / markCompleted / flush / 卸载
+  //    等所有写入入口都能读到「最新」的暂停状态（不依赖闭包，避免过期）。
+  const pausedRef = useRef(paused);
+  useEffect(() => {
+    pausedRef.current = paused;
+  }, [paused]);
+
   // 🧹 卸载标记 + 卸载时尽力 flush 一次
   useEffect(() => {
     unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
+      // 🎯 切集过渡期暂停写入：卸载时若仍处于过渡期（身份未确认），
+      //    绝不把旧集进度写到新集身份上（避免虚假新集记录）。
+      if (pausedRef.current) return;
       // 卸载时同步读取播放器位置并落盘（尽力而为，失败静默）
       try {
         if (!player) return;
@@ -70,6 +90,8 @@ export function useWatchProgressRecorder({ player, enabled, getMeta, saveWatchRe
         if (!Number.isFinite(pos) || pos < WATCH_MIN_PROGRESS_SECONDS) return;
         const meta = getMetaRef.current?.();
         if (!meta) return;
+        // 🎯 元数据自带的过渡期标记同样拦截（双保险）
+        if (meta.pending) return;
         saveRef.current?.({
           ...meta,
           positionMillis: secondsToMillis(pos),
@@ -87,6 +109,12 @@ export function useWatchProgressRecorder({ player, enabled, getMeta, saveWatchRe
 
     const tick = () => {
       if (unmountedRef.current) return;
+      // 🎯 切集过渡期暂停写入：播放器此刻仍持有旧集进度，绝不采样落盘。
+      //    同时刷新 lastPlayingRef，避免过渡期结束后把「暂停跳变」误判为刚暂停。
+      if (pausedRef.current) {
+        try { lastPlayingRef.current = !!player.playing; } catch (_e) {}
+        return;
+      }
       let pos = 0;
       let dur = 0;
       let playing = false;
@@ -101,6 +129,11 @@ export function useWatchProgressRecorder({ player, enabled, getMeta, saveWatchRe
 
       const meta = getMetaRef.current?.();
       if (!meta) return;
+      // 🎯 元数据自带的过渡期标记同样拦截（双保险，与 paused 同源）
+      if (meta.pending) {
+        lastPlayingRef.current = playing;
+        return;
+      }
 
       // 🔄 换源检测：媒体 URL 变化 → 重置节流基准，保证新视频立刻能写
       const mediaUrl = meta.mediaUrl || '';
@@ -153,8 +186,11 @@ export function useWatchProgressRecorder({ player, enabled, getMeta, saveWatchRe
    */
   const markCompleted = () => {
     if (unmountedRef.current) return;
+    // 🎯 切集过渡期暂停写入：身份未确认时不得标记「新集已完成」。
+    if (pausedRef.current) return;
     const meta = getMetaRef.current?.();
     if (!meta) return;
+    if (meta.pending) return;
     let pos = 0;
     let dur = 0;
     try {
@@ -177,8 +213,13 @@ export function useWatchProgressRecorder({ player, enabled, getMeta, saveWatchRe
    */
   const flush = () => {
     if (unmountedRef.current) return;
+    // 🎯 切集过渡期暂停写入：flush 同样遵守暂停规则（避免旧集进度写到新集）。
+    //    ⚠️ 旧集最后一次有效进度由调用方在「切集之前」主动 flush 保留，
+    //       此处拦截的是「切集之后、身份确认之前」的迟到 flush。
+    if (pausedRef.current) return;
     const meta = getMetaRef.current?.();
     if (!meta) return;
+    if (meta.pending) return;
     let pos = 0;
     let dur = 0;
     try {

@@ -58,7 +58,7 @@ function buildSandbox() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p15-watch-'));
   const files = [
     'src/hooks/browser/watchHistoryLogic.js',
-    'src/constants/browser/index.js',
+    'src/constants/browser/index.ts',
   ];
   files.forEach((rel) => {
     const actual = resolveSrc(rel);

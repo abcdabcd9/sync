@@ -320,6 +320,8 @@ export default { Platform, AppState };
   copy('src/hooks/useCinema.js', 'src/hooks/useCinema.tsx');
   // useCinema.tsx 依赖有界解耦出的纯函数模块（真实源码）
   copy('src/hooks/cinema/videoSource.ts');
+  copy('src/hooks/browser/watchHistoryLogic.js');
+  copy('src/constants/browser/index.ts');
   // useChatMessages / useChatList：沙箱路径保持 .js，源码取自迁移后的 .ts（P1.4 R6）
   copy('src/hooks/chat/useChatMessages.js', 'src/hooks/chat/useChatMessages.ts');
   copy('src/hooks/chat/useChatList.js', 'src/hooks/chat/useChatList.ts');

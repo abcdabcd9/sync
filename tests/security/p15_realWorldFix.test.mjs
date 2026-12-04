@@ -276,12 +276,14 @@ test('C1 浏览器 handleLoadFinish 在存在任务时自动触发 triggerManual
 test('C2 浏览器 runResumeHandoff 在 MATCHED 时真正调用 loadUrl + goCinema', () => {
   const idx = browserSrc.indexOf('const runResumeHandoff = useCallback');
   assert.ok(idx >= 0, 'runResumeHandoff 必须存在');
-  const body = browserSrc.slice(idx, idx + 1600);
-  assert.ok(/result\.status === 'MATCHED'/.test(body), '必须处理 MATCHED');
-  assert.ok(/loadUrl\(result\.url/.test(body), 'MATCHED 必须调用 loadUrl');
-  assert.ok(/goCinema\(\)/.test(body), 'MATCHED 必须调用 goCinema');
-  assert.ok(/result\.status === 'AMBIGUOUS'/.test(body), '必须处理 AMBIGUOUS');
-  assert.ok(/openPickerRef\.current\?\.\(\)/.test(body), 'AMBIGUOUS 必须打开 Picker');
+  const body = browserSrc.slice(idx, browserSrc.indexOf('const handleMediaFound', idx));
+  const matched = body.match(/if \(result\.status === 'MATCHED'\) \{([\s\S]*?)return 'matched';/);
+  assert.ok(matched, '必须处理 MATCHED');
+  assert.match(matched[1], /goCinema\(\(\) => \{[\s\S]*?committedHandoffRef\.current = task\.taskId;[\s\S]*?loadUrl\(result\.url/);
+  const ambiguous = body.match(/if \(result\.status === 'AMBIGUOUS'\) \{([\s\S]*?)return 'ambiguous';/);
+  assert.ok(ambiguous, '必须处理 AMBIGUOUS');
+  assert.match(ambiguous[1], /setResumeHandoff\('ambiguous'\)/);
+  assert.doesNotMatch(ambiguous[1], /(?:loadUrl|goCinema|openPickerRef)\s*[.(]/);
 });
 
 test('C3 浏览器 handleMediaFound 优先走续播匹配，而不是无条件弹 Picker', () => {
@@ -298,10 +300,9 @@ test('C3 浏览器 handleMediaFound 优先走续播匹配，而不是无条件�
 test('C4 浏览器 handleLaunchCinema 在用户选源后标记 matched（B3 完成跳转）', () => {
   const idx = browserSrc.indexOf('const handleLaunchCinema = useCallback');
   assert.ok(idx >= 0);
-  const body = browserSrc.slice(idx, idx + 1800);
-  assert.ok(/setResumeHandoff\('matched'\)/.test(body), '用户选源后应标记 matched');
-  assert.ok(/loadUrl\(target, pageUrl\)/.test(body), '必须调用 loadUrl');
-  assert.ok(/goCinema\(\)/.test(body), '必须调用 goCinema');
+  const body = browserSrc.slice(idx, browserSrc.indexOf('const handleCopyMediaUrl', idx));
+  assert.match(body, /confirmTargetPageLoaded\([\s\S]*?!isPendingResumeMatch\([\s\S]*?manualResumeTask = pendingResume/);
+  assert.match(body, /if \(manualResumeTask\) \{\s*goCinema\(\(\) => \{[\s\S]*?active\?\.taskId !== manualResumeTask\.taskId[\s\S]*?RESUME_TASK_STATUS\.MATCHED\);\s*loadUrl\(target, pageUrl\)/);
 });
 
 test('C5 浏览器存在续播状态条（B4 明确状态）', () => {
@@ -317,8 +318,9 @@ test('C6 浏览器卸载时清理兜底定时器', () => {
 });
 
 test('C7 cinema.js 使用 resolveEpisodeLabel，不再把 episodeId 直接格式化为集数', () => {
-  assert.ok(/resolveEpisodeLabel\(episodeList, currentEpisodeIndex\)/.test(cinemaSrc),
-    'cinema.js 必须使用 resolveEpisodeLabel');
+  const provider = fs.readFileSync(path.join(repoRoot, 'src/hooks/useCinema.tsx'), 'utf8');
+  assert.match(provider, /const currentEpisodeLabel = resolveEpisodeLabel\(episodeList, currentEpisodeIndex\)/);
+  assert.match(cinemaSrc, /episodeLabel: currentEpisodeLabel/);
   assert.ok(!/第\$\{triple\.episodeId\}集/.test(cinemaSrc),
     'cinema.js 不得再把 episodeId 直接格式化为「第X集」');
 });

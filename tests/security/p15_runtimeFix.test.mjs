@@ -272,7 +272,7 @@ function buildSandbox() {
     'src/hooks/browser/useBrowserSniffer.js',
     // 🧩 P1.3 R2：嗅探纯决策模块（normalizeIncomingUrls / countByFormat / filterByFormat）
     'src/hooks/browser/snifferMediaLogic.js',
-    'src/constants/browser/index.js',
+    'src/constants/browser/index.ts',
   ];
   files.forEach((rel) => {
     const actual = resolveSrc(rel);
@@ -298,7 +298,7 @@ function buildSandbox() {
         // 🧩 P1.3 R2：纯决策模块已拆出，Node ESM 需显式扩展名
         .replace("from './snifferMediaLogic'", "from './snifferMediaLogic.js'")
         // ESM 不支持目录导入：显式补 .js
-        .replace("from '../../constants/browser'", "from '../../constants/browser/index.js'")
+        .replace("from '../../constants/browser'", "from '../../constants/browser/index.ts'")
         // 注入脚本常量与嗅探域无关，用空替身避免拉入整条脚本依赖链
         .replace("from '../../scripts/browser'", `from '${'../'.repeat(3)}__scripts.mjs'`);
     }

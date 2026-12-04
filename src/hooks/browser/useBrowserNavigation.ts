@@ -76,7 +76,7 @@ export interface UseBrowserNavigationResult {
   canGoBack: boolean;
   canGoForward: boolean;
   isDesktopMode: boolean;
-  actualLoadedUrl: MutableRefObject<string>;
+  actualLoadedUrl: MutableRefObject<string | null>;
   actualLoadedTitle: MutableRefObject<string>;
   // 定时器（供影院跳转复用）
   launchTimerRef: MutableRefObject<ReturnType<typeof setTimeout> | null>;
@@ -88,8 +88,9 @@ export interface UseBrowserNavigationResult {
   toggleDesktopMode: () => void;
   handleNavigationStateChange: (navState: BrowserNavigationState) => void;
   loadUrlInWebView: (url: string) => void;
-  injectUrl: (url: string) => void;
-  goCinema: () => void;
+  injectUrl: (url: string, options?: { forceReload?: boolean }) => void;
+  recordLoadedPage: AddHistory;
+  goCinema: (beforeNavigate?: () => boolean | void) => void;
 }
 
 export function useBrowserNavigation({
@@ -111,7 +112,8 @@ export function useBrowserNavigation({
   const [isDesktopMode, setIsDesktopMode] = useState<boolean>(false);
 
   // 真实已加载 URL（WebView 回调中读取，避免闭包过期）
-  const actualLoadedUrl = useRef<string>(startUrl);
+  const actualLoadedUrl = useRef<string | null>(null);
+  const requestedUrlRef = useRef(startUrl);
   // 🏷️ 当前网页自带标题（WebView navState.title），收藏书签时直接复用，不做任何自定义命名
   const actualLoadedTitle = useRef<string>('');
   // 🔙 Android 返回键回调读取的最新 canGoBack（避免 effect 频繁重订阅）
@@ -188,17 +190,42 @@ export function useBrowserNavigation({
 
   // 🔗 跳转影院（iOS 延迟 150ms，规避原生转场与 WebView 卸载竞争）
   //    阶段 5：/cinema 已变为大厅，投屏后进入大厅选择/创建房间
-  const goCinema = useCallback(() => {
+  const goCinema = useCallback((beforeNavigate?: () => boolean | void) => {
+    const navigate = () => {
+      if (typeof beforeNavigate === 'function' && beforeNavigate() === false) return;
+      router.replace('/cinema');
+    };
     if (Platform.OS === 'ios') {
       if (submitTimerRef.current) clearTimeout(submitTimerRef.current);
       submitTimerRef.current = setTimeout(() => {
         submitTimerRef.current = null;
-        router.replace('/cinema');
+        navigate();
       }, 150);
     } else {
-      router.replace('/cinema');
+      navigate();
     }
   }, [router]);
+
+  // A requested URI is not an observed WebView URI. When a SPA changed the native
+  // page but the React source URI did not change, assigning the same state is a no-op.
+  const injectUrl = useCallback((url: string, { forceReload = false } = {}) => {
+    if (!isSafeUrl(url)) return;
+    const actual = actualLoadedUrl.current;
+    const previous = requestedUrlRef.current;
+    requestedUrlRef.current = url;
+    setInputUrl(url);
+    setCanGoBack(false);
+    setCanGoForward(false);
+    if (previous !== url) setCurrentUrl(url);
+    if (actual === url && forceReload) {
+      webViewRef.current?.reload();
+    } else if (previous === url && actual !== url) {
+      // Ordinary top-level navigation only; no media extraction or access changes.
+      webViewRef.current?.injectJavaScript(
+        'window.location.assign(' + JSON.stringify(url) + '); true;'
+      );
+    }
+  }, [webViewRef]);
 
   const handleSubmitUrl = useCallback(() => {
     Keyboard.dismiss();
@@ -214,10 +241,9 @@ export function useBrowserNavigation({
       return;
     }
 
-    setCurrentUrl(decision.url);
-    actualLoadedUrl.current = decision.url;
+    injectUrl(decision.url);
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-  }, [inputUrl, loadUrl, emitCommand, goCinema]);
+  }, [inputUrl, loadUrl, emitCommand, goCinema, injectUrl]);
 
   // 🖥️ 电脑版 / 移动版切换：改写主机名 + 重载页面让新 UA 生效
   const toggleDesktopMode = useCallback(() => {
@@ -226,13 +252,14 @@ export function useBrowserNavigation({
     closeMenu();
 
     const targetUrl = actualLoadedUrl.current;
+    if (!targetUrl) return;
     // 🧭 纯决策：仅改写主机名部分（避免误伤 path / query 中的 "://m." 片段）
     const deskUrl = rewriteDesktopHost(targetUrl, nextMode);
 
     if (deskUrl !== targetUrl) {
       setCurrentUrl(deskUrl);
       setInputUrl(deskUrl);
-      actualLoadedUrl.current = deskUrl;
+      requestedUrlRef.current = deskUrl;
     }
 
     setIsDesktopMode(nextMode);
@@ -270,35 +297,13 @@ export function useBrowserNavigation({
     [inputUrl, addHistory, onUrlVisited]
   );
 
-  // 🕘 加载历史 / 书签：仅让 WebView 加载网页 + 关闭菜单
-  //    ⚠️ 严禁调用 handleLaunchCinema / emitCommand / useCinema.loadUrl，
-  //       否则会把网页 URL 塞进影院播放器并唤起 FloatingPlayer 浮层。
-  const loadUrlInWebView = useCallback(
-    (url: string) => {
-      setInputUrl(url);
-      setCurrentUrl(url);
-      actualLoadedUrl.current = url;
-    },
-    []
-  );
+  const recordLoadedPage = useCallback((url: string, title?: string | null) => {
+    actualLoadedUrl.current = url;
+    addHistory(url, title);
+  }, [addHistory]);
 
-  // 🔗 外部注入 URL（历史 / 书签页交接）：仅切换 WebView 地址，不触发影院逻辑
-  //    ⚠️ 与 loadUrlInWebView 行为一致，独立命名以表达「跨页交接」语义
-  //    🐞 修复「注入后返回箭头仍高亮」：注入等于在 WebView 里重新起一个页面，
-  //       旧的 canGoBack / canGoForward 属于上一个页面栈，必须立即复位，
-  //       否则底部前进/后退按钮会短暂显示为可用（点击无反应）。
-  //       真正的状态会在新页面 onNavigationStateChange 回调中重新同步。
-  const injectUrl = useCallback(
-    (url: string) => {
-      if (!isSafeUrl(url)) return;
-      setInputUrl(url);
-      setCurrentUrl(url);
-      actualLoadedUrl.current = url;
-      setCanGoBack(false);
-      setCanGoForward(false);
-    },
-    []
-  );
+  // History/bookmark URL injection is the same ordinary navigation operation.
+  const loadUrlInWebView = injectUrl;
 
   return {
     // 状态
@@ -319,6 +324,7 @@ export function useBrowserNavigation({
     handleClose,
     toggleDesktopMode,
     handleNavigationStateChange,
+    recordLoadedPage,
     loadUrlInWebView,
     injectUrl,
     goCinema,

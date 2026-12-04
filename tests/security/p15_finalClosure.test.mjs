@@ -194,7 +194,7 @@ export default AsyncStorage;
 `;
 
 // 🧩 P1.x 重构后：`src/constants/browser/index.js` 已迁移为 `index.ts`。
-//    生产源码仍以显式 `index.js` 导入，故沙箱按「.ts 优先、.js 兜底」解析真实源；
+//    沙箱按生产导入的 .ts 路径保存常量模块；
 //    源为 .ts 时用项目自带 TypeScript 编译器擦除类型后以 .js 落盘
 //    （Node 24 只对 .ts 做原生类型擦除，对 .js 不做，故必须显式转译）。
 function resolveSrc(rel) {
@@ -218,7 +218,7 @@ function buildSandbox() {
   const files = [
     'src/hooks/browser/watchHistoryLogic.js',
     'src/hooks/browser/useWatchHistory.js',
-    'src/constants/browser/index.js',
+    'src/constants/browser/index.ts',
   ];
   files.forEach((rel) => {
     const actual = resolveSrc(rel);

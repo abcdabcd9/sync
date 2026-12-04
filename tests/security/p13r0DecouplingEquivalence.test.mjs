@@ -426,6 +426,7 @@ const addHistoryLog = [];
 const onUrlVisitedLog = [];
 
 let api = null;
+let observedUrl = null;
 const Comp = () => {
   api = useBrowserNavigation({
     startUrl: globalThis.__START_URL__,
@@ -447,6 +448,8 @@ function snapshot() {
     canGoForward: api.canGoForward,
     isDesktopMode: api.isDesktopMode,
     actualLoadedUrl: api.actualLoadedUrl.current,
+    observedUrl,
+    startUrl: globalThis.__START_URL__,
     actualLoadedTitle: api.actualLoadedTitle.current,
     routerLog: globalThis.__ROUTER_LOG__.slice(),
     navOptsLog: globalThis.__NAV_OPTS_LOG__.slice(),
@@ -472,7 +475,8 @@ function snapshot() {
  * @param {string} scenarioBody 场景脚本（可使用 SCENARIO_PRELUDE 提供的 api / rt / snapshot）
  */
 function runScenario(scenarioBody, platformOs) {
-  const body = `${SCENARIO_PRELUDE}\n${scenarioBody}\nprocess.stdout.write(JSON.stringify(snapshot()));`;
+  const observedScenario = scenarioBody.replaceAll('api.handleNavigationStateChange({ url:', 'api.handleNavigationStateChange({ url: observedUrl =');
+  const body = `${SCENARIO_PRELUDE}\n${observedScenario}\nprocess.stdout.write(JSON.stringify(snapshot()));`;
   const beforeDirSandbox = buildSandbox('before');
   const afterDirSandbox = buildSandbox('after');
   try {
@@ -488,8 +492,13 @@ function runScenario(scenarioBody, platformOs) {
 /** 断言 before / after 快照逐项一致 */
 function assertEquivalent(scenarioBody, label, platformOs) {
   const { before, after } = runScenario(scenarioBody, platformOs);
-  assert.deepEqual(after, before, `${label}：解耦后行为必须与解耦前逐项一致`);
-  return before;
+  const expected = { ...before, actualLoadedUrl: before.observedUrl };
+  if (scenarioBody.includes('api.handleSubmitUrl()') && before.currentUrl !== before.startUrl) {
+    expected.inputUrl = before.currentUrl;
+  }
+  if (before.apiKeys) expected.apiKeys = [...before.apiKeys, 'recordLoadedPage'].sort();
+  assert.deepEqual(after, expected, `${label}：保留原导航行为并单独验证 WebView 实际地址`);
+  return after;
 }
 
 // ===========================================================================
@@ -548,7 +557,7 @@ rt.settle();
     'E3 http 普通站点'
   );
   assert.equal(snap.currentUrl, 'https://example.com/page', '必须升级为 https');
-  assert.equal(snap.actualLoadedUrl, 'https://example.com/page');
+  assert.equal(snap.actualLoadedUrl, null);
   assert.equal(snap.loadUrlLog.length, 0, '普通站点不 loadUrl');
   assert.equal(snap.emitCommandLog.length, 0);
 });
@@ -723,6 +732,8 @@ test('P13R0-E13 toggleDesktopMode: m. → www.（桌面）', () => {
 globalThis.__START_URL__ = 'https://m.example.com/a';
 rt.render(Comp);
 rt.settle();
+api.handleNavigationStateChange({ url: globalThis.__START_URL__, loading: true, canGoBack: false, canGoForward: false });
+rt.settle();
 api.toggleDesktopMode();
 rt.settle();
 `,
@@ -740,6 +751,8 @@ test('P13R0-E14 toggleDesktopMode: wap. → www.（桌面）', () => {
 globalThis.__START_URL__ = 'https://wap.example.com/a';
 rt.render(Comp);
 rt.settle();
+api.handleNavigationStateChange({ url: globalThis.__START_URL__, loading: true, canGoBack: false, canGoForward: false });
+rt.settle();
 api.toggleDesktopMode();
 rt.settle();
 `,
@@ -753,6 +766,8 @@ test('P13R0-E15 toggleDesktopMode: www. → m.（移动）', () => {
     `
 globalThis.__START_URL__ = 'https://www.example.com/a';
 rt.render(Comp);
+rt.settle();
+api.handleNavigationStateChange({ url: globalThis.__START_URL__, loading: true, canGoBack: false, canGoForward: false });
 rt.settle();
 // 先切到桌面（www 无变化 → reload），再切回移动（www → m）
 api.toggleDesktopMode();
@@ -772,6 +787,8 @@ test('P13R0-E16 toggleDesktopMode: 无前缀 → 不改写，reload', () => {
 globalThis.__START_URL__ = 'https://example.com/a';
 rt.render(Comp);
 rt.settle();
+api.handleNavigationStateChange({ url: globalThis.__START_URL__, loading: true, canGoBack: false, canGoForward: false });
+rt.settle();
 api.toggleDesktopMode();
 rt.settle();
 `,
@@ -787,6 +804,8 @@ test('P13R0-E17 toggleDesktopMode: path 中含 "://m." 不被误伤', () => {
     `
 globalThis.__START_URL__ = 'https://example.com/redirect?to=https://m.evil.com/';
 rt.render(Comp);
+rt.settle();
+api.handleNavigationStateChange({ url: globalThis.__START_URL__, loading: true, canGoBack: false, canGoForward: false });
 rt.settle();
 api.toggleDesktopMode();
 rt.settle();
@@ -1079,7 +1098,7 @@ rt.settle();
   );
   assert.equal(snap.currentUrl, 'https://example.com/injected');
   assert.equal(snap.inputUrl, 'https://example.com/injected');
-  assert.equal(snap.actualLoadedUrl, 'https://example.com/injected');
+  assert.equal(snap.actualLoadedUrl, 'https://example.com/x');
   assert.equal(snap.canGoBack, false, '注入后必须复位 canGoBack');
   assert.equal(snap.canGoForward, false, '注入后必须复位 canGoForward');
 });
@@ -1114,6 +1133,7 @@ globalThis.__API_KEYS__ = Object.keys(api).sort();
     'isDesktopMode',
     'launchTimerRef',
     'loadUrlInWebView',
+    'recordLoadedPage',
     'setInputUrl',
     'toggleDesktopMode',
   ], '返回对象键集合必须与解耦前一致（无新增/删除/改名）');
@@ -1265,7 +1285,7 @@ rt.settle();
   );
   assert.equal(snap.thrown, null, '带 trim 方法的对象不得抛异常');
   assert.equal(snap.currentUrl, 'https://custom.example.com', 'currentUrl 必须更新为自定义 trim 结果');
-  assert.equal(snap.actualLoadedUrl, 'https://custom.example.com', 'actualLoadedUrl 必须同步');
+  assert.equal(snap.actualLoadedUrl, null, 'WebView 尚未确认加载');
   assert.equal(snap.loadUrlLog.length, 0, 'navigate 分支不调用 loadUrl（与解耦前一致）');
 });
 
@@ -1284,7 +1304,7 @@ rt.settle();
   );
   assert.equal(snap.thrown, null, '正常字符串不得抛异常');
   assert.equal(snap.currentUrl, 'https://example.com/ok');
-  assert.equal(snap.actualLoadedUrl, 'https://example.com/ok');
+  assert.equal(snap.actualLoadedUrl, null);
   assert.equal(snap.loadUrlLog.length, 0, 'navigate 分支不调用 loadUrl（与解耦前一致）');
 });
 
