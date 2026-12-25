@@ -10,7 +10,7 @@ import * as Haptics from 'expo-haptics';
 import { useSyncRoom } from './useSyncRoom';
 import { useOwnerKey } from './useOwnerKey';
 import { supabase } from '../services/supabase';
-import { buildVideoSource } from './cinema/videoSource';
+import { buildPlaybackSource, isLocalMediaUri } from './cinema/videoSource';
 import { cancelIOSRateTransition, flushIOSRate, isIOSRateTransitionActive } from './cinema/iosRateTransition';
 import type { EpisodeItem, DanmakuItem, PlaybackCommandType, PartnerPresenceStatus } from '../types/cinema';
 
@@ -64,14 +64,26 @@ type LocalLoad = {
   url: string | null;
   pageUrl?: string | null;
 };
+export interface LoadUrlOptions {
+  /** 自定义标题（用于本地/离线视频展示文件名或剧名） */
+  title?: string | null;
+  /** 明确标记是否为本地离线视频（缺省时按 URL 协议自动判断） */
+  isLocal?: boolean;
+  /** 切集命中预嗅探缓存时保留既有选集列表，不清空不重抓 */
+  keepEpisodes?: boolean;
+}
+
 export interface CinemaContextValue {
   player: VideoPlayer;
   currentUrl: string | null;
+  customTitle: string | null;
+  isLocalMedia: boolean;
   isMinimized: boolean;
   setIsMinimized: (value: boolean) => void;
   partnerStatus: PartnerPresenceStatus;
   emitCommand: (type: PlaybackCommandType, time?: number, url?: string | null) => void;
-  loadUrl: (url: string, pageUrl?: string | null) => void;
+  loadUrl: (url: string, pageUrl?: string | null, options?: LoadUrlOptions) => void;
+  retryPlayback: () => void;
   closePlayer: () => Promise<void>;
   isPlaying: boolean;
   togglePlay: () => void;
@@ -91,6 +103,10 @@ export interface CinemaContextValue {
   episodeSwitchRequest: EpisodeSwitchRequest | null;
   episodeListRequested: boolean;
   episodeListRequest: EpisodeListRequest | null;
+  isSwitchingEpisode: boolean;
+  setIsSwitchingEpisode: (value: boolean) => void;
+  registerPreSniffedEpisode: (pageUrl: string, mediaUrl: string) => void;
+  getPreSniffedEpisode: (pageUrl: string | null | undefined) => string | null;
   applyEpisodeList: (list: EpisodeItem[], pageUrl?: string | null) => void;
   requestEpisode: (index: number) => void;
   playPrevEpisode: () => void;
@@ -113,10 +129,18 @@ const CinemaContext = createContext<CinemaContextValue | undefined>(undefined);
 //    让原生播放器请求带上与 WebView 一致的头部，绕过防盗链。
 //    → 已提取到 ./cinema/videoSource（P1.4 R4 有界解耦），调用表达式保持不变。
 
+const PRE_SNIFF_TTL_MS = 15 * 60 * 1000;
+const STALL_NUDGE_MS = 7000;
+const STALL_REBUILD_MS = 16000;
+const STALL_REBUILD_COOLDOWN_MS = 30000;
+
 export function CinemaProvider({ children }: CinemaProviderProps) {
   const [currentUrl, setCurrentUrl] = useState<string | null>(null);
+  const [customTitle, setCustomTitle] = useState<string | null>(null);
+  const [isLocalMedia, setIsLocalMedia] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isSwitchingEpisode, setIsSwitchingEpisode] = useState(false);
 
   // 📺 选集上下文：由隐藏 WebView 抓取整部剧的选集列表后写入
   //    episodeList: [{ url, label, vodId, sourceId, episodeId }]
@@ -146,12 +170,24 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     p.muted = false;
     p.staysActiveInBackground = true;
     p.preservesPitch = true;
-    // 🎚️ 放宽 seek 精度：默认 tolerance 为 0（精确 seek），每次拖动都要让解码器
-    //    重新对齐到关键帧，即使数据已在本地缓存也可能停顿几十到几百毫秒。
-    //    设为 ±0.5s 后，播放器可以就近跳到关键帧，拖动明显更快；
-    //    代价是落点有 ±0.5s 误差 —— 追剧场景完全可接受。
-    //    注意：这是「加速 seek」的唯一有效杠杆，缓存条本身不改变 seek 速度。
-    p.seekTolerance = { toleranceBefore: 0.5, toleranceAfter: 0.5 };
+    // 与 expo-audio 的 mixWithOthers 对齐，避免每次播放态切换反复改写 iOS AVAudioSession
+    p.audioMixingMode = 'mixWithOthers';
+    // 放宽 seek 容差到 ±1.5s，匹配常见 HLS 关键帧间隔，显著缩短拖动/快进起播延迟
+    p.seekTolerance = { toleranceBefore: 1.5, toleranceAfter: 1.5 };
+    // 跨平台前向缓冲配置：
+    // - iOS：从系统默认 0（极短保守缓冲）提升到 45s，避免第三方慢 CDN 稍有波动即枯竭转圈
+    // - Android：预缓冲 45s，卡顿后仅需 1.5s 即可恢复播放（默认 ExoPlayer 需攒满 5s）
+    p.bufferOptions = Platform.OS === 'ios'
+      ? {
+          preferredForwardBufferDuration: 45,
+          waitsToMinimizeStalling: true,
+        }
+      : {
+          preferredForwardBufferDuration: 45,
+          minBufferForPlayback: 1.5,
+          maxBufferBytes: 0,
+          prioritizeTimeOverSizeThreshold: true,
+        };
   });
 
   useEffect(() => {
@@ -179,19 +215,49 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   const silenceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastPlayingState = useRef(false);
   const lastVideoTime = useRef<number | null>(null);
+  const lastGoodTimeRef = useRef(0);
   const lastForceSyncTime = useRef(0);
   const seekLockTimer = useRef(0);
   const currentUrlRef = useRef<string | null>(null);
+  const isLocalMediaRef = useRef(false);
+  const emitCommandRef = useRef(emitCommand);
+  useEffect(() => { emitCommandRef.current = emitCommand; }, [emitCommand]);
+
+  // 预嗅探缓存：key = 剧集播放页 URL，value = { mediaUrl, sniffedAt }（TTL 15 分钟）
+  const preSniffedEpisodesRef = useRef<Map<string, { mediaUrl: string; sniffedAt: number }>>(new Map());
+  const registerPreSniffedEpisode = useCallback((pageUrl: string, mediaUrl: string) => {
+    if (!pageUrl || !mediaUrl) return;
+    preSniffedEpisodesRef.current.set(pageUrl, { mediaUrl, sniffedAt: Date.now() });
+  }, []);
+  const getPreSniffedEpisode = useCallback((pageUrl: string | null | undefined): string | null => {
+    if (!pageUrl) return null;
+    const hit = preSniffedEpisodesRef.current.get(pageUrl);
+    if (!hit) return null;
+    if (Date.now() - hit.sniffedAt > PRE_SNIFF_TTL_MS) {
+      preSniffedEpisodesRef.current.delete(pageUrl);
+      return null;
+    }
+    return hit.mediaUrl;
+  }, []);
+
   const initialLocalLoad: LocalLoad = { generation: 0, status: 'idle', url: null };
   const localLoadRef = useRef(initialLocalLoad);
   const [localLoad, setLocalLoad] = useState(initialLocalLoad);
-  const localReplaceTailRef = useRef(Promise.resolve());
+  // 播放中卡顿看门狗状态
+  const stallStateRef = useRef<{
+    stuckSince: number | null;
+    lastPos: number;
+    nudged: boolean;
+    lastRebuildAt: number;
+  }>({ stuckSince: null, lastPos: -1, nudged: false, lastRebuildAt: 0 });
   const publishLocalLoad = useCallback((next: LocalLoad) => {
     if (localLoadRef.current.generation !== next.generation) {
       if (Platform.OS === 'ios') cancelIOSRateTransition(player, true);
       if (silenceTimer.current) clearTimeout(silenceTimer.current);
       silenceTimer.current = null;
       isHandlingRemote.current = false;
+      stallStateRef.current.stuckSince = null;
+      stallStateRef.current.nudged = false;
     }
     localLoadRef.current = next;
     setLocalLoad(next);
@@ -245,6 +311,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   //    仅在 App 处于前台（active）时运行；切后台/切屏立即暂停，回前台自动恢复。
   //    定时器句柄放在 ref 中，便于 AppState 回调与卸载清理统一管理。
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recoverCurrentSourceRef = useRef<(resumeTimeOverride?: number, shouldPlayOverride?: boolean) => void>(() => {});
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current) {
@@ -262,6 +329,9 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       if (!player) return;
       const currentVideoTime = player.currentTime;
       const currentPlaying = player.playing;
+      if (typeof currentVideoTime === 'number' && isFinite(currentVideoTime) && currentVideoTime > 0) {
+        lastGoodTimeRef.current = currentVideoTime;
+      }
       if (Platform.OS === 'ios') {
         if (currentPlaying) flushIOSRate(player, true);
         if (!currentPlaying && lastPlayingState.current && isIOSRateTransitionActive(player)) {
@@ -269,6 +339,43 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
           lastVideoTime.current = currentVideoTime;
           return;
         }
+      }
+
+      // 播放中卡死看门狗（仅针对远程流，且非拖动/远端同步态）：
+      // 连续停留在 loading 且播放位置不推进时，7s 轻推一次，16s 自动重建连接（30s 冷却）
+      const stall = stallStateRef.current;
+      if (
+        !isLocalMediaRef.current &&
+        !isScrubbingRef.current &&
+        !isHandlingRemote.current &&
+        player.status === 'loading' &&
+        (lastPlayingState.current || currentPlaying)
+      ) {
+        const now = Date.now();
+        if (stall.stuckSince === null || Math.abs(currentVideoTime - stall.lastPos) > 0.25) {
+          stall.stuckSince = now;
+          stall.lastPos = currentVideoTime;
+          stall.nudged = false;
+        } else {
+          const elapsed = now - stall.stuckSince;
+          if (!stall.nudged && elapsed >= STALL_NUDGE_MS) {
+            stall.nudged = true;
+            try {
+              const target = lastGoodTimeRef.current > 0 ? lastGoodTimeRef.current : Math.max(0, currentVideoTime);
+              player.currentTime = target;
+              player.play();
+            } catch {}
+          } else if (elapsed >= STALL_REBUILD_MS && now - stall.lastRebuildAt >= STALL_REBUILD_COOLDOWN_MS) {
+            stall.lastRebuildAt = now;
+            stall.stuckSince = null;
+            stall.nudged = false;
+            recoverCurrentSourceRef.current(lastGoodTimeRef.current, true);
+          }
+        }
+      } else {
+        stall.stuckSince = null;
+        stall.lastPos = currentVideoTime;
+        stall.nudged = false;
       }
 
       // 🎚️ 用户正在拖动进度条 / 屏幕横向快进：
@@ -286,26 +393,33 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         return;
       }
 
+      // 远程流处于 loading 缓冲瞬断时，不把“等待缓冲”当成主动暂停广播给对方
       if (currentPlaying !== lastPlayingState.current) {
+        if (!currentPlaying && player.status === 'loading') {
+          lastVideoTime.current = currentVideoTime;
+          return;
+        }
         lastPlayingState.current = currentPlaying;
         setIsPlaying(currentPlaying);
-        emitCommand(currentPlaying ? 'PLAY' : 'PAUSE', currentVideoTime, currentUrl);
+        if (!isLocalMediaRef.current) {
+          emitCommandRef.current(currentPlaying ? 'PLAY' : 'PAUSE', currentVideoTime, currentUrl);
+        }
       }
 
-      if (lastVideoTime.current !== null) {
+      if (lastVideoTime.current !== null && !isLocalMediaRef.current) {
         const videoDelta = currentVideoTime - lastVideoTime.current;
         const expectedDelta = currentPlaying ? 0.5 : 0;
         if (Math.abs(videoDelta - expectedDelta) > SYNC_THRESHOLD) {
           const now = Date.now();
           if (now - lastForceSyncTime.current > 2000) {
-            emitCommand('AUTO_SYNC', currentVideoTime, currentUrl);
+            emitCommandRef.current('AUTO_SYNC', currentVideoTime, currentUrl);
             lastForceSyncTime.current = now;
           }
         }
       }
       lastVideoTime.current = currentVideoTime;
     }, 500);
-  }, [player, currentUrl, emitCommand]);
+  }, [player, currentUrl]);
 
   // 1️⃣ 播放源/播放器变化时，按当前前后台状态决定是否启动轮询
   useEffect(() => {
@@ -318,58 +432,143 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     return () => stopPolling();
   }, [player, currentUrl, startPolling, stopPolling]);
 
-  // 2️⃣ 监听前后台切换：后台暂停轮询，前台恢复
-  //    🍎 BUG-P1-FINAL-002：iOS 在后台可能回收解码管线，回前台后播放器进入
-  //    不可恢复的 error 态（AVFoundation "Cannot Complete Action"）。原生
-  //    reloadIfFailed 仅在 status==.failed 时触发，且回前台瞬间状态可能被
-  //    loading 掩盖，导致错误态无法自愈。这里在回前台时做一次「单次、防抖」
-  //    的强制重载：仅当存在有效播放源且播放器处于 error 态时，对当前源执行
-  //    一次完整 replaceAsync 并恢复播放位置与播放态。绝不无限重试。
+  // 2️⃣ 监听前后台切换：
+  //    - 后台保留进度与播放意图快照；
+  //    - 回前台优先直接续播（readyToPlay / 本地视频秒播，不做无谓 replaceAsync）；
+  //    - 延迟 900ms 复检错误态，避开与 iOS 原生 VideoManager.onAppForegrounded() 的双重重载竞争；
+  //    - 若回前台后因后台断连卡在 loading 超 4.5s，先轻推续播，仍卡住再重建源。
   const foregroundRecoveryRef = useRef<{ lastAt: number; inFlight: boolean }>({ lastAt: 0, inFlight: false });
+  const recoverCurrentSource = useCallback((resumeTimeOverride?: number, shouldPlayOverride?: boolean) => {
+    const url = currentUrlRef.current;
+    if (!player || !url) return;
+    const now = Date.now();
+    const guard = foregroundRecoveryRef.current;
+    if (guard.inFlight || now - guard.lastAt < 3000) return;
+    guard.inFlight = true;
+    guard.lastAt = now;
+    const rawTime = typeof resumeTimeOverride === 'number' && isFinite(resumeTimeOverride) && resumeTimeOverride > 0
+      ? resumeTimeOverride
+      : (player.currentTime > 0 ? player.currentTime : lastGoodTimeRef.current);
+    const resumeTime = isFinite(rawTime) && rawTime > 0 ? rawTime : 0;
+    const wasPlaying = typeof shouldPlayOverride === 'boolean' ? shouldPlayOverride : lastPlayingState.current;
+    const source = buildPlaybackSource(url, episodePageUrlRef.current, Platform.OS);
+    const generation = localLoadRef.current.generation;
+    void (async () => {
+      try {
+        await player.replaceAsync(source);
+        if (localLoadRef.current.generation !== generation || currentUrlRef.current !== url) return;
+        if (resumeTime > 0) {
+          player.currentTime = resumeTime;
+        }
+        if (wasPlaying) {
+          player.play();
+          setIsPlaying(true);
+        }
+      } catch {
+        // 重载失败：保持错误态，交由用户手动点击重试，不自动死循环
+      } finally {
+        guard.inFlight = false;
+      }
+    })();
+  }, [player]);
+
+  useEffect(() => {
+    recoverCurrentSourceRef.current = recoverCurrentSource;
+  }, [recoverCurrentSource]);
+
+  const retryPlayback = useCallback(() => {
+    foregroundRecoveryRef.current.lastAt = 0;
+    recoverCurrentSource(undefined, true);
+  }, [recoverCurrentSource]);
+
+  const backgroundSnapshotRef = useRef<{ url: string | null; time: number; wasPlaying: boolean; at: number } | null>(null);
+  const foregroundTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const clearForegroundTimers = useCallback(() => {
+    foregroundTimersRef.current.forEach((t) => clearTimeout(t));
+    foregroundTimersRef.current = [];
+  }, []);
+
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
+      clearForegroundTimers();
       if (nextState === 'active') {
         startPolling();
-        // 回前台错误态自愈（单次 + 防抖，避免无限重载）
         const url = currentUrlRef.current;
-        if (player && url && player.status === 'error') {
-          const now = Date.now();
-          const guard = foregroundRecoveryRef.current;
-          if (!guard.inFlight && now - guard.lastAt > 3000) {
-            guard.inFlight = true;
-            guard.lastAt = now;
-            const resumeTime = player.currentTime;
-            const wasPlaying = lastPlayingState.current;
-            const source = buildVideoSource(url, episodePageUrlRef.current);
-            localReplaceTailRef.current = localReplaceTailRef.current.catch(() => {}).then(async () => {
+        if (!player || !url) return;
+        const snap = backgroundSnapshotRef.current;
+        const resumeTime = snap && snap.url === url && snap.time > 0
+          ? snap.time
+          : (player.currentTime > 0 ? player.currentTime : lastGoodTimeRef.current);
+        const shouldResume = snap && snap.url === url ? snap.wasPlaying : lastPlayingState.current;
+
+        // 快速路径：本地文件或缓冲仍就绪 → 立即恢复播放，零重载
+        if (player.status === 'readyToPlay') {
+          if (shouldResume && !player.playing) {
+            try {
+              player.play();
+              setIsPlaying(true);
+            } catch {}
+          }
+          return;
+        }
+
+        // 延迟 900ms 复检 error：给 iOS 原生 reloadIfFailed 先完成机会，避免双重 replaceAsync
+        const tError = setTimeout(() => {
+          if (AppState.currentState !== 'active' || currentUrlRef.current !== url) return;
+          if (player.status === 'error') {
+            recoverCurrentSource(resumeTime, shouldResume);
+          } else if (player.status === 'readyToPlay' && shouldResume && !player.playing) {
+            try {
+              player.play();
+              setIsPlaying(true);
+            } catch {}
+          }
+        }, 900);
+        foregroundTimersRef.current.push(tError);
+
+        // 远程流后台断连卡在 loading：4.5s 轻推一次，9.5s 仍卡住则单次重建连接
+        if (!isLocalMediaRef.current) {
+          const tNudge = setTimeout(() => {
+            if (AppState.currentState !== 'active' || currentUrlRef.current !== url) return;
+            if (player.status === 'loading') {
               try {
-                await player.replaceAsync(source);
-                if (typeof resumeTime === 'number' && isFinite(resumeTime) && resumeTime > 0) {
-                  player.currentTime = resumeTime;
-                }
-                if (wasPlaying) {
+                if (resumeTime > 0) player.currentTime = resumeTime;
+                if (shouldResume) {
                   player.play();
                   setIsPlaying(true);
                 }
-              } catch {
-                // 重载失败：保持错误态，交由用户手动重试，不自动循环
-              } finally {
-                guard.inFlight = false;
-              }
-            });
-          }
+              } catch {}
+            }
+          }, 4500);
+          const tRebuild = setTimeout(() => {
+            if (AppState.currentState !== 'active' || currentUrlRef.current !== url) return;
+            if (player.status === 'loading' || player.status === 'error') {
+              recoverCurrentSource(resumeTime, shouldResume);
+            }
+          }, 9500);
+          foregroundTimersRef.current.push(tNudge, tRebuild);
         }
       } else {
-        // 'background' | 'inactive'（iOS 切屏/来电/下拉通知中心）一律暂停
+        // 'background' | 'inactive'（iOS 切屏/来电/下拉通知中心）
+        if (player && currentUrlRef.current) {
+          const curTime = player.currentTime > 0 ? player.currentTime : lastGoodTimeRef.current;
+          backgroundSnapshotRef.current = {
+            url: currentUrlRef.current,
+            time: isFinite(curTime) ? curTime : 0,
+            wasPlaying: player.playing || lastPlayingState.current,
+            at: Date.now(),
+          };
+        }
         if (Platform.OS === 'ios' && player) cancelIOSRateTransition(player);
         stopPolling();
       }
     });
     return () => {
+      clearForegroundTimers();
       subscription?.remove();
       stopPolling();
     };
-  }, [startPolling, stopPolling, player]);
+  }, [startPolling, stopPolling, player, recoverCurrentSource, clearForegroundTimers]);
 
   // 🐞 修复「最小化后点悬浮窗/影院卡回到影院，视频从 0 秒重播」：
   //    remoteCommand 由 useSyncRoom 持有（CinemaProvider 内），影院页卸载后仍残留。
@@ -445,9 +644,12 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
 
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setCurrentUrl(url);
-      // 🍎 附带 Referer / UA，绕过 iOS 原生播放器的防盗链 403
-      const source = buildVideoSource(url, episodePageUrlRef.current);
-      localReplaceTailRef.current = localReplaceTailRef.current.catch(() => {}).then(async () => {
+      setCustomTitle(null);
+      isLocalMediaRef.current = isLocalMediaUri(url);
+      setIsLocalMedia(isLocalMediaRef.current);
+      // 🍎 附带 Referer / UA，绕过 iOS 原生播放器的防盗链 403；直接调用 replaceAsync 让原生取消旧挂起任务
+      const source = buildPlaybackSource(url, episodePageUrlRef.current, Platform.OS);
+      void (async () => {
         if (localLoadRef.current.generation !== generation) return;
         try {
           await player.replaceAsync(source);
@@ -465,7 +667,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
           isHandlingRemote.current = false;
           seekLockTimer.current = Date.now();
         }, 1000);
-      });
+      })();
       return;
     }
 
@@ -494,13 +696,15 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     silenceTimer.current = setTimeout(() => { isHandlingRemote.current = false; }, 1200);
   }, [remoteCommand, player, publishLocalLoad]);
 
-  // 📺 loadUrl(url, pageUrl?)
+  // 📺 loadUrl(url, pageUrl?, options?)
   //    pageUrl：该 m3u8 对应的「剧集播放页」URL（如 /play/392563-36-700596.html）
   //    传入后影院可据此启动隐藏 WebView 抓取整部剧的选集列表
-  const loadUrl = useCallback((url: string, pageUrl: string | null = null) => {
+  const loadUrl = useCallback((url: string, pageUrl: string | null = null, options?: LoadUrlOptions) => {
     if (!player || !url) return;
+    const localFlag = typeof options?.isLocal === 'boolean' ? options.isLocal : isLocalMediaUri(url);
+    const keepEpisodes = options?.keepEpisodes === true;
     const previous = localLoadRef.current;
-    const resolvedPage = pageUrl || episodePageUrlRef.current || null;
+    const resolvedPage = localFlag ? null : (pageUrl || episodePageUrlRef.current || null);
     // Repeated invocation while the same local load is in flight must not launch another replace.
     if (previous.status === 'loading' && previous.url === url && previous.pageUrl === resolvedPage) return;
     const loadedUri = readLoadedUri(player);
@@ -511,14 +715,20 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     const request: LocalLoad = { generation: previous.generation + 1, status: 'loading', url, pageUrl: resolvedPage };
     publishLocalLoad(request);
     currentUrlRef.current = url;
+    isLocalMediaRef.current = localFlag;
+    lastGoodTimeRef.current = 0;
     setCurrentUrl(url);
+    setIsLocalMedia(localFlag);
+    setCustomTitle(options?.title ?? null);
     setIsMinimized(false);
+    setIsSwitchingEpisode(false);
     if (sameSource) {
-      if (pageUrl) setEpisodePageUrl(pageUrl);
+      if (pageUrl && !localFlag) setEpisodePageUrl(pageUrl);
       setMediaPageUrl(resolvedPage);
       try {
         if (!player.playing) player.play();
         setIsPlaying(true);
+        lastPlayingState.current = true;
         publishLocalLoad({ ...request, status: 'ready' });
       } catch {
         publishLocalLoad({ ...request, status: 'error' });
@@ -526,32 +736,43 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       return;
     }
     setMediaPageUrl(null);
-    if (pageUrl) {
+    if (localFlag) {
+      // 本地视频清空远端选集上下文，避免残留在线剧集信息
+      episodePageUrlRef.current = null;
+      setEpisodePageUrl(null);
+      setEpisodeList([]);
+      setCurrentEpisodeIndex(-1);
+      setEpisodeSwitchRequest(null);
+      setEpisodeListRequested(false);
+      setEpisodeListRequest(null);
+    } else if (pageUrl && !keepEpisodes) {
       setEpisodePageUrl(pageUrl);
       setEpisodeList([]);
       setCurrentEpisodeIndex(-1);
       setEpisodeListRequested(true);
       setEpisodeListRequest({ url: pageUrl, nonce: Date.now() });
     }
-    const source = buildVideoSource(url, resolvedPage);
-    // Serialize local replacement calls: a superseded async replacement must not start playback.
-    localReplaceTailRef.current = localReplaceTailRef.current.catch(() => {}).then(async () => {
+    const source = buildPlaybackSource(url, resolvedPage, Platform.OS);
+    // 直接调用 replaceAsync 让原生 VideoSourceLoader 立即取消上一条可能卡死的加载，
+    // 仍以 generation 代际守卫确保过期加载完成后绝不启动播放。
+    void (async () => {
       if (localLoadRef.current.generation !== request.generation) return;
       try {
         if (Platform.OS === 'ios') player.pause();
         await player.replaceAsync(source);
         if (localLoadRef.current.generation !== request.generation) return;
-        // One start, after replacement resolves. No delayed 800/1000 ms play that can race resume.
         player.play();
         setIsPlaying(true);
+        lastPlayingState.current = true;
         setMediaPageUrl(resolvedPage);
         publishLocalLoad({ ...request, status: 'ready' });
       } catch {
         if (localLoadRef.current.generation !== request.generation) return;
         setIsPlaying(false);
+        lastPlayingState.current = false;
         publishLocalLoad({ ...request, status: 'error' });
       }
-    });
+    })();
   }, [player, publishLocalLoad]);
 
   const closePlayer = useCallback(async () => {
@@ -559,14 +780,23 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     const closed: LocalLoad = { generation: localLoadRef.current.generation + 1, status: 'idle', url: null };
     publishLocalLoad(closed);
     currentUrlRef.current = null;
+    isLocalMediaRef.current = false;
+    lastGoodTimeRef.current = 0;
+    backgroundSnapshotRef.current = null;
     if (player) {
       try { player.pause(); } catch {}
-      localReplaceTailRef.current = localReplaceTailRef.current.catch(() => {}).then(async () => {
+      void (async () => {
         if (localLoadRef.current.generation !== closed.generation) return;
         try { await player.replaceAsync(null); } catch {}
-      });
+      })();
     }
-    setCurrentUrl(null); setIsMinimized(false); setIsPlaying(false);
+    setCurrentUrl(null);
+    setCustomTitle(null);
+    setIsLocalMedia(false);
+    setIsMinimized(false);
+    setIsPlaying(false);
+    setIsSwitchingEpisode(false);
+    preSniffedEpisodesRef.current.clear();
     // 🐞 修复「关闭影院后重新进入，约 10 秒后自动嗅探并播放上一次的视频」：
     //    loadUrl(url, pageUrl) 会写入 episodeListRequest / episodeSwitchRequest，
     //    这两个请求是「一次性」的，但此前只在 applyEpisodeList 成功时才清空。
@@ -633,18 +863,25 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     const closed: LocalLoad = { generation: localLoadRef.current.generation + 1, status: 'idle', url: null };
     publishLocalLoad(closed);
     currentUrlRef.current = null;
+    isLocalMediaRef.current = false;
+    lastGoodTimeRef.current = 0;
     episodePageUrlRef.current = null;
+    backgroundSnapshotRef.current = null;
+    preSniffedEpisodesRef.current.clear();
     if (player) {
       try { player.pause(); } catch {}
-      localReplaceTailRef.current = localReplaceTailRef.current.catch(() => {}).then(async () => {
+      void (async () => {
         if (localLoadRef.current.generation !== closed.generation) return;
         try { await player.replaceAsync(null); } catch {}
-      });
+      })();
     }
     setMediaPageUrl(null);
     setCurrentUrl(null);
+    setCustomTitle(null);
+    setIsLocalMedia(false);
     setIsMinimized(false);
     setIsPlaying(false);
+    setIsSwitchingEpisode(false);
     setEpisodeList([]);
     setEpisodePageUrl(null);
     setCurrentEpisodeIndex(-1);
@@ -693,33 +930,29 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     if (idx >= 0) setCurrentEpisodeIndex(idx);
   }, []);
 
-  // 📺 请求切换到指定集：驱动隐藏 WebView 重新嗅探该集播放页
+  // 📺 请求切换到指定集：优先命中预嗅探缓存秒切；未命中则驱动隐藏 WebView 嗅探
   const requestEpisode = useCallback((index: number) => {
     if (index < 0 || index >= episodeList.length) return;
     const ep = episodeList[index];
     if (!ep) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setCurrentEpisodeIndex(index);
-    // 🐞 真机故障（切集后点历史无法打开对应网页）根因修复：
-    //   旧实现切集时只更新 currentEpisodeIndex，不更新 episodePageUrl。
-    //   而观看历史写入端（cinema.js 的 watchMetaRef）以 episodePageUrl 作为
-    //   「实际播放的那一集」定位页。切集瞬间 episodePageUrl 仍是上一集 →
-    //   500ms 采样窗口内会写入「新集 label + 旧集 pageUrl」的错配记录，
-    //   点历史时按旧集 pageUrl 导航 → 打不开对应网页。
-    //   这里在切集瞬间同步把 episodePageUrl 指向新集播放页（ep.url 即
-    //   /play/vod-src-ep.html 完整播放页），使写入端从第一帧起就持有正确身份。
-    //   ⚠️ 仅同步「定位页」，不触碰播放源 / 嗅探 / 续播逻辑。
     if (ep.url) {
       episodePageUrlRef.current = ep.url;
       setEpisodePageUrl(ep.url);
     }
-    // Invalidate any previous local seek/source completion as soon as a switch starts.
+    const cachedMediaUrl = getPreSniffedEpisode(ep.url);
+    if (cachedMediaUrl) {
+      // 命中预嗅探缓存：直接换源秒播，跳过隐藏 WebView 15-30s 等待
+      loadUrl(cachedMediaUrl, ep.url, { keepEpisodes: true });
+      return;
+    }
+    // 未命中缓存：走隐藏 WebView 嗅探，并标记切集中状态供 UI 展示明确反馈
     publishLocalLoad({ generation: localLoadRef.current.generation + 1, status: 'idle', url: null });
-    // 🎬 写入端一致性：切集瞬间播放源（currentUrl）仍是上一集，与目标集脱钩。
-    //    置空 mediaPageUrl，使写入端在过渡期不把旧集 mediaUrl 当作新集身份。
     setMediaPageUrl(null);
+    setIsSwitchingEpisode(true);
     setEpisodeSwitchRequest({ url: ep.url, index, nonce: Date.now() });
-  }, [episodeList, publishLocalLoad]);
+  }, [episodeList, publishLocalLoad, getPreSniffedEpisode, loadUrl]);
 
   // 📺 上一集 / 下一集
   const playPrevEpisode = useCallback(() => {
@@ -744,8 +977,8 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   const currentEpisodeLabel = resolveEpisodeLabel(episodeList, currentEpisodeIndex);
 
   const value: CinemaContextValue = {
-    player, currentUrl, isMinimized, setIsMinimized, partnerStatus, emitCommand,
-    loadUrl, closePlayer, isPlaying, togglePlay, cinemaRoomId, setCinemaRoomId,
+    player, currentUrl, customTitle, isLocalMedia, isMinimized, setIsMinimized, partnerStatus, emitCommand,
+    loadUrl, retryPlayback, closePlayer, isPlaying, togglePlay, cinemaRoomId, setCinemaRoomId,
     danmakuList, emitDanmaku,
     // 🆔 C2-④ / R1-D3：暴露「数据所属身份」dataOwnerKey，供放映厅在
     //    dataOwnerKey !== 当前身份 时渲染遮罩而非播放器（切号首帧即生效）。
@@ -755,6 +988,8 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     // 📺 选集相关
     episodeList, episodePageUrl, currentEpisodeIndex, episodeSwitchRequest,
     episodeListRequested, episodeListRequest,
+    isSwitchingEpisode, setIsSwitchingEpisode,
+    registerPreSniffedEpisode, getPreSniffedEpisode,
     mediaPageUrl, currentEpisodeLabel, localLoad, isLocalLoadCurrent,
     applyEpisodeList, requestEpisode, playPrevEpisode, playNextEpisode, clearEpisodes,
   };

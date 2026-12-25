@@ -24,6 +24,7 @@ interface SniffedMediaModalProps {
   isSniffing: boolean;
   onClear: () => void;
   onPlay: (url: string) => void;
+  onDownload?: (url: string) => void;
   onCopy: (url: string) => void;
   onRemove: (id: string) => void;
 }
@@ -32,7 +33,7 @@ type PanelView = { type: 'results' } | { type: 'formats' } | { type: 'item'; ite
 
 export default function SniffedMediaModal({
   visible, onRequestClose, isDark, blurTarget, sniffedMediaList, filteredMediaList,
-  filterFormat, onFilterChange, formatCounts, onDetectAgain, isSniffing, onClear, onPlay, onCopy, onRemove,
+  filterFormat, onFilterChange, formatCounts, onDetectAgain, isSniffing, onClear, onPlay, onDownload, onCopy, onRemove,
 }: SniffedMediaModalProps) {
   const [view, setView] = useState<PanelView>({ type: 'results' });
   const colors = browserChromeColors[isDark ? 'dark' : 'light'];
@@ -99,7 +100,23 @@ export default function SniffedMediaModal({
                       {item.ext.toUpperCase()} · {ellipsisMiddle(item.url)}
                     </Text>
                   </View>
-                  <SemanticIcon name="circlePlay" size={22} color={colors.primaryText} />
+                  <View style={styles.rowActions}>
+                    {onDownload && (
+                      <Pressable
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          onDownload(item.url);
+                        }}
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel={`下载到本地 MP4 ${item.domain || '视频'} ${index + 1}`}
+                        style={styles.downloadBtn}
+                      >
+                        <SemanticIcon name="download" size={20} color={colors.accent} />
+                      </Pressable>
+                    )}
+                    <SemanticIcon name="circlePlay" size={22} color={colors.primaryText} />
+                  </View>
                   <View style={[styles.rowDivider, { backgroundColor: colors.menuDivider }]} />
                 </Pressable>
               )}
@@ -159,6 +176,18 @@ export default function SniffedMediaModal({
               </>
             ) : (
               <>
+                {onDownload && (
+                  <Pressable
+                    style={styles.option}
+                    accessibilityRole="button"
+                    onPress={() => {
+                      onDownload(view.item.url);
+                      backToResults();
+                    }}
+                  >
+                    <Text style={[typeTokens.snifferAction, type('500'), { color: colors.accent }]}>下载到本地（转为 MP4）</Text>
+                  </Pressable>
+                )}
                 <Pressable
                   style={styles.option}
                   accessibilityRole="button"
@@ -198,7 +227,9 @@ const styles = StyleSheet.create({
   mediaRow: {
     height: 66, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingRight: 8,
   },
-  mediaText: { flex: 1, marginRight: 12, alignSelf: 'stretch', paddingTop: 10 },
+  mediaText: { flex: 1, marginRight: 10, alignSelf: 'stretch', paddingTop: 10 },
+  rowActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  downloadBtn: { padding: 4 },
   mediaTitle: { lineHeight: 19, marginBottom: 5 },
   meta: { lineHeight: 14 },
   rowDivider: { height: 1, position: 'absolute', bottom: 0, left: 0, right: 0 },

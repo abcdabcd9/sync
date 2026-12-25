@@ -13,11 +13,13 @@ import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { useOwnerKey } from '../../hooks/useOwnerKey';
 import { useWatchHistory } from '../../hooks/browser/useWatchHistory';
+import { useOfflineDownloads } from '../../hooks/cinema/useOfflineDownloads';
 import type { WatchRecord } from '../../hooks/browser/watchHistoryLogic';
 
 function CinemaHomeContent({ userId, authEpoch }: { userId: string | null; authEpoch: number }) {
   const { isDark } = useAppTheme();
   const { watchList, loadStatus } = useWatchHistory(userId, authEpoch, { reportLoadStatus: true });
+  const { activeCount, completedCount } = useOfflineDownloads(userId);
   const { setPendingResume, setPendingUrl } = useBrowserSession();
   const { featured, recent } = selectCinemaHomeHistory(watchList);
 
@@ -40,6 +42,8 @@ function CinemaHomeContent({ userId, authEpoch }: { userId: string | null; authE
       status={loadStatus}
       featured={featured}
       recent={recent}
+      activeDownloadCount={activeCount}
+      offlineCount={completedCount}
       onResume={handleResume}
       onBrowser={() => {
         haptic.light();
@@ -52,6 +56,10 @@ function CinemaHomeContent({ userId, authEpoch }: { userId: string | null; authE
       onHistory={() => {
         haptic.light();
         router.push({ pathname: '/browser/watch-history', params: { origin: 'cinema-home' } });
+      }}
+      onDownloads={() => {
+        haptic.light();
+        router.push('/cinema-downloads');
       }}
     />
   );

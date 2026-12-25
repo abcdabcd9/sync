@@ -29,10 +29,13 @@ export interface CinemaHomeViewProps {
   status: WatchHistoryLoadStatus;
   featured?: WatchRecord;
   recent: WatchRecord[];
+  activeDownloadCount?: number;
+  offlineCount?: number;
   onResume: (record: WatchRecord) => void;
   onBrowser: () => void;
   onRoom: () => void;
   onHistory: () => void;
+  onDownloads?: () => void;
 }
 
 function formatClock(ms: number): string {
@@ -73,10 +76,13 @@ export default function CinemaHomeView({
   status,
   featured,
   recent,
+  activeDownloadCount = 0,
+  offlineCount = 0,
   onResume,
   onBrowser,
   onRoom,
   onHistory,
+  onDownloads,
 }: CinemaHomeViewProps) {
   const palette = dark ? cinemaHomeColors.dark : cinemaHomeColors.light;
   const font = useSharedTypography();
@@ -266,7 +272,7 @@ export default function CinemaHomeView({
           paddingHorizontal: geometry.inset,
         }}
       >
-        {/* 顶栏：影院大标题 + 历史记录圆形快捷按钮 */}
+        {/* 顶栏：影院大标题 + 离线/本地视频 & 历史记录圆形快捷按钮 */}
         <View
           testID="cinema-home-header"
           style={[styles.header, { marginBottom: tablet ? 20 : 18 }]}
@@ -274,19 +280,48 @@ export default function CinemaHomeView({
           <Text style={[cinemaHomeType.pageTitle, font('700'), { color: palette.primaryText }]}>
             影院
           </Text>
-          <Pressable
-            testID="cinema-home-history-btn"
-            onPress={onHistory}
-            accessibilityRole="button"
-            accessibilityLabel="观看历史"
-            style={({ pressed }) => [
-              styles.historyBtn,
-              { backgroundColor: palette.historyButtonBg, borderColor: palette.cardBorder },
-              pressed && styles.pressed,
-            ]}
-          >
-            <SemanticIcon name="history" size={22} color={palette.primaryText} />
-          </Pressable>
+          <View style={styles.headerActions}>
+            {onDownloads && (
+              <Pressable
+                testID="cinema-home-downloads-btn"
+                onPress={onDownloads}
+                accessibilityRole="button"
+                accessibilityLabel="离线下载与本地视频"
+                style={({ pressed }) => [
+                  styles.historyBtn,
+                  { backgroundColor: palette.historyButtonBg, borderColor: palette.cardBorder },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <SemanticIcon name="download" size={21} color={palette.primaryText} />
+                {(activeDownloadCount > 0 || offlineCount > 0) && (
+                  <View
+                    style={[
+                      styles.downloadBadge,
+                      { backgroundColor: activeDownloadCount > 0 ? palette.accent : palette.secondaryText },
+                    ]}
+                  >
+                    <Text style={[styles.downloadBadgeText, font('700')]}>
+                      {activeDownloadCount > 0 ? activeDownloadCount : offlineCount}
+                    </Text>
+                  </View>
+                )}
+              </Pressable>
+            )}
+            <Pressable
+              testID="cinema-home-history-btn"
+              onPress={onHistory}
+              accessibilityRole="button"
+              accessibilityLabel="观看历史"
+              style={({ pressed }) => [
+                styles.historyBtn,
+                { backgroundColor: palette.historyButtonBg, borderColor: palette.cardBorder },
+                pressed && styles.pressed,
+              ]}
+            >
+              <SemanticIcon name="history" size={22} color={palette.primaryText} />
+            </Pressable>
+          </View>
         </View>
 
         {/* 主视觉区域：横屏平板采用左右分栏，其余垂直排布 */}
@@ -417,6 +452,27 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     minHeight: 46,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  downloadBadge: {
+    position: 'absolute',
+    top: -3,
+    right: -3,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  downloadBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    lineHeight: 13,
   },
   historyBtn: {
     width: 44,

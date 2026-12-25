@@ -14,6 +14,7 @@ import * as Clipboard from 'expo-clipboard';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useBrowserSession, useBrowserSettings } from '../../context/BrowserSessionContext';
 import { useCinema } from '../../hooks/useCinema';
+import { startOfflineDownload } from '../../services/cinema/offlineDownloadManager';
 import { useAuth } from '../../hooks/useAuth';
 
 // 🧩 领域 Hook（阶段 2~5 抽离）
@@ -657,6 +658,38 @@ export default function BrowserScreen() {
     }
   }, []);
 
+  // ⬇️ 下载嗅探到的片源到本地并转为 MP4（支持 M3U8 / MP4）
+  const handleDownloadMediaUrl = useCallback((url: string) => {
+    if (!url) return;
+    if (!user?.id) {
+      Alert.alert('无法下载', '请先登录后再离线下载视频');
+      return;
+    }
+    haptic.medium();
+    closePicker();
+    const pageUrl = actualLoadedUrl.current || currentUrl || null;
+    const rawTitle = actualLoadedTitle.current?.trim() || null;
+    void startOfflineDownload({
+      ownerId: user.id,
+      url,
+      pageUrl,
+      title: rawTitle,
+    })
+      .then(() => {
+        Alert.alert(
+          '已加入离线下载',
+          'M3U8 视频源将自动下载并无损转换为标准 MP4 保存到本地，可前往「离线与本地视频」查看进度。',
+          [
+            { text: '继续浏览', style: 'cancel' },
+            { text: '查看下载', onPress: () => router.push('/cinema-downloads') },
+          ],
+        );
+      })
+      .catch((err) => {
+        Alert.alert('下载启动失败', err instanceof Error ? err.message : '请稍后重试');
+      });
+  }, [user, closePicker, actualLoadedUrl, actualLoadedTitle, currentUrl]);
+
   // 🧹 清空嗅探列表（数据操作在 Hook 内，这里只负责关闭弹窗）
   const handleClearSniffedMedia = useCallback(() => {
     clearSniffedMedia();
@@ -880,6 +913,7 @@ export default function BrowserScreen() {
         isSniffing={isSniffing}
         onClear={handleClearSniffedMedia}
         onPlay={handleLaunchCinema}
+        onDownload={handleDownloadMediaUrl}
         onCopy={handleCopyMediaUrl}
         onRemove={removeMediaItem}
       />

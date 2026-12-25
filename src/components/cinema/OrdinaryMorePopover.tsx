@@ -16,6 +16,7 @@ export interface OrdinaryMoreMenu {
   onToggleAutoNext: () => void;
   onOpenSkipSettings: () => void;
   onOpenDanmakuInput: () => void;
+  onDownloadOffline?: () => void;
   onClose: () => void;
 }
 
@@ -160,7 +161,10 @@ export default function OrdinaryMorePopover({
             onPress={menu.onOpenSkipSettings}
             accessibilityRole="button"
             accessibilityLabel="片尾跳过设置"
-            style={({ pressed }) => [styles.rowLast, pressed && styles.pressed]}
+            style={({ pressed }) => [
+              menu.onDownloadOffline ? [styles.row, { borderBottomColor: dividerColor }] : styles.rowLast,
+              pressed && styles.pressed,
+            ]}
           >
             <Text style={[styles.label, type('500'), { color: palette.primaryText }]}>片尾跳过</Text>
             <View style={styles.trailing}>
@@ -170,6 +174,22 @@ export default function OrdinaryMorePopover({
               <SemanticIcon name="chevronRight" size={11} color={palette.secondaryText} />
             </View>
           </Pressable>
+
+          {/* 5. 离线下载为 MP4（仅在线片源可见） */}
+          {menu.onDownloadOffline && (
+            <Pressable
+              onPress={menu.onDownloadOffline}
+              accessibilityRole="button"
+              accessibilityLabel="下载当前视频到本地并转为 MP4"
+              style={({ pressed }) => [styles.rowLast, pressed && styles.pressed]}
+            >
+              <Text style={[styles.label, type('500'), { color: accentColor }]}>下载到本地</Text>
+              <View style={styles.trailing}>
+                <Text style={[styles.value, type('400'), { color: accentColor }]}>转 MP4</Text>
+                <SemanticIcon name="download" size={15} color={accentColor} />
+              </View>
+            </Pressable>
+          )}
         </GlassSurface>
       </Animated.View>
     </View>

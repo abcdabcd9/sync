@@ -14,6 +14,7 @@ export interface FullscreenMorePopoverProps {
   onToggleDanmaku: () => void;
   onToggleAutoNext: () => void;
   onOpenSkipSettings: () => void;
+  onDownloadOffline?: () => void;
   onClose: () => void;
 }
 
@@ -30,6 +31,7 @@ export default function FullscreenMorePopover({
   onToggleDanmaku,
   onToggleAutoNext,
   onOpenSkipSettings,
+  onDownloadOffline,
   onClose,
 }: FullscreenMorePopoverProps) {
   const type = useSharedTypography();
@@ -82,7 +84,7 @@ export default function FullscreenMorePopover({
         onPress={onOpenSkipSettings}
         accessibilityRole="button"
         accessibilityLabel="片尾跳过设置"
-        style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+        style={({ pressed }) => [styles.row, onDownloadOffline && styles.divider, pressed && styles.pressed]}
       >
         <Text style={[styles.label, type('500')]}>片尾跳过</Text>
         <View style={styles.trailing}>
@@ -90,6 +92,21 @@ export default function FullscreenMorePopover({
           <SemanticIcon name="chevronRight" size={11} color="#d1d1d6" />
         </View>
       </Pressable>
+
+      {onDownloadOffline && (
+        <Pressable
+          onPress={onDownloadOffline}
+          accessibilityRole="button"
+          accessibilityLabel="下载当前视频到本地并转为 MP4"
+          style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+        >
+          <Text style={[styles.label, type('500'), { color: '#409cff' }]}>下载到本地</Text>
+          <View style={styles.trailing}>
+            <Text style={[styles.value, type('400'), { color: '#409cff' }]}>转 MP4</Text>
+            <SemanticIcon name="download" size={14} color="#409cff" />
+          </View>
+        </Pressable>
+      )}
     </FullscreenPanel>
   );
 }

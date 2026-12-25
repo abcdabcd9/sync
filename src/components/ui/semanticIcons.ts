@@ -79,6 +79,7 @@ export const iconRegistry = {
   check: { ios: 'sf:checkmark', android: 'checkmark' },
   warning: { ios: 'sf:exclamationmark.circle.fill', android: 'alert-circle' },
   download: { ios: 'sf:arrow.down.circle', android: 'download-outline' },
+  folder: { ios: 'sf:folder', android: 'folder-outline' },
   personCircle: { ios: 'sf:person.circle', android: 'person-circle-outline' },
   chatBubbles: { ios: 'sf:bubble.left.and.bubble.right', android: 'chatbubbles-outline' },
 } as const satisfies Record<string, IconDefinition>;

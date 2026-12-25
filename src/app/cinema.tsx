@@ -4,7 +4,7 @@ import type { PendingResumeTask } from '../context/BrowserSessionContext';
 import type { EpisodeItem } from '../types/cinema';
 import type { CinemaParams } from '../types/navigation';
 import React, { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Platform, useWindowDimensions, PanResponder, Animated, TextInput, KeyboardAvoidingView, Keyboard, Dimensions, StatusBar, BackHandler, ActivityIndicator, AppState } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Platform, useWindowDimensions, PanResponder, Animated, TextInput, KeyboardAvoidingView, Keyboard, Dimensions, StatusBar, BackHandler, ActivityIndicator, AppState, Alert } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import * as Crypto from 'expo-crypto';
@@ -43,6 +43,7 @@ import type { ComponentRef } from 'react';
 //    取当前用户昵称/头像 + 真实 presence 派生的搭子昵称，禁止伪造 S/A 头像。
 import { useProfileCache } from '../hooks/profile/useProfileCache';
 import { useRoomMembers } from '../hooks/cinema/useRoomMembers';
+import { startOfflineDownload } from '../services/cinema/offlineDownloadManager';
 // 🎬 视频观看历史（V1）：播放进度采集 + 续播匹配
 import { useWatchHistory } from '../hooks/browser/useWatchHistory';
 import { useWatchProgressRecorder } from '../hooks/browser/useWatchProgressRecorder';
@@ -204,12 +205,14 @@ export default function CinemaScreen() {
   
   const {
     player, partnerStatus, emitCommand, setIsMinimized, cinemaRoomId, setCinemaRoomId, danmakuList, emitDanmaku,
-    loadUrl, currentUrl,
+    loadUrl, retryPlayback, currentUrl, customTitle, isLocalMedia,
     // 🎚️ 拖动进度条开关（拖动期间屏蔽同步漂移检测）
     setScrubbing,
     // 📺 选集
     episodeList, currentEpisodeIndex, episodeSwitchRequest, requestEpisode, applyEpisodeList,
     episodeListRequest,
+    isSwitchingEpisode, setIsSwitchingEpisode,
+    registerPreSniffedEpisode, getPreSniffedEpisode,
     // 📺 自动下一集：复用已有的 playNextEpisode（内部已做边界判断）
     playNextEpisode,
     // 🆔 R1-D3：放映厅数据所属身份
@@ -358,21 +361,32 @@ export default function CinemaScreen() {
   //    避免用户以为软件卡死。
   //    只在 status 实际变化时更新页面，避免重复原生事件重渲染。
   const [playerStatus, setPlayerStatus] = useState<VideoPlayer['status']>(() => player?.status ?? 'idle');
+  // 快进松手后若目标不在缓存内，标记待 readyToPlay 到达时立刻恢复播放（不再只靠 800ms 单次重试）
+  const pendingSeekResumeRef = useRef(false);
   useEffect(() => { setPlayerStatus(player?.status ?? 'idle'); }, [player]);
-  useEventListener(player, 'statusChange', ({ status }) => setPlayerStatus(previous => previous === status ? previous : status));
-  // 🕒 延迟显示：短于 400ms 的加载（例如 2X 切换时的瞬时缓冲）不弹提示，
-  //    否则提示会一闪而过，反而显得界面在抖动。
-  //    实现上只用一个「已确认加载」的标记：定时器到点才置 true，
-  //    状态离开 loading 时由 effect 的清理函数取消定时器，
-  //    渲染时再用 playerStatus === 'loading' 兜底判断，
-  //    这样 effect 体内不会同步 setState（避免级联渲染告警）。
+  useEventListener(player, 'statusChange', ({ status }) => {
+    setPlayerStatus(previous => previous === status ? previous : status);
+    if (status === 'readyToPlay' && pendingSeekResumeRef.current && player) {
+      pendingSeekResumeRef.current = false;
+      if (wasPlayingRef.current && !player.playing) {
+        try {
+          player.play();
+          setIsPlaying(true);
+        } catch {}
+      }
+    }
+  });
   const [loadingConfirmed, setLoadingConfirmed] = useState(false);
+  const [loadingSlow, setLoadingSlow] = useState(false);
   useEffect(() => {
     if (playerStatus !== 'loading') return undefined;
     const timer = setTimeout(() => setLoadingConfirmed(true), 400);
+    const slowTimer = setTimeout(() => setLoadingSlow(true), 6000);
     return () => {
       clearTimeout(timer);
+      clearTimeout(slowTimer);
       setLoadingConfirmed(false);
+      setLoadingSlow(false);
     };
   }, [playerStatus]);
   // 🕒 强制标记的生命周期：一旦离开 loading 就清掉，避免下次加载被误判为「缓存外」
@@ -383,7 +397,8 @@ export default function CinemaScreen() {
     return () => clearTimeout(timer);
   }, [playerStatus, forceLoadingHint]);
   // 缓存区外 seek → forceLoadingHint 为 true 时立即显示，不等 400ms
-  const showLoadingHint = playerStatus === 'loading' && (loadingConfirmed || forceLoadingHint);
+  const showLoadingHint = (playerStatus === 'loading' && (loadingConfirmed || forceLoadingHint)) || isSwitchingEpisode;
+  const showRetryAction = playerStatus === 'error' || (playerStatus === 'loading' && loadingSlow);
 
   const [inputText, setInputText] = useState('');
   const [showInput, setShowInput] = useState(false);
@@ -923,13 +938,16 @@ export default function CinemaScreen() {
     // 🐞 用户手动暂停/播放时，取消 seek 后的兜底重试，
     //    否则「拖完立刻点暂停」会在 800ms 后被强行恢复播放。
     if (resumeRetryTimer.current) { clearTimeout(resumeRetryTimer.current); resumeRetryTimer.current = null; }
+    pendingSeekResumeRef.current = false;
     const wasPlaying = player.playing || (IS_IOS && isIOSRateTransitionActive(player));
     if (IS_IOS) cancelIOSRateTransition(player);
     wasPlayingRef.current = !wasPlaying;
     if (wasPlaying) {
-      player.pause(); setIsPlaying(false); emitCommand('PAUSE', player.currentTime);
+      player.pause(); setIsPlaying(false);
+      if (!isLocalMedia) emitCommand('PAUSE', player.currentTime);
     } else {
-      player.play(); setIsPlaying(true); emitCommand('PLAY', player.currentTime);
+      player.play(); setIsPlaying(true);
+      if (!isLocalMedia) emitCommand('PLAY', player.currentTime);
     }
     showUI();
   };
@@ -973,7 +991,18 @@ export default function CinemaScreen() {
     // 🐞 必须读 player.playing 实时值，不能读 isPlaying state（拖动期间轮询被跳过，state 可能过期）
     wasPlayingRef.current = player.playing || (IS_IOS && isIOSRateTransitionActive(player));
     if (IS_IOS) cancelIOSRateTransition(player);
-    // 拖动期间暂停，释放解码器，避免「边播边 seek」双重负载
+    // Android 拖动期开启 scrubbingModeOptions 加速解码器寻址；两端拖动期间暂停解码
+    if (IS_ANDROID) {
+      try {
+        player.scrubbingModeOptions = {
+          scrubbingModeEnabled: true,
+          increaseCodecOperatingRate: true,
+          enableDynamicScheduling: true,
+          useDecodeOnlyFlag: true,
+          allowSkippingMediaCodecFlush: true,
+        };
+      } catch {}
+    }
     if (wasPlayingRef.current) player.pause();
   }, [player, setScrubbing]);
 
@@ -996,17 +1025,20 @@ export default function CinemaScreen() {
   const performSeek = useCallback((seconds: number, resumePlayback: boolean) => {
     if (!player) return;
     const newTime = clampSeekTime(seconds);
-    // 📊 缓存判定：目标点落在缓存区外 → 必然要拉流，立即弹「正在加载中」
-    const isBuffered = bufferedRef.current > 0 && newTime <= bufferedRef.current + 0.5;
+    // 📊 缓存判定：目标点落在缓存区外（且非本地视频）→ 立即弹「正在加载中」
+    const isBuffered = isLocalMedia || (bufferedRef.current > 0 && newTime <= bufferedRef.current + 0.5);
     if (!isBuffered) setForceLoadingHint(true);
     // 全程唯一一次真实 seek
     player.currentTime = newTime;
-    emitCommand('FORCE_SYNC', newTime);
+    if (!isLocalMedia) emitCommand('FORCE_SYNC', newTime);
 
-    // 🐞 松手后恢复播放：大跨度 seek 时 HLS 需重新拉流，紧跟 seek 的 play() 会被原生丢弃，
-    //    改为「立即 play + 800ms 兜底重试」，重试时若用户已手动暂停则不再强行播放。
+    // 🐞 松手后恢复播放：大跨度 seek 时 HLS 需重新拉流，紧跟 seek 的 play() 会被原生丢弃。
+    //    采用「立即 play + readyToPlay 事件即刻续播 + 800ms 兜底重试」三保险，
+    //    避免拉流超过 800ms 时卡在暂停态。
     if (resumePlayback && wasPlayingRef.current) {
-      player.play(); setIsPlaying(true); emitCommand('PLAY', newTime);
+      pendingSeekResumeRef.current = !isBuffered;
+      player.play(); setIsPlaying(true);
+      if (!isLocalMedia) emitCommand('PLAY', newTime);
       if (resumeRetryTimer.current) clearTimeout(resumeRetryTimer.current);
       resumeRetryTimer.current = setTimeout(() => {
         if (!player) return;
@@ -1016,7 +1048,7 @@ export default function CinemaScreen() {
         }
       }, 800);
     }
-  }, [player, clampSeekTime, emitCommand]);
+  }, [player, clampSeekTime, emitCommand, isLocalMedia]);
 
   const commitSeek = useCallback((seconds: number) => {
     if (!player) return;
@@ -1025,6 +1057,9 @@ export default function CinemaScreen() {
     scrubActiveRef.current = false;
     gestureLock.current = 'none';
     isScrubbing.current = false;
+    if (IS_ANDROID) {
+      try { player.scrubbingModeOptions = { scrubbingModeEnabled: false }; } catch {}
+    }
     performSeek(seconds, true);
     // 🎚️ 解除拖动标记：放在 seek 之后，让轮询以新位置为基准重新计算漂移
     setScrubbing(false);
@@ -1045,6 +1080,9 @@ export default function CinemaScreen() {
     scrubActiveRef.current = false;
     gestureLock.current = 'none';
     isScrubbing.current = false;
+    if (IS_ANDROID && player) {
+      try { player.scrubbingModeOptions = { scrubbingModeEnabled: false }; } catch {}
+    }
     if (player && wasPlayingRef.current && !player.playing) {
       player.play();
       setIsPlaying(true);
@@ -1095,19 +1133,45 @@ export default function CinemaScreen() {
   //    ⚠️ 同步模式：不绕过房间播放控制 —— 切集仍走 playNextEpisode（内部会广播），
   //       与「自动连播」完全一致，不会造成单侧进度分叉。
   //    ═══════════════════════════════════════════════════════════════════
+  const indicatorClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flashIndicator = useCallback((message: string, durationMs = 2200) => {
+    setIndicatorText(message);
+    if (indicatorClearTimerRef.current) clearTimeout(indicatorClearTimerRef.current);
+    indicatorClearTimerRef.current = setTimeout(() => {
+      setIndicatorText((prev) => (prev === message ? '' : prev));
+      indicatorClearTimerRef.current = null;
+    }, durationMs);
+  }, []);
+  useEffect(() => () => {
+    if (indicatorClearTimerRef.current) clearTimeout(indicatorClearTimerRef.current);
+  }, []);
+
   const handleSkipOutro = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    const { index, total } = autoNextStateRef.current;
+    // 选集列表尚未抓到：不静默吞点击、不隐藏按钮，主动补抓一次选集并给出提示
+    if (total === 0 && episodePageUrl && !isLocalMedia) {
+      flashIndicator('正在获取选集列表，请稍候再试');
+      if (!snifferUrlRef.current) {
+        snifferModeRef.current = 'list';
+        setSnifferMode('list');
+        snifferUrlRef.current = episodePageUrl;
+        setSnifferUrl(episodePageUrl);
+      }
+      showUI();
+      return;
+    }
     // 标记本集片尾已点击（隐藏按钮，避免重复触发）
     outroClickedTokenRef.current = currentUrl;
     setOutroButtonVisible(false);
     // 标记本集已完成（复用现有安全完成流程）
     try { markCompleted(); } catch {}
-    // 有下一集 → 走现有切集路径（与自动连播一致，内部已做边界判断与同步广播）
-    const { index, total } = autoNextStateRef.current;
     if (index >= 0 && index < total - 1) {
       // 🎯 切集前先落盘旧集最后一次有效进度（切集后进入暂停态，不再采样旧集）
       flushBeforeSwitch();
       playNextEpisode();
+    } else if (total > 0 && index === total - 1) {
+      flashIndicator('已是最后一集');
     }
     showUI();
   };
@@ -1457,14 +1521,16 @@ export default function CinemaScreen() {
           // 🎚️ 方案 A：滑动全程唯一一次真实 seek
           const targetTime = clampSeekTime(progressRef.current * durationRef.current);
           if (IS_IOS) cancelIOSRateTransition(player);
-          // 📊 与进度条拖动一致：目标落在缓存区外 → 立即弹「正在加载中」
-          const isBuffered = bufferedRef.current > 0 && targetTime <= bufferedRef.current + 0.5;
+          // 📊 与进度条拖动一致：目标落在缓存区外（且非本地视频）→ 立即弹「正在加载中」
+          const isBuffered = isLocalMedia || (bufferedRef.current > 0 && targetTime <= bufferedRef.current + 0.5);
           if (!isBuffered) setForceLoadingHint(true);
           player.currentTime = targetTime;
-          emitCommand('FORCE_SYNC', targetTime);
+          if (!isLocalMedia) emitCommand('FORCE_SYNC', targetTime);
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           if (wasPlayingRef.current) {
-            player.play(); setIsPlaying(true); emitCommand('PLAY', targetTime);
+            pendingSeekResumeRef.current = !isBuffered;
+            player.play(); setIsPlaying(true);
+            if (!isLocalMedia) emitCommand('PLAY', targetTime);
             // 🐞 大跨度快进同样需要兜底重试（原因见进度条拖动分支）
             if (resumeRetryTimer.current) clearTimeout(resumeRetryTimer.current);
             resumeRetryTimer.current = setTimeout(() => {
@@ -1560,17 +1626,47 @@ export default function CinemaScreen() {
   };
 
   // ============================================================
-  // 📺 隐藏 WebView 嗅探：两种模式
-  //    'list'  → 只抓选集列表（投屏后首次进入，不切集、不改播放）
-  //    'switch'→ 抓列表 + 嗅探该集 m3u8 并切集播放
+  // 📺 隐藏 WebView 嗅探：三种模式
+  //    'list'    → 只抓选集列表（投屏后首次进入，不切集、不改播放）
+  //    'switch'  → 抓列表 + 嗅探该集 m3u8 并切集播放
+  //    'presniff'→ 临近片尾提前后台预嗅探下一集 m3u8，点击「跳过片尾」即秒切
   // ============================================================
   const [snifferUrl, setSnifferUrl] = useState<string | null>(null);
   const snifferUrlRef = useRef<string | null>(null);
-  const snifferModeRef = useRef<'switch' | 'list'>('switch');
-  // 🐞 用 state 传递 mode 给 HiddenSnifferWebView：
-  //    ref 变化不触发重渲染，渲染期读 ref.current 既有时序风险也会触发 lint 告警。
-  //    与 snifferUrl 同步 setState，保证 WebView 挂载时拿到的 mode 一定正确。
-  const [snifferMode, setSnifferMode] = useState<'switch' | 'list'>('switch');
+  const snifferModeRef = useRef<'switch' | 'list' | 'presniff'>('switch');
+  const [snifferMode, setSnifferMode] = useState<'switch' | 'list' | 'presniff'>('switch');
+  const attemptedPreSniffUrlsRef = useRef<Set<string>>(new Set());
+
+  // 下一集提前静默预嗅探：在距离片尾窗口前 90s（至少剩 120s）提前嗅探下一集 m3u8 并缓存
+  useEffect(() => {
+    if (isLocalMedia || !currentUrl || snifferUrl) return;
+    if (currentEpisodeIndex < 0 || currentEpisodeIndex >= episodeList.length - 1) return;
+    if (!Number.isFinite(duration) || duration <= 60) return;
+    const nextEp = episodeList[currentEpisodeIndex + 1];
+    if (!nextEp?.url) return;
+    if (getPreSniffedEpisode(nextEp.url)) return;
+    if (attemptedPreSniffUrlsRef.current.has(nextEp.url)) return;
+    const outroSec = skipSettings.outroEnabled ? skipSettings.outroSeconds : 0;
+    const triggerRemain = Math.max(120, outroSec + 90);
+    const remaining = duration - currentTime;
+    if (remaining > triggerRemain) return;
+    attemptedPreSniffUrlsRef.current.add(nextEp.url);
+    snifferModeRef.current = 'presniff';
+    setSnifferMode('presniff');
+    snifferUrlRef.current = nextEp.url;
+    setSnifferUrl(nextEp.url);
+  }, [
+    isLocalMedia,
+    currentUrl,
+    snifferUrl,
+    currentEpisodeIndex,
+    episodeList,
+    duration,
+    currentTime,
+    skipSettings.outroEnabled,
+    skipSettings.outroSeconds,
+    getPreSniffedEpisode,
+  ]);
 
   // 监听切集请求 → 启动隐藏 WebView 嗅探新集（切集模式）
   //    🐞 修复「关闭影院后重新进入，约 10 秒后自动嗅探并播放上一次的视频」：
@@ -1627,18 +1723,21 @@ export default function CinemaScreen() {
   const handleSnifferMediaFound = useCallback(
     (m3u8Url: string) => {
       if (!m3u8Url) return;
+      if (snifferModeRef.current === 'presniff') {
+        if (snifferUrlRef.current) {
+          registerPreSniffedEpisode(snifferUrlRef.current, m3u8Url);
+        }
+        setSnifferUrl(null);
+        snifferUrlRef.current = null;
+        return;
+      }
       if (snifferModeRef.current !== 'switch') return;
+      setIsSwitchingEpisode(false);
+      if (snifferUrlRef.current) {
+        registerPreSniffedEpisode(snifferUrlRef.current, m3u8Url);
+      }
       const pending = pendingResumeRef.current;
       if (pending) {
-        // 用「新嗅探到的片源 + 当前播放页」构造 found，做身份校验
-        //    🛡️ P0-3：必须带上 episode 三元组，使 mediaKey 走 `ep:site:vod:src:ep`
-        //       分支，才能与历史记录的 mediaKey 精确对齐
-        //       （避免同站不同集 / 跨站同集号碰撞）。
-        //    🐞 最终收口（媒体身份语义统一）：
-        //       仅靠 mediaKey 时，若播放页 URL 不含 /play/x-y-z.html（例如站点改版、
-        //       或嗅探页是 iframe 内页），mediaKey 退化为 m:<直链>，与历史记录的
-        //       ep: 身份永不相等 → 换 CDN 后无法续播。现在额外提供 recordKey
-        //       （与 CDN 无关的「哪一集」身份），由 isPendingResumeMatch 三层判定。
         const foundPage = snifferUrlRef.current || episodePageUrl || '';
         const foundTriple = parseEpisodeTriple(foundPage);
         const found = {
@@ -1652,25 +1751,30 @@ export default function CinemaScreen() {
           }),
         };
         if (isPendingResumeMatch(pending, found)) {
-          // ✅ 身份匹配：播放新片源，保留 pendingResume 交给 Case A 续播 effect
-          //    （effect 会在 readyToPlay + 身份复核通过后 seek 并消费）
-          loadUrl(m3u8Url, foundPage || null);
-          //    ⚠️ 不在此处 consume，交由 seek effect 在 seek 成功后消费
+          loadUrl(m3u8Url, foundPage || null, { keepEpisodes: true });
         } else {
-          // ❌ 身份不匹配：作废待续播任务，正常播放（不 seek）
-          //    用 taskId 精确作废，避免误清掉期间新写入的任务
           updatePendingResumeStatus(pending.taskId, RESUME_TASK_STATUS.ABORTED);
-          loadUrl(m3u8Url);
+          loadUrl(m3u8Url, foundPage || null, { keepEpisodes: true });
         }
       } else {
-        loadUrl(m3u8Url);
+        loadUrl(m3u8Url, snifferUrlRef.current || episodePageUrl || null, { keepEpisodes: true });
       }
       // 关闭隐藏 WebView，释放资源
       setSnifferUrl(null);
       snifferUrlRef.current = null;
     },
-    [loadUrl, episodePageUrl, updatePendingResumeStatus]
+    [loadUrl, episodePageUrl, updatePendingResumeStatus, registerPreSniffedEpisode, setIsSwitchingEpisode]
   );
+
+  const handleSnifferTimeout = useCallback(() => {
+    const mode = snifferModeRef.current;
+    setSnifferUrl(null);
+    snifferUrlRef.current = null;
+    if (mode === 'switch') {
+      setIsSwitchingEpisode(false);
+      flashIndicator('解析下一集超时，请点击选集重试');
+    }
+  }, [setIsSwitchingEpisode, flashIndicator]);
 
   // 抓到选集列表 → 写入上下文
   //    列表模式：抓完即关闭隐藏 WebView（不切集）
@@ -1694,7 +1798,7 @@ export default function CinemaScreen() {
   const moreMenuTextColor = popoverOnDark ? '#FFFFFF' : palette.textPrimary;
   const moreMenuMutedColor = popoverOnDark ? '#A1A1A6' : palette.textSecondary;
   const skipInputBg = popoverOnDark ? 'rgba(255,255,255,0.12)' : palette.background;
-  const mediaTitle = deriveMediaTitle(episodePageUrl);
+  const mediaTitle = customTitle?.trim() || deriveMediaTitle(episodePageUrl);
   const introLabel = skipSettings.introEnabled ? formatSkipDuration(skipSettings.introSeconds) : undefined;
   const outroLabel = skipSettings.outroEnabled ? formatSkipDuration(skipSettings.outroSeconds) : undefined;
   const toggleDanmaku = () => { Haptics.selectionAsync(); setDanmakuEnabled(value => !value); };
@@ -1708,26 +1812,65 @@ export default function CinemaScreen() {
     setShowMoreMenu(false);
     setShowInput(true);
   };
+  const handleDownloadOffline = !isLocalMedia && currentUrl
+    ? () => {
+        setShowMoreMenu(false);
+        if (!user?.id) {
+          Alert.alert('无法下载', '请先登录后再离线下载视频');
+          return;
+        }
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+        void startOfflineDownload({
+          ownerId: user.id,
+          url: currentUrl,
+          pageUrl: episodePageUrl,
+          title: mediaTitle,
+          episodeLabel: currentEpisodeLabel || undefined,
+        })
+          .then(() => {
+            flashIndicator('已开始后台下载并转 MP4');
+          })
+          .catch((err) => {
+            Alert.alert('下载失败', err instanceof Error ? err.message : '请稍后重试');
+          });
+      }
+    : undefined;
+  const loadingMessage = isSwitchingEpisode
+    ? '正在解析下一集'
+    : playerStatus === 'error'
+      ? '播放中断'
+      : '正在加载中';
   const videoFeedback = (
     <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
       <View style={StyleSheet.absoluteFill} pointerEvents="none">
         {danmakuEnabled && safeDanmakuList.map(dm => (
           <DanmakuItem key={dm.id} text={dm.text} color={dm.color} screenWidth={SCREEN_WIDTH} />
         ))}
-        {showLoadingHint && (
-          <View style={styles.loadingOverlay}>
-            <View style={styles.loadingBox}>
-              <ActivityIndicator size="large" color="#FFFFFF" />
-              <Text style={[styles.loadingText, type('500')]}>正在加载中</Text>
-            </View>
-          </View>
-        )}
         {indicatorText !== '' && (
           <View style={styles.rateIndicator} pointerEvents="none">
             <View style={[styles.indicatorBox, { flexDirection: 'row', alignItems: 'center', gap: 8 }]}>{indicatorText === '2× 倍速播放' && <SemanticIcon name="fastForward" size={20} color="#FFF" />}<Text style={styles.indicatorText}>{indicatorText}</Text></View>
           </View>
         )}
       </View>
+      {(showLoadingHint || playerStatus === 'error') && (
+        <View style={styles.loadingOverlay} pointerEvents={showRetryAction ? 'box-none' : 'none'}>
+          <View style={styles.loadingBox}>
+            {playerStatus !== 'error' && <ActivityIndicator size="large" color="#FFFFFF" />}
+            <Text style={[styles.loadingText, type('500')]}>{loadingMessage}</Text>
+            {showRetryAction && (
+              <TouchableOpacity
+                onPress={retryPlayback}
+                accessibilityRole="button"
+                accessibilityLabel="重新加载视频"
+                style={styles.retryPill}
+              >
+                <SemanticIcon name="refresh" size={14} color="#FFFFFF" />
+                <Text style={[styles.retryPillText, type('600')]}>重新加载</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+      )}
       {introButtonVisible && (
         <TouchableOpacity onPress={handleSkipIntro} style={[styles.skipIntroBtn, { bottom: isImmersive ? Math.max(insets.bottom + 76, 92) : 64 }]}>
           <SemanticIcon name="skipForward" size={18} color="#FFF" />
@@ -1756,14 +1899,15 @@ export default function CinemaScreen() {
           Android 下退化为普通 View，玻璃控件改用半透明材质兜底（不采样）。 */}
       <PageContainer ref={Platform.OS === 'android' ? undefined : blurTargetRef} style={[styles.container, { backgroundColor: isImmersive ? '#000' : palette.background }]}>
 
-      {/* 🕵️ 隐藏嗅探 WebView：仅在切集时挂载，1x1 透明，不影响任何原有操作 */}
+      {/* 🕵️ 隐藏嗅探 WebView：用于选集抓取、切集与临近片尾预嗅探，1x1 透明 */}
       {snifferUrl ? (
         <HiddenSnifferWebView
-          key={snifferUrl}
+          key={`${snifferMode}:${snifferUrl}`}
           url={snifferUrl}
           mode={snifferMode}
           onMediaFound={handleSnifferMediaFound}
           onEpisodeList={handleSnifferEpisodeList}
+          onTimeout={handleSnifferTimeout}
         />
       ) : null}
       
@@ -1788,14 +1932,16 @@ export default function CinemaScreen() {
               visible: showMoreMenu,
               danmakuEnabled, autoNextEnabled, introLabel, outroLabel,
               onToggleDanmaku: toggleDanmaku, onToggleAutoNext: toggleAutoNext,
-              onOpenSkipSettings: openSkipSettings, onOpenDanmakuInput: openDanmakuInput, onClose: () => setShowMoreMenu(false),
+              onOpenSkipSettings: openSkipSettings, onOpenDanmakuInput: openDanmakuInput,
+              onDownloadOffline: handleDownloadOffline,
+              onClose: () => setShowMoreMenu(false),
             }}
             episodeDrawer={{ visible: showEpisodeDrawer, onClose: () => setShowEpisodeDrawer(false) }}
-            episodeLabel={currentEpisodeLabel || '第 1 集'}
+            episodeLabel={isLocalMedia ? '本地视频' : (currentEpisodeLabel || '第 1 集')}
             mediaTitle={mediaTitle}
-            roomTitle="双人观影"
-            roomSubtitle={partnerJoined ? '播放已同步' : '等待对方加入'}
-            connectionLabel={partnerJoined ? '连接正常' : '等待连接'}
+            roomTitle={isLocalMedia ? '本地离线播放' : '双人观影'}
+            roomSubtitle={isLocalMedia ? '无需联网 · 秒开秒拖' : (partnerJoined ? '播放已同步' : '等待对方加入')}
+            connectionLabel={isLocalMedia ? '离线本地' : (partnerJoined ? '连接正常' : '等待连接')}
             onlineLabel={`${roomMembers.length} 人在线`}
             connected={partnerJoined}
             roomMembers={roomMembers}
@@ -1852,8 +1998,8 @@ export default function CinemaScreen() {
             buffered={bufferedTime}
             playing={isPlaying}
             mediaTitle={mediaTitle}
-            episodeLabel={currentEpisodeLabel || '第 1 集'}
-            syncLabel={safePartnerStatus}
+            episodeLabel={isLocalMedia ? '本地视频' : (currentEpisodeLabel || '第 1 集')}
+            syncLabel={isLocalMedia ? '本地离线播放' : safePartnerStatus}
             connected={partnerJoined}
             rate={selectedRate}
             opacity={controlsOpacity}
@@ -1891,7 +2037,7 @@ export default function CinemaScreen() {
       {isImmersive && (
         <FullscreenMorePopover visible={showMoreMenu} blurTarget={blurTargetRef} danmakuEnabled={danmakuEnabled} autoNextEnabled={autoNextEnabled}
           introLabel={introLabel} outroLabel={outroLabel} onToggleDanmaku={toggleDanmaku} onToggleAutoNext={toggleAutoNext}
-          onOpenSkipSettings={openSkipSettings} onClose={() => setShowMoreMenu(false)} />
+          onOpenSkipSettings={openSkipSettings} onDownloadOffline={handleDownloadOffline} onClose={() => setShowMoreMenu(false)} />
       )}
       {isImmersive && (
         <FullscreenEpisodesPopover visible={showEpisodeDrawer} episodes={episodeList} currentIndex={currentEpisodeIndex} mediaTitle={mediaTitle}
@@ -2089,6 +2235,17 @@ const styles = StyleSheet.create({
     minWidth: 140,
   },
   loadingText: { color: '#FFF', fontSize: 15, fontWeight: '500', lineHeight: 20, marginTop: 12, letterSpacing: 0.5 },
+  retryPill: {
+    marginTop: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(10,132,255,0.92)',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 16,
+  },
+  retryPillText: { color: '#FFF', fontSize: 13, fontWeight: '600', lineHeight: 18 },
   
   skipSettingsOverlay: {
     position: 'absolute',

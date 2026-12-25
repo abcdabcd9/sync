@@ -123,6 +123,7 @@ function RootNavigation() {
         <Stack.Screen name="browser/bookmarks" />
         <Stack.Screen name="browser/watch-history" />
         <Stack.Screen name="cinema" options={{ animation: 'slide_from_bottom' }} />
+        <Stack.Screen name="cinema-downloads" />
       </Stack>
       <FloatingPlayer />
     </View>
