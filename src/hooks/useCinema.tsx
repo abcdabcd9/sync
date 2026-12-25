@@ -11,6 +11,7 @@ import { useSyncRoom } from './useSyncRoom';
 import { useOwnerKey } from './useOwnerKey';
 import { supabase } from '../services/supabase';
 import { buildPlaybackSource, isLocalMediaUri } from './cinema/videoSource';
+import { setPlayerCurrentTime } from './cinema/nativePlayerProps';
 import { cancelIOSRateTransition, flushIOSRate, isIOSRateTransitionActive } from './cinema/iosRateTransition';
 import type { EpisodeItem, DanmakuItem, PlaybackCommandType, PartnerPresenceStatus } from '../types/cinema';
 
@@ -304,8 +305,8 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     const t = player.currentTime;
     // 位置无效（NaN / 负数）时不广播，避免把 0 当成「从头开始」的指令发出去
     if (typeof t !== 'number' || !isFinite(t) || t < 0) return;
-    emitCommand(player.playing ? 'PLAY' : 'PAUSE', t, currentUrlRef.current);
-  }, [partnerStatus]);
+    emitCommandRef.current(player.playing ? 'PLAY' : 'PAUSE', t, currentUrlRef.current);
+  }, [partnerStatus, player]);
 
   // 🔋 500ms 进度漂移检测轮询
   //    仅在 App 处于前台（active）时运行；切后台/切屏立即暂停，回前台自动恢复。
@@ -362,7 +363,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
             stall.nudged = true;
             try {
               const target = lastGoodTimeRef.current > 0 ? lastGoodTimeRef.current : Math.max(0, currentVideoTime);
-              player.currentTime = target;
+              setPlayerCurrentTime(player, target);
               player.play();
             } catch {}
           } else if (elapsed >= STALL_REBUILD_MS && now - stall.lastRebuildAt >= STALL_REBUILD_COOLDOWN_MS) {
@@ -458,7 +459,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         await player.replaceAsync(source);
         if (localLoadRef.current.generation !== generation || currentUrlRef.current !== url) return;
         if (resumeTime > 0) {
-          player.currentTime = resumeTime;
+          setPlayerCurrentTime(player, resumeTime);
         }
         if (wasPlaying) {
           player.play();
@@ -532,7 +533,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
             if (AppState.currentState !== 'active' || currentUrlRef.current !== url) return;
             if (player.status === 'loading') {
               try {
-                if (resumeTime > 0) player.currentTime = resumeTime;
+                if (resumeTime > 0) setPlayerCurrentTime(player, resumeTime);
                 if (shouldResume) {
                   player.play();
                   setIsPlaying(true);
@@ -591,19 +592,23 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     // 🛡️ 防误重载：指令携带的 url 与「当前播放源」一致时，说明只是同步信令，
     //    绝不能 replaceAsync（否则视频从头开始）。此处先于 loadedUri 判断，
     //    避免播放器尚未就绪（loadedUri 为 null）时误走重载分支。
+    const applySyncPlayState = (playing: boolean) => {
+      queueMicrotask(() => setIsPlaying(playing));
+    };
+
     if (url && url === currentUrlRef.current) {
       if (!player) return;
       const safeTime = isNaN(time) ? 0 : time;
       if (type === 'PLAY') {
-        if (!player.playing) { player.play(); setIsPlaying(true); }
+        if (!player.playing) { player.play(); applySyncPlayState(true); }
       } else if (type === 'PAUSE') {
         if (player.playing || (Platform.OS === 'ios' && isIOSRateTransitionActive(player))) {
           if (Platform.OS === 'ios') cancelIOSRateTransition(player);
-          player.pause(); setIsPlaying(false);
+          player.pause(); applySyncPlayState(false);
         }
       }
       if (Math.abs(player.currentTime - safeTime) > SYNC_THRESHOLD) {
-        player.currentTime = safeTime;
+        setPlayerCurrentTime(player, safeTime);
         lastVideoTime.current = safeTime;
         seekLockTimer.current = now;
       }
@@ -613,28 +618,31 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
 
     if (url && url !== currentUrlRef.current) {
       const generation = localLoadRef.current.generation + 1;
-      publishLocalLoad({ generation, status: 'idle', url: null });
+      queueMicrotask(() => {
+        publishLocalLoad({ generation, status: 'idle', url: null });
+        setMediaPageUrl(null);
+      });
+      localLoadRef.current = { generation, status: 'idle', url: null };
       isHandlingRemote.current = true;
-      setMediaPageUrl(null);
       // 🛡️ 防误重载：若播放器当前已加载的正是该源（例如影院页重新挂载后
       //    收到自己/对方携带同一 URL 的指令），只做时间同步，绝不 replaceAsync，
       //    否则视频会从头开始播放。
       const loadedUri = readLoadedUri(player);
       if (loadedUri && loadedUri === url) {
         currentUrlRef.current = url;
-        setCurrentUrl(url);
+        queueMicrotask(() => setCurrentUrl(url));
         if (!player) return;
         const safeTime = isNaN(time) ? 0 : time;
         if (type === 'PLAY') {
-          if (!player.playing) { player.play(); setIsPlaying(true); }
+          if (!player.playing) { player.play(); applySyncPlayState(true); }
         } else if (type === 'PAUSE') {
           if (player.playing || (Platform.OS === 'ios' && isIOSRateTransitionActive(player))) {
-          if (Platform.OS === 'ios') cancelIOSRateTransition(player);
-          player.pause(); setIsPlaying(false);
-        }
+            if (Platform.OS === 'ios') cancelIOSRateTransition(player);
+            player.pause(); applySyncPlayState(false);
+          }
         }
         if (Math.abs(player.currentTime - safeTime) > SYNC_THRESHOLD) {
-          player.currentTime = safeTime;
+          setPlayerCurrentTime(player, safeTime);
           lastVideoTime.current = safeTime;
           seekLockTimer.current = now;
         }
@@ -643,10 +651,13 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       }
 
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      setCurrentUrl(url);
-      setCustomTitle(null);
-      isLocalMediaRef.current = isLocalMediaUri(url);
-      setIsLocalMedia(isLocalMediaRef.current);
+      const isLocalRemote = isLocalMediaUri(url);
+      isLocalMediaRef.current = isLocalRemote;
+      queueMicrotask(() => {
+        setCurrentUrl(url);
+        setCustomTitle(null);
+        setIsLocalMedia(isLocalRemote);
+      });
       // 🍎 附带 Referer / UA，绕过 iOS 原生播放器的防盗链 403；直接调用 replaceAsync 让原生取消旧挂起任务
       const source = buildPlaybackSource(url, episodePageUrlRef.current, Platform.OS);
       void (async () => {
@@ -661,7 +672,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         silenceTimer.current = setTimeout(() => {
           if (localLoadRef.current.generation !== generation) return;
           const safeTime = isNaN(time) ? 0 : time;
-          player.currentTime = safeTime;
+          setPlayerCurrentTime(player, safeTime);
           if (type === 'PLAY') { player.play(); setIsPlaying(true); }
           lastVideoTime.current = safeTime;
           isHandlingRemote.current = false;
@@ -678,20 +689,20 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     const isSeekLocked = (now - seekLockTimer.current) < 3000;
 
     if (type === 'PLAY') {
-      if (!player.playing) { player.play(); setIsPlaying(true); }
-      if (needsSync && !isSeekLocked) { player.currentTime = safeTime; lastVideoTime.current = safeTime; seekLockTimer.current = now; }
+      if (!player.playing) { player.play(); applySyncPlayState(true); }
+      if (needsSync && !isSeekLocked) { setPlayerCurrentTime(player, safeTime); lastVideoTime.current = safeTime; seekLockTimer.current = now; }
     } else if (type === 'PAUSE') {
       if (player.playing || (Platform.OS === 'ios' && isIOSRateTransitionActive(player))) {
-          if (Platform.OS === 'ios') cancelIOSRateTransition(player);
-          player.pause(); setIsPlaying(false);
-        }
-      if (needsSync && !isSeekLocked) { player.currentTime = safeTime; lastVideoTime.current = safeTime; seekLockTimer.current = now; }
+        if (Platform.OS === 'ios') cancelIOSRateTransition(player);
+        player.pause(); applySyncPlayState(false);
+      }
+      if (needsSync && !isSeekLocked) { setPlayerCurrentTime(player, safeTime); lastVideoTime.current = safeTime; seekLockTimer.current = now; }
     } else if (type === 'FORCE_SYNC') {
       if (Platform.OS === 'ios') cancelIOSRateTransition(player);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-      player.currentTime = safeTime; lastVideoTime.current = safeTime; seekLockTimer.current = now;
+      setPlayerCurrentTime(player, safeTime); lastVideoTime.current = safeTime; seekLockTimer.current = now;
     } else if (type === 'AUTO_SYNC') {
-      if (needsSync && !isSeekLocked) { player.currentTime = safeTime; lastVideoTime.current = safeTime; seekLockTimer.current = now; }
+      if (needsSync && !isSeekLocked) { setPlayerCurrentTime(player, safeTime); lastVideoTime.current = safeTime; seekLockTimer.current = now; }
     }
     silenceTimer.current = setTimeout(() => { isHandlingRemote.current = false; }, 1200);
   }, [remoteCommand, player, publishLocalLoad]);

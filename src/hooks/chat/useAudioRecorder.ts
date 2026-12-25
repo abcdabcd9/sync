@@ -129,7 +129,7 @@ export function useAudioRecorder({
             await setAudioModeAsync(buildAudioMode(true));
             await new Promise((resolve) => setTimeout(resolve, 50));
           }
-        } catch (_) {}
+        } catch {}
       }
 
       await recorder.prepareToRecordAsync();
@@ -156,7 +156,7 @@ export function useAudioRecorder({
 
       try {
         recorder.stop();
-      } catch (_) {}
+      } catch {}
 
       const tempUri = recorder.uri;
       const durationSec = Math.round((Date.now() - recordStartTimeRef.current) / 1000);
@@ -233,7 +233,7 @@ export function useAudioRecorder({
   const cancelRecord = useCallback(() => {
     try {
       recorder.stop();
-    } catch (_) {}
+    } catch {}
     recordStartTimeRef.current = 0;
     setIsRecording(false);
     setRecordingDuration(0);

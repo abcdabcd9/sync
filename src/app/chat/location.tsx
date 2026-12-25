@@ -5,7 +5,7 @@ import { ActivityIndicator, Platform, StyleSheet, Text, TouchableOpacity, View }
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Location from 'expo-location';
-import { resolveAddress, withTimeout } from '../../utils/legacyLocation';
+import { resolveAddress, withTimeout } from '../../utils/location';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';

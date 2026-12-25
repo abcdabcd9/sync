@@ -106,7 +106,7 @@ export async function createSignedMediaUrl(
     try {
       const { data: sessionData } = await supabase!.auth.getSession();
       sessionUid = sessionData?.session?.user?.id ?? null;
-    } catch (_) {}
+    } catch {}
     console.warn(
       `生成签名 URL 失败: ${(e as { message?: string } | null | undefined)?.message || e} | 路径归属 uid: ${pathOwner} | 当前会话 uid: ${sessionUid}`
       + (pathOwner && sessionUid && pathOwner !== sessionUid
@@ -221,7 +221,7 @@ function getLocalFileSize(uri: string): number | null {
   try {
     const info = new File(uri).info();
     return typeof info?.size === 'number' ? info.size : null;
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -291,7 +291,7 @@ export function useMediaUpload({
         try {
           const { uri } = await VideoThumbnails.getThumbnailAsync(asset.uri, { time: 500 });
           localThumbUri = uri;
-        } catch (_) {}
+        } catch {}
       }
 
       const sandboxMediaUri = await persistMedia(asset.uri, msgId, isVideo ? 'video' : 'image');
@@ -369,7 +369,7 @@ export function useMediaUpload({
       setUploading(false);
       setUploadProgress(0);
     }
-  }, [user, targetId, saveAndSend, patchMessage, deleteMessage]);
+  }, [user, targetId, saveAndSend, patchMessage]);
 
   return {
     uploading,

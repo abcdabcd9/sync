@@ -82,6 +82,7 @@ export const TextInput = () => null; export const KeyboardAvoidingView = () => n
 export const TouchableWithoutFeedback = () => null; export const Dimensions = { get: () => ({ width: 400, height: 800 }) };
 export const StatusBar = { setHidden(){} }; export const BackHandler = { addEventListener: () => ({ remove(){} }) };
 export const ActivityIndicator = () => null;
+export const Alert = { alert() {} };
 export const AppState = { currentState: 'active', addEventListener: () => ({ remove(){} }) };
 export default {};
 `,
@@ -188,6 +189,8 @@ export default {};
   //    故对这两个展示型组件给出最小 stub（不驱动渲染）。
   relStub('src/hooks/profile/useProfileCache', `export const useProfileCache = () => ({ profile: null });`);
   relStub('src/hooks/cinema/useRoomMembers', `export const useRoomMembers = () => [];`);
+  relStub('src/hooks/cinema/nativePlayerProps', `export const setPlayerCurrentTime = () => {}; export const setPlayerVolume = () => {}; export const setPlayerScrubbingMode = () => {};`);
+  relStub('src/services/cinema/offlineDownloadManager', `export const startOfflineDownload = async () => ({});`);
   relStub('src/components/ui/GlassSurface', `export default () => null;`);
   relStub('src/components/ui/SemanticIcon', `export default () => null;`);
   for (const component of [

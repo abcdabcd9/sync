@@ -101,7 +101,7 @@ function pickAvatarColor(seed = ''): string {
 //    逐字段做 typeof 校验后再归一，不做任何额外的运行时分支。
 function normalize(list: unknown): KnownAccount[] {
   if (!Array.isArray(list)) return [];
-  return (list as Array<Record<string, unknown> | null | undefined>)
+  return (list as (Record<string, unknown> | null | undefined)[])
     .filter((item): item is Record<string, unknown> => !!item && typeof item.id === 'string' && !!item.id)
     .map((item) => {
       // 🔒 L-4：兼容旧版本档案（含明文 email）→ 读取时即时脱敏迁移

@@ -128,6 +128,16 @@ const VideoPlayerCore = ({ url, posterUrl, isActive, showToast, onSeekingChange 
 
   const player = useVideoPlayer(safeVideoUrl, (p) => {
     p.loop = true;
+    p.audioMixingMode = 'mixWithOthers';
+    p.seekTolerance = { toleranceBefore: 1.0, toleranceAfter: 1.0 };
+    p.bufferOptions = Platform.OS === 'ios'
+      ? { preferredForwardBufferDuration: 30, waitsToMinimizeStalling: true }
+      : {
+          preferredForwardBufferDuration: 30,
+          minBufferForPlayback: 1.5,
+          maxBufferBytes: 0,
+          prioritizeTimeOverSizeThreshold: true,
+        };
     if (isActive) p.play();
   });
 

@@ -20,6 +20,7 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { useAppTheme } from '../context/ThemeContext';
 import { useCinema } from '../hooks/useCinema';
 import { requestIOSRate, requestedIOSRate, cancelIOSRateTransition, isIOSRateTransitionActive } from '../hooks/cinema/iosRateTransition';
+import { setPlayerCurrentTime, setPlayerVolume, setPlayerScrubbingMode } from '../hooks/cinema/nativePlayerProps';
 import { useAuth } from '../hooks/useAuth';
 import { useOwnerKey } from '../hooks/useOwnerKey';
 import { useBrowserSession } from '../context/BrowserSessionContext';
@@ -141,6 +142,25 @@ function enableNativePitchPreservation(player: VideoPlayer) {
   player.preservesPitch = true;
 }
 
+interface GestureBridge {
+  handlers: Parameters<typeof PanResponder.create>[0] | null;
+}
+
+function updateGestureBridge(bridge: GestureBridge, handlers: Parameters<typeof PanResponder.create>[0]) {
+  bridge.handlers = handlers;
+}
+
+function createDelegatedPanResponder(bridge: GestureBridge) {
+  return PanResponder.create({
+    onStartShouldSetPanResponder: (...args) => bridge.handlers!.onStartShouldSetPanResponder!(...args),
+    onPanResponderTerminationRequest: (...args) => bridge.handlers!.onPanResponderTerminationRequest!(...args),
+    onPanResponderGrant: (...args) => bridge.handlers!.onPanResponderGrant!(...args),
+    onPanResponderMove: (...args) => bridge.handlers!.onPanResponderMove!(...args),
+    onPanResponderRelease: (...args) => bridge.handlers!.onPanResponderRelease!(...args),
+    onPanResponderTerminate: (...args) => bridge.handlers!.onPanResponderTerminate!(...args),
+  });
+}
+
 // 🎬 从播放页 URL 派生「影片名称」展示文案（不臆造内容）。
 //   设计稿 `37:453` 的「影片名称」为占位文本；真实运行时优先取 URL 的
 //   host（站点名）作为可读标题，缺失时回退到中性文案「正在播放」。
@@ -155,15 +175,15 @@ function deriveMediaTitle(pageUrl: string | null | undefined): string {
   }
 }
 
-const DanmakuItem = React.memo<{ text: string; color: string; screenWidth: number }>(({ text, color, screenWidth }) => {
-  const translateX = useRef(new Animated.Value(screenWidth)).current;
+const DanmakuItem = React.memo<{ text: string; color: string; screenWidth: number }>(function DanmakuItem({ text, color, screenWidth }) {
+  const [translateX] = useState(() => new Animated.Value(screenWidth));
   const [top] = useState(() => Math.random() * (Dimensions.get('window').height * 0.15) + 10);
   // 🔤 §10：弹幕字重同样走平台字体策略（Android 用 sans-serif-medium，避免 900 触发回退）
   const type = useSharedTypography();
 
   useEffect(() => {
     Animated.timing(translateX, { toValue: -screenWidth, duration: 6000 + Math.random() * 2000, useNativeDriver: true }).start();
-  }, [screenWidth]);
+  }, [screenWidth, translateX]);
 
   return (
     <Animated.View style={[{ position: 'absolute', top, transform: [{ translateX }] }]} pointerEvents="none">
@@ -317,7 +337,7 @@ export default function CinemaScreen() {
 
   const [controlsVisible, setControlsVisible] = useState(true);
   const controlsVisibleRef = useRef(true);
-  const controlsOpacity = useRef(new Animated.Value(1)).current;
+  const [controlsOpacity] = useState(() => new Animated.Value(1));
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // ⏩ P2.UI §6 / §19 / §21：全屏右侧长按临时 2x —— 与普通播放器同一套「250ms 判定 + 长按结束不触发点按」语义。
@@ -336,7 +356,6 @@ export default function CinemaScreen() {
   };
   useEffect(() => () => clearLongPressTimer(), []);
   
-  const [progress, setProgress] = useState(0);
   const progressRef = useRef(0);
   const [duration, setDuration] = useState(0);
   const durationRef = useRef(1);
@@ -360,22 +379,39 @@ export default function CinemaScreen() {
   //    正好对应「画面卡住但没坏」的场景 —— 用它驱动屏幕正中央的「正在加载中」提示，
   //    避免用户以为软件卡死。
   //    只在 status 实际变化时更新页面，避免重复原生事件重渲染。
+  const wasPlayingRef = useRef(false);
+  const [snifferUrl, setSnifferUrl] = useState<string | null>(null);
+  const snifferUrlRef = useRef<string | null>(null);
+  const snifferModeRef = useRef<'switch' | 'list' | 'presniff'>('switch');
+  const [snifferMode, setSnifferMode] = useState<'switch' | 'list' | 'presniff'>('switch');
+  const attemptedPreSniffUrlsRef = useRef<Set<string>>(new Set());
+
   const [playerStatus, setPlayerStatus] = useState<VideoPlayer['status']>(() => player?.status ?? 'idle');
+  const [trackedPlayer, setTrackedPlayer] = useState(player);
+  if (player !== trackedPlayer) {
+    setTrackedPlayer(player);
+    setPlayerStatus(player?.status ?? 'idle');
+  }
   // 快进松手后若目标不在缓存内，标记待 readyToPlay 到达时立刻恢复播放（不再只靠 800ms 单次重试）
   const pendingSeekResumeRef = useRef(false);
-  useEffect(() => { setPlayerStatus(player?.status ?? 'idle'); }, [player]);
-  useEventListener(player, 'statusChange', ({ status }) => {
-    setPlayerStatus(previous => previous === status ? previous : status);
-    if (status === 'readyToPlay' && pendingSeekResumeRef.current && player) {
-      pendingSeekResumeRef.current = false;
-      if (wasPlayingRef.current && !player.playing) {
-        try {
-          player.play();
-          setIsPlaying(true);
-        } catch {}
+  useEffect(() => {
+    if (!player) return undefined;
+    const sub = player.addListener('statusChange', ({ status }) => {
+      setPlayerStatus(previous => previous === status ? previous : status);
+      if (status === 'readyToPlay' && pendingSeekResumeRef.current) {
+        pendingSeekResumeRef.current = false;
+        if (wasPlayingRef.current && !player.playing) {
+          try {
+            player.play();
+            setIsPlaying(true);
+          } catch {}
+        }
       }
-    }
-  });
+    });
+    return () => {
+      try { sub?.remove?.(); } catch {}
+    };
+  }, [player]);
   const [loadingConfirmed, setLoadingConfirmed] = useState(false);
   const [loadingSlow, setLoadingSlow] = useState(false);
   useEffect(() => {
@@ -450,7 +486,6 @@ export default function CinemaScreen() {
   const scrubActiveRef = useRef(false);
   // 🐞 拖动预览去重：相同时间值不重复 setCurrentTime，避免无谓重渲染。
   const currentTimeRef = useRef(0);
-  const wasPlayingRef = useRef(false);
   const lastTapTime = useRef(0);
   // 🐞 大跨度 seek 后的播放兜底重试定时器（HLS 重新拉流期间 play() 会被原生侧丢弃）
   const resumeRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -465,12 +500,14 @@ export default function CinemaScreen() {
     // 保持挂载切号：此时 roomId === null（来源 owner 与当前身份不匹配），
     // 在新房间生成前绝不向 Provider 写入旧账号的房间号。
     if (!roomId) {
-      setActiveRoomId(null);
-      setRoomBinding((previous) => resolveOwnedCinemaRoomBinding({
-        roomBinding: previous,
-        currentOwnerKey,
-        newUuid: () => Crypto.randomUUID(),
-      }));
+      queueMicrotask(() => {
+        setActiveRoomId(null);
+        setRoomBinding((previous) => resolveOwnedCinemaRoomBinding({
+          roomBinding: previous,
+          currentOwnerKey,
+          newUuid: () => Crypto.randomUUID(),
+        }));
+      });
       return;
     }
     // 只允许此路由最初所属身份消费既有邀请参数；换账号后旧 params
@@ -480,7 +517,9 @@ export default function CinemaScreen() {
       : roomId;
     lastCinemaRoom = { ownerKey: currentOwnerKey, roomId: targetRoom };
     if (targetRoom !== cinemaRoomId) setCinemaRoomId(targetRoom);
-    setActiveRoomId(targetRoom);
+    queueMicrotask(() => {
+      setActiveRoomId(targetRoom);
+    });
     (async () => { await Brightness.requestPermissionsAsync(); })();
   }, [routeRoomId, roomId, cinemaRoomId, setCinemaRoomId, currentOwnerKey]);
 
@@ -586,7 +625,7 @@ export default function CinemaScreen() {
         currentTimeRef.current = cur;
         setCurrentTime(cur);
         setDuration(dur); durationRef.current = dur;
-        setProgress(cur / dur); progressRef.current = cur / dur;
+        progressRef.current = cur / dur;
         if (!IS_IOS || player.playing || !isIOSRateTransitionActive(player)) setIsPlaying(player.playing);
       };
       syncOnce();
@@ -597,7 +636,7 @@ export default function CinemaScreen() {
           currentTimeRef.current = cur;
           setCurrentTime(cur);
           setDuration(dur); durationRef.current = dur;
-          setProgress(cur / dur); progressRef.current = cur / dur;
+          progressRef.current = cur / dur;
           if (!IS_IOS || player.playing || !isIOSRateTransitionActive(player)) setIsPlaying(player.playing);
 
           // 📊 缓存进度：复用同一个 500ms 轮询，不新增定时器。
@@ -863,64 +902,7 @@ export default function CinemaScreen() {
     };
   }, [isImmersive, isPlaying]);
 
-  // 🎬 P2.UI §5：普通播放器画幅内控制层也走 5s 自动隐藏。
-  //    进入普通模式（含从全屏退出）时先显示控制层并启动 5s 定时；
-  //    离开普通模式时清理定时器，避免在后台继续触发 hideUI。
-  useEffect(() => {
-    showUI();
-    return () => {
-      if (hideTimer.current) {
-        clearTimeout(hideTimer.current);
-        hideTimer.current = null;
-      }
-    };
-    // showUI 为稳定闭包（仅依赖 ref/state setter），此处只关心模式切换
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isImmersive]);
-
-  // 📺 播放结束自动下一集：
-  //    - 用 useEventListener 回调式订阅 expo-video 的 playToEnd（播放到片尾时触发一次）
-  //      🐞 不能用 useEvent：playToEnd 事件没有参数，useEvent 的返回值恒为 undefined，
-  //         写成 `if (!playToEndEvent) return` 会导致 effect 永远提前返回 → 自动连播完全失效。
-  //    - 仅在「有下一集」时自动切换；最后一集播完保持原样（停在片尾），不弹任何东西
-  //    - 切换走已有的 playNextEpisode → requestEpisode → 隐藏 WebView 重新嗅探，
-  //      不新增任何播放/同步逻辑，避免与现有同步机制冲突
-  //    - 用 ref 做一次性防抖：playToEnd 在个别机型上可能连发，避免连续跳两集
-  const autoNextGuardRef = useRef(false);
-  // 回调里读取最新的选集状态，避免闭包过期（useEventListener 内部已用 ref 保存最新回调）
-  const autoNextStateRef = useRef({ index: -1, total: 0 });
-  useEffect(() => {
-    autoNextStateRef.current = { index: currentEpisodeIndex, total: episodeList.length };
-  }, [currentEpisodeIndex, episodeList.length]);
-
-  useEventListener(player, 'playToEnd', () => {
-    // 🎬 视频观看历史（V1）：播放结束 → 立即写入「已完成」状态
-    //    （无论是否自动连播，当前这一集都应标记为看完）
-    try { markCompleted(); } catch {}
-    if (autoNextGuardRef.current) return;
-    // 📺 自动连播开关关闭时，片尾不做任何动作（用户可手动点「下一集」）
-    if (!autoNextEnabledRef.current) return;
-    const { index, total } = autoNextStateRef.current;
-    // 边界判断：只有确实存在下一集才自动切换
-    if (index < 0 || index >= total - 1) return;
-    autoNextGuardRef.current = true;
-    // 🎯 切集前先落盘旧集最后一次有效进度（切集后进入暂停态，不再采样旧集）
-    flushBeforeSwitch();
-    playNextEpisode();
-    // 800ms 后解锁：足够覆盖一次切集请求，又不会长期锁死后续的片尾事件
-    setTimeout(() => { autoNextGuardRef.current = false; }, 800);
-  });
-
-  const showUI = () => {
-    if (hideTimer.current) clearTimeout(hideTimer.current);
-    // 🎛️ 立即同步 ref：快速连续点按以最新状态为准，避免动画期间读到过期可见性。
-    setControlsVisible(true); controlsVisibleRef.current = true;
-    Animated.timing(controlsOpacity, { toValue: 1, duration: 200, useNativeDriver: true }).start();
-    if (moreMenuVisibleRef.current || speedLongPressRef.current || isScrubbing.current) return;
-    hideTimer.current = setTimeout(hideUI, 5000);
-  };
-
-  const hideUI = () => {
+  const hideUI = useCallback(() => {
     if (speedLongPressRef.current || isScrubbing.current) return;
     if (hideTimer.current) clearTimeout(hideTimer.current);
     setShowMoreMenu(false);
@@ -930,7 +912,49 @@ export default function CinemaScreen() {
     Animated.timing(controlsOpacity, { toValue: 0, duration: 300, useNativeDriver: true }).start(({ finished }) => {
       if (finished) { setControlsVisible(false); }
     });
-  };
+  }, [controlsOpacity]);
+
+  const showUI = useCallback(() => {
+    if (hideTimer.current) clearTimeout(hideTimer.current);
+    // 🎛️ 立即同步 ref：快速连续点按以最新状态为准，避免动画期间读到过期可见性。
+    setControlsVisible(true); controlsVisibleRef.current = true;
+    Animated.timing(controlsOpacity, { toValue: 1, duration: 200, useNativeDriver: true }).start();
+    if (moreMenuVisibleRef.current || speedLongPressRef.current || isScrubbing.current) return;
+    hideTimer.current = setTimeout(hideUI, 5000);
+  }, [controlsOpacity, hideUI]);
+
+  // 🎬 P2.UI §5：普通播放器画幅内控制层也走 5s 自动隐藏。
+  //    进入普通模式（含从全屏退出）时先显示控制层并启动 5s 定时；
+  //    离开普通模式时清理定时器，避免在后台继续触发 hideUI。
+  useEffect(() => {
+    const t = setTimeout(showUI, 0);
+    return () => {
+      clearTimeout(t);
+      if (hideTimer.current) {
+        clearTimeout(hideTimer.current);
+        hideTimer.current = null;
+      }
+    };
+  }, [isImmersive, showUI]);
+
+  // 📺 播放结束自动下一集：
+  const autoNextGuardRef = useRef(false);
+  const autoNextStateRef = useRef({ index: -1, total: 0 });
+  useEffect(() => {
+    autoNextStateRef.current = { index: currentEpisodeIndex, total: episodeList.length };
+  }, [currentEpisodeIndex, episodeList.length]);
+
+  useEventListener(player, 'playToEnd', () => {
+    try { markCompleted(); } catch {}
+    if (autoNextGuardRef.current) return;
+    if (!autoNextEnabledRef.current) return;
+    const { index, total } = autoNextStateRef.current;
+    if (index < 0 || index >= total - 1) return;
+    autoNextGuardRef.current = true;
+    flushBeforeSwitch();
+    playNextEpisode();
+    setTimeout(() => { autoNextGuardRef.current = false; }, 800);
+  });
 
   const handleTogglePlay = () => {
     if (!player) return;
@@ -994,13 +1018,13 @@ export default function CinemaScreen() {
     // Android 拖动期开启 scrubbingModeOptions 加速解码器寻址；两端拖动期间暂停解码
     if (IS_ANDROID) {
       try {
-        player.scrubbingModeOptions = {
+        setPlayerScrubbingMode(player, {
           scrubbingModeEnabled: true,
           increaseCodecOperatingRate: true,
           enableDynamicScheduling: true,
           useDecodeOnlyFlag: true,
           allowSkippingMediaCodecFlush: true,
-        };
+        });
       } catch {}
     }
     if (wasPlayingRef.current) player.pause();
@@ -1011,8 +1035,6 @@ export default function CinemaScreen() {
     const max = Number.isFinite(durationRef.current) && durationRef.current > 0 ? durationRef.current : 0;
     const p = max > 0 ? Math.max(0, Math.min(1, t / max)) : 0;
     progressRef.current = p;
-    // 🐞 去重：相同进度不重复 setProgress，避免拖动期间无谓重渲染触发 responder 重新协商。
-    setProgress((prev) => (prev === p ? prev : p));
     // 仅更新 UI 时间显示，绝不写 player.currentTime；相同时间值不重复 setCurrentTime。
     if (currentTimeRef.current !== t) {
       currentTimeRef.current = t;
@@ -1029,7 +1051,7 @@ export default function CinemaScreen() {
     const isBuffered = isLocalMedia || (bufferedRef.current > 0 && newTime <= bufferedRef.current + 0.5);
     if (!isBuffered) setForceLoadingHint(true);
     // 全程唯一一次真实 seek
-    player.currentTime = newTime;
+    setPlayerCurrentTime(player, newTime);
     if (!isLocalMedia) emitCommand('FORCE_SYNC', newTime);
 
     // 🐞 松手后恢复播放：大跨度 seek 时 HLS 需重新拉流，紧跟 seek 的 play() 会被原生丢弃。
@@ -1058,13 +1080,13 @@ export default function CinemaScreen() {
     gestureLock.current = 'none';
     isScrubbing.current = false;
     if (IS_ANDROID) {
-      try { player.scrubbingModeOptions = { scrubbingModeEnabled: false }; } catch {}
+      try { setPlayerScrubbingMode(player, { scrubbingModeEnabled: false }); } catch {}
     }
     performSeek(seconds, true);
     // 🎚️ 解除拖动标记：放在 seek 之后，让轮询以新位置为基准重新计算漂移
     setScrubbing(false);
     showUI();
-  }, [player, performSeek, setScrubbing]);
+  }, [player, performSeek, setScrubbing, showUI]);
 
   // 🎯 直接 seek（无障碍进度调整 / 点击进度条）：不依赖拖动生命周期，
   //    保留非拖动 seek 入口，不改变当前播放/暂停态。
@@ -1081,7 +1103,7 @@ export default function CinemaScreen() {
     gestureLock.current = 'none';
     isScrubbing.current = false;
     if (IS_ANDROID && player) {
-      try { player.scrubbingModeOptions = { scrubbingModeEnabled: false }; } catch {}
+      try { setPlayerScrubbingMode(player, { scrubbingModeEnabled: false }); } catch {}
     }
     if (player && wasPlayingRef.current && !player.playing) {
       player.play();
@@ -1110,7 +1132,7 @@ export default function CinemaScreen() {
     introClickedTokenRef.current = currentUrl;
     setIntroButtonVisible(false);
     try {
-      player.currentTime = target;
+      setPlayerCurrentTime(player, target);
       // S-1 修复：同步模式下广播 FORCE_SYNC（useCinema 接收端已完整支持），
       // 确保对端立即同步跳过片头，避免单侧进度分叉。
       if (syncActive) emitCommand('FORCE_SYNC', target);
@@ -1462,7 +1484,7 @@ export default function CinemaScreen() {
           if (now - lastVolumeTime.current > 150) {
             const quantized = Math.round(newV * 100) / 100;
             if (quantized !== lastVolumeValue.current) {
-              if (Math.abs(player.volume - quantized) > 0.0001) player.volume = quantized;
+              if (Math.abs(player.volume - quantized) > 0.0001) setPlayerVolume(player, quantized);
               lastVolumeValue.current = quantized;
             }
             lastVolumeTime.current = now;
@@ -1490,7 +1512,7 @@ export default function CinemaScreen() {
         if (gestureLock.current === 'volume') {
           const finalV = Math.round(Math.max(0, Math.min(1, finalGestureValue.current)) * 100) / 100;
           if (finalV !== lastVolumeValue.current) {
-            if (Math.abs(player.volume - finalV) > 0.0001) player.volume = finalV;
+            if (Math.abs(player.volume - finalV) > 0.0001) setPlayerVolume(player, finalV);
             lastVolumeValue.current = finalV;
           }
         }
@@ -1524,7 +1546,7 @@ export default function CinemaScreen() {
           // 📊 与进度条拖动一致：目标落在缓存区外（且非本地视频）→ 立即弹「正在加载中」
           const isBuffered = isLocalMedia || (bufferedRef.current > 0 && targetTime <= bufferedRef.current + 0.5);
           if (!isBuffered) setForceLoadingHint(true);
-          player.currentTime = targetTime;
+          setPlayerCurrentTime(player, targetTime);
           if (!isLocalMedia) emitCommand('FORCE_SYNC', targetTime);
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           if (wasPlayingRef.current) {
@@ -1583,19 +1605,9 @@ export default function CinemaScreen() {
   };
   // Keep the responder identity for an in-flight touch, but never retain the
   // first render's player, owner, callbacks or dimensions.
-  const gestureHandlersRef = useRef(gestureHandlers);
-  useLayoutEffect(() => { gestureHandlersRef.current = gestureHandlers; });
-  const screenPanResponder = useRef<ReturnType<typeof PanResponder.create> | null>(null);
-  if (!screenPanResponder.current) {
-    screenPanResponder.current = PanResponder.create({
-      onStartShouldSetPanResponder: (...args) => gestureHandlersRef.current.onStartShouldSetPanResponder!(...args),
-      onPanResponderTerminationRequest: (...args) => gestureHandlersRef.current.onPanResponderTerminationRequest!(...args),
-      onPanResponderGrant: (...args) => gestureHandlersRef.current.onPanResponderGrant!(...args),
-      onPanResponderMove: (...args) => gestureHandlersRef.current.onPanResponderMove!(...args),
-      onPanResponderRelease: (...args) => gestureHandlersRef.current.onPanResponderRelease!(...args),
-      onPanResponderTerminate: (...args) => gestureHandlersRef.current.onPanResponderTerminate!(...args),
-    });
-  }
+  const [gestureBridge] = useState<GestureBridge>(() => ({ handlers: null }));
+  useLayoutEffect(() => { updateGestureBridge(gestureBridge, gestureHandlers); });
+  const [screenPanResponder] = useState(() => createDelegatedPanResponder(gestureBridge));
   const cleanupGestureRef = useRef(() => {});
   useLayoutEffect(() => {
     cleanupGestureRef.current = () => {
@@ -1626,16 +1638,11 @@ export default function CinemaScreen() {
   };
 
   // ============================================================
-  // 📺 隐藏 WebView 嗅探：三种模式
+  // 📺 隐藏 WebView 嗅探：三种模式（state/ref 已提前声明于顶部）
   //    'list'    → 只抓选集列表（投屏后首次进入，不切集、不改播放）
   //    'switch'  → 抓列表 + 嗅探该集 m3u8 并切集播放
   //    'presniff'→ 临近片尾提前后台预嗅探下一集 m3u8，点击「跳过片尾」即秒切
   // ============================================================
-  const [snifferUrl, setSnifferUrl] = useState<string | null>(null);
-  const snifferUrlRef = useRef<string | null>(null);
-  const snifferModeRef = useRef<'switch' | 'list' | 'presniff'>('switch');
-  const [snifferMode, setSnifferMode] = useState<'switch' | 'list' | 'presniff'>('switch');
-  const attemptedPreSniffUrlsRef = useRef<Set<string>>(new Set());
 
   // 下一集提前静默预嗅探：在距离片尾窗口前 90s（至少剩 120s）提前嗅探下一集 m3u8 并缓存
   useEffect(() => {
@@ -1651,10 +1658,13 @@ export default function CinemaScreen() {
     const remaining = duration - currentTime;
     if (remaining > triggerRemain) return;
     attemptedPreSniffUrlsRef.current.add(nextEp.url);
-    snifferModeRef.current = 'presniff';
-    setSnifferMode('presniff');
-    snifferUrlRef.current = nextEp.url;
-    setSnifferUrl(nextEp.url);
+    const t = setTimeout(() => {
+      snifferModeRef.current = 'presniff';
+      setSnifferMode('presniff');
+      snifferUrlRef.current = nextEp.url;
+      setSnifferUrl(nextEp.url);
+    }, 0);
+    return () => clearTimeout(t);
   }, [
     isLocalMedia,
     currentUrl,
@@ -1984,7 +1994,7 @@ export default function CinemaScreen() {
 
           {/* ⏩ P2.UI §19/§21：全屏右侧长按临时 2x 已并入 screenPanResponder 统一状态机。
               旧独立长按区被本层覆盖导致触摸被抢占、长按永不触发，故移除。 */}
-          <View style={StyleSheet.absoluteFill} onLayout={event => { fullscreenGestureSize.current = event.nativeEvent.layout; }} {...screenPanResponder.current.panHandlers} />
+          <View style={StyleSheet.absoluteFill} onLayout={event => { fullscreenGestureSize.current = event.nativeEvent.layout; }} {...screenPanResponder.panHandlers} />
           {videoFeedback}
 
           {/* 🎚️ 音量/亮度竖向反馈条：左侧=亮度，右侧=音量，纯展示不拦截手势 */}

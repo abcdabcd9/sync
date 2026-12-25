@@ -331,7 +331,7 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
       if (uError) throw uError;
       if (isStale()) return;
       if (unreadData) {
-        (unreadData as Array<{ user_id: string }>).forEach((msg) => {
+        (unreadData as { user_id: string }[]).forEach((msg) => {
           nextUnread[msg.user_id] = (nextUnread[msg.user_id] || 0) + 1;
         });
         setUnreadCounts(nextUnread);

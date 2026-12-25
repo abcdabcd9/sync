@@ -185,7 +185,7 @@ export function useChatMessages(
         if (isStale()) return;
         setMessages(visible);
         setLoading(false);
-      } catch (_) {}
+      } catch {}
     };
 
     const fetchMessages = async (): Promise<void> => {
@@ -250,7 +250,7 @@ export function useChatMessages(
             return merged;
           });
         }
-      } catch (_) {
+      } catch {
         console.warn('离线状态，使用本地缓存消息');
       }
 
@@ -265,7 +265,7 @@ export function useChatMessages(
             .eq('user_id', targetId)
             .eq('receiver_id', user.id)
             .eq('is_read', false);
-        } catch (_) {}
+        } catch {}
       }
 
       if (!isStale()) setLoading(false);
@@ -447,7 +447,7 @@ export function useChatMessages(
           const fresh = formatDbMsg(data as MessageRow, user.id);
           setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, ...fresh } : m)));
         }
-      } catch (_) {}
+      } catch {}
       return { ok: false, error };
     }
     return { ok: true };

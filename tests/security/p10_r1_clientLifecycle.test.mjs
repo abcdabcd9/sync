@@ -242,10 +242,14 @@ export default { useState, useEffect, useCallback, useMemo, useRef, createContex
     'index.js': `
 export const useVideoPlayer = (init, setup) => {
   const p = {
-    playing: false, currentTime: 0, muted: false, loop: false,
+    playing: false, currentTime: 0, duration: 0, bufferedPosition: 0, status: 'idle',
+    muted: false, loop: false, volume: 1,
     staysActiveInBackground: false, preservesPitch: true, seekTolerance: null,
+    audioMixingMode: 'auto', bufferOptions: null, timeUpdateEventInterval: 0,
+    scrubbingModeOptions: null,
     currentSource: null,
     play(){ this.playing = true; }, pause(){ this.playing = false; },
+    addListener(){ return { remove() {} }; },
     replaceAsync(src){ this.currentSource = src ? { uri: typeof src === 'string' ? src : src.uri } : null; return Promise.resolve(); },
   };
   if (typeof setup === 'function') setup(p);
@@ -320,6 +324,8 @@ export default { Platform, AppState };
   copy('src/hooks/useCinema.js', 'src/hooks/useCinema.tsx');
   // useCinema.tsx 依赖有界解耦出的纯函数模块（真实源码）
   copy('src/hooks/cinema/videoSource.ts');
+  copy('src/hooks/cinema/iosRateTransition.ts');
+  copy('src/hooks/cinema/nativePlayerProps.ts');
   copy('src/hooks/browser/watchHistoryLogic.ts');
   copy('src/constants/browser/index.ts');
   // useChatMessages / useChatList：沙箱路径保持 .js，源码取自迁移后的 .ts（P1.4 R6）

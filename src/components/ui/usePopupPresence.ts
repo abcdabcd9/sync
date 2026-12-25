@@ -4,9 +4,21 @@ import { AccessibilityInfo, Animated, Easing } from 'react-native';
 /** Retain the actual panel through exit. Start the driver only after it mounts.
  * Do not interpret an unresolved accessibility query as reduced motion. */
 export function usePopupPresence(visible: boolean, duration = 220) {
-  const [present, setPresent] = useState(false);
+  const [exiting, setExiting] = useState(false);
+  const [prevVisible, setPrevVisible] = useState(visible);
   const [reduced, setReduced] = useState<boolean | null>(null);
   const [progress] = useState(() => new Animated.Value(0));
+
+  // 在渲染期跟踪 visible 的上升/下降沿（React 19 官方推荐模式，避免 useEffect 同步 setState）
+  if (visible !== prevVisible) {
+    setPrevVisible(visible);
+    if (visible) {
+      if (exiting) setExiting(false);
+    } else if (reduced === false) {
+      setExiting(true);
+    }
+  }
+
   useEffect(() => {
     let alive = true;
     let changed = false;
@@ -19,17 +31,13 @@ export function usePopupPresence(visible: boolean, duration = 220) {
     }, () => { if (alive && !changed) setReduced(false); });
     return () => { alive = false; sub.remove(); };
   }, []);
-  useEffect(() => {
-    if (visible && !present && reduced !== null) {
-      progress.setValue(reduced ? 1 : 0);
-      setPresent(true);
-    }
-  }, [visible, present, reduced, progress]);
+
+  const present = reduced !== null && (visible || (exiting && !reduced));
+
   useEffect(() => {
     if (!present || reduced === null) return;
     if (reduced) {
       progress.setValue(visible ? 1 : 0);
-      if (!visible) setPresent(false);
       return;
     }
     let current = true;
@@ -41,9 +49,10 @@ export function usePopupPresence(visible: boolean, duration = 220) {
       isInteraction: false,
     });
     animation.start(({ finished }) => {
-      if (current && finished && !visible) setPresent(false);
+      if (current && finished && !visible) setExiting(false);
     });
     return () => { current = false; animation.stop(); };
   }, [visible, present, reduced, progress, duration]);
+
   return { present, progress, interactive: visible && present };
 }

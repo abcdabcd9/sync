@@ -277,7 +277,8 @@ test('cinema.tsx: commitSeek and cancelScrub are idempotent', () => {
 test('cinema.tsx: previewScrub dedupes identical progress and time', () => {
   const preview = cinemaSource.slice(cinemaSource.indexOf('const previewScrub = useCallback'));
   const body = preview.slice(0, preview.indexOf('}, [clampSeekTime]);'));
-  assert.match(body, /setProgress\(\(prev\) => \(prev === p \? prev : p\)\)/, 'previewScrub must skip identical progress');
+  assert.match(body, /progressRef\.current = p;/, 'previewScrub must update progressRef without redundant progress React state');
+  assert.doesNotMatch(body, /player\.currentTime\s*=/, 'previewScrub must never write player.currentTime during scrub');
   assert.match(body, /if \(currentTimeRef\.current !== t\)/, 'previewScrub must skip identical time');
 });
 
