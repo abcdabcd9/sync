@@ -135,7 +135,8 @@ export default function CustomTabBar({ state, descriptors, navigation }: CustomT
     return { route, label: options.title ?? route.name, iconName, semanticIcon, isFocused, onPress, onOpenSpace };
   });
 
-  if (currentRouteName === CINEMA_HOME_ROUTE && !androidPhone) {
+  const useLiquidDock = currentRouteName === CINEMA_HOME_ROUTE || currentRouteName === 'index';
+  if (useLiquidDock && !androidPhone) {
     return <CinemaHomeDock dark={isDark} blurTarget={cinemaHomeBlurTarget ?? undefined}
       phoneBottom={iPhone ? legacyDockBottom.ios : undefined} items={items.map((item) => ({
         key: item.route.key, label: item.label,
@@ -145,7 +146,7 @@ export default function CustomTabBar({ state, descriptors, navigation }: CustomT
       }))} />;
   }
 
-  const useCinemaIcons = androidPhone && currentRouteName === CINEMA_HOME_ROUTE;
+  const useCinemaIcons = androidPhone && useLiquidDock;
   const tabs = items.map(({ route, label, isFocused, iconName, semanticIcon, onPress, onOpenSpace }) => {
     const color = isFocused ? palette.primary : palette.textSecondary;
     return (
