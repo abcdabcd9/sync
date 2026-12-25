@@ -611,9 +611,8 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
                 <View>
                   {!!timeText && (
                     <View style={styles.timeDividerContainer}>
-                      <Text 
-                        style={[styles.timeDividerText, { color: palette.textSecondary }]} 
-                        {...{ includeFontPadding: false }}
+                      <Text
+                        style={[styles.timeDividerText, { color: palette.textSecondary }]}
                       >
                         {timeText}
                       </Text>
@@ -669,6 +668,6 @@ const styles = StyleSheet.create({
   uploadBarFill: { position: 'absolute', left: 0, top: 0, bottom: 0 },
   uploadBarText: { fontSize: 11, textAlign: 'center', fontWeight: '500' },
   timeDividerContainer: { alignItems: 'center', justifyContent: 'center', marginVertical: 10, width: '100%' },
-  timeDividerText: { fontSize: 12, includeFontPadding: false, textAlign: 'center', fontWeight: '500' },
+  timeDividerText: { fontSize: 12, textAlign: 'center', fontWeight: '500' },
 });
 // --- END OF FILE src/components/ChatRoomInner.tsx ---

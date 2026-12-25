@@ -1,13 +1,22 @@
 // 文件：src/components/CustomTabBar.tsx
-import React, { type ComponentProps, useEffect, useState } from 'react';
-import { View, Text, Pressable, StyleSheet, Platform, Keyboard, Animated } from 'react-native';
+import React, { type ComponentProps, useContext, useEffect, useState } from 'react';
+import { View, Text, Pressable, StyleSheet, Platform, Keyboard, Animated, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { BlurView, type BlurViewProps } from 'expo-blur';
+import { BlurView } from 'expo-blur';
 import * as Haptics from 'expo-haptics';
 import { type Tabs, useRouter } from 'expo-router'; // 👈 增加路由 Hook 用于保底跳转
 
 import { useAppTheme } from '../context/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
+import { useOwnerKey } from '../hooks/useOwnerKey';
+import CinemaHomeDock from './cinema/CinemaHomeDock';
+import { CINEMA_HOME_ROUTE } from './cinema/cinemaHomeDesign';
+import { CinemaHomeBlurContext } from './cinema/CinemaHomeBlurContext';
+import GlassSurface from './ui/GlassSurface';
+import SemanticIcon from './ui/SemanticIcon';
+import { getDeviceLayout } from './ui/adaptiveLayout';
+import { primaryNavigationIcons } from './ui/semanticIcons';
+import { ANDROID_GLASS_MATERIAL_DARK, ANDROID_GLASS_MATERIAL_LIGHT } from './ui/androidBlur';
 import { supabase } from '../services/supabase';
 
 type ExpoTabBarProps = Parameters<NonNullable<ComponentProps<typeof Tabs>['tabBar']>>[0];
@@ -22,9 +31,17 @@ export default function CustomTabBar({ state, descriptors, navigation }: CustomT
   const [slideAnim] = useState(() => new Animated.Value(0));
   const { user } = useAuth()!; // The tabs mount inside AuthProvider.
   const router = useRouter(); // 👈 初始化 router
+  const { ownerKey } = useOwnerKey();
+  const cinemaHomeBlurTarget = useContext(CinemaHomeBlurContext);
+  const { width, height } = useWindowDimensions();
+  const compact = getDeviceLayout(width, height) === 'compact';
+  const android = Platform.OS === 'android';
+  const iOS = Platform.OS === 'ios';
+  const androidPhone = android && compact;
+  const iPhone = iOS && compact;
 
   // 🍎 全局未读消息数量状态
-  const [unreadCount, setUnreadCount] = useState(0);
+  const [unread, setUnread] = useState({ ownerKey, count: 0 });
 
   const currentRouteName = state.routes[state.index]!.name;
   const isChatTab = currentRouteName === 'chat';
@@ -32,11 +49,12 @@ export default function CustomTabBar({ state, descriptors, navigation }: CustomT
   // 进入聊天 tab 时角标归零。
   // ⚠️ 不在 effect 里同步 setState（react-hooks/set-state-in-effect），
   //    改为派生值：聊天 tab 下角标恒为 0，其余 tab 显示真实未读数。
-  const displayUnread = isChatTab ? 0 : unreadCount;
+  const displayUnread = isChatTab || unread.ownerKey !== ownerKey ? 0 : unread.count;
 
   // 🍎 全局雷达：自动获取未读数量，并实时监听新消息！
   useEffect(() => {
     if (!user) return;
+    let active = true;
 
     const fetchUnread = async () => {
       // ⚠️ 软删除过滤：deleted_by 包含当前用户的消息不计入未读角标。
@@ -49,21 +67,21 @@ export default function CustomTabBar({ state, descriptors, navigation }: CustomT
         .eq('receiver_id', user.id)
         .eq('is_read', false)
         .not('deleted_by', 'cs', `{${user.id}}`);
-      if (count !== null) setUnreadCount(count);
+      if (active && count !== null) setUnread({ ownerKey, count });
     };
     fetchUnread();
 
     const channel = supabase!.channel('global_unread_radar')
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `receiver_id=eq.${user.id}` }, (payload) => {
-        if (!isChatTab) {
-          setUnreadCount(prev => prev + 1);
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `receiver_id=eq.${user.id}` }, () => {
+        if (active && !isChatTab) {
+          setUnread((prev) => ({ ownerKey, count: (prev.ownerKey === ownerKey ? prev.count : 0) + 1 }));
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); 
         }
       })
       .subscribe();
 
-    return () => { supabase!.removeChannel(channel); };
-  }, [user, isChatTab]);
+    return () => { active = false; supabase!.removeChannel(channel); };
+  }, [user, isChatTab, ownerKey]);
 
   // 底栏在所有 tab 常驻显示。
   // 旧逻辑在聊天 tab 把底栏下移 250px 隐藏（因为当时聊天页自带浮动 Dock），
@@ -92,67 +110,92 @@ export default function CustomTabBar({ state, descriptors, navigation }: CustomT
     return () => { keyboardShowListener?.remove(); keyboardHideListener?.remove(); };
   }, [slideAnim, isChatTab]);
 
-  const TabContainer = Platform.OS === 'ios' ? BlurView : View;
-  const tabContainerProps: BlurViewProps = Platform.OS === 'ios'
-    ? { tint: isDark ? 'dark' : 'light', intensity: 100, style: styles.blurView } 
-    : { style: [styles.blurView, { backgroundColor: isDark ? 'rgba(28,28,30,0.95)' : 'rgba(250,250,250,0.95)' }] };
+  const items = state.routes.filter((route) => route.name !== 'space').map((route) => {
+    const { options } = descriptors[route.key]!;
+    const isFocused = currentRouteName === route.name;
+    const onPress = () => {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      const event = navigation?.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
+      if (!isFocused && (!event || !event.defaultPrevented)) {
+        router.navigate(route.name === 'index' ? '/' : `/${route.name}`);
+      }
+    };
+    let iconName: ComponentProps<typeof Ionicons>['name'];
+    switch (route.name) {
+      case 'chat': iconName = isFocused ? 'chatbubble-ellipses' : 'chatbubble-ellipses-outline'; break;
+      case 'index': iconName = isFocused ? 'home' : 'home-outline'; break;
+      case CINEMA_HOME_ROUTE: iconName = 'film-outline'; break;
+      case 'profile': iconName = isFocused ? 'person' : 'person-outline'; break;
+      default: iconName = 'ellipse';
+    }
+    const onOpenSpace = route.name === CINEMA_HOME_ROUTE ? () => router.navigate('/space') : undefined;
+    const semanticIcon = route.name === 'chat' ? primaryNavigationIcons.messages
+      : route.name === 'index' ? primaryNavigationIcons.home
+      : route.name === 'profile' ? primaryNavigationIcons.profile : primaryNavigationIcons.cinema;
+    return { route, label: options.title ?? route.name, iconName, semanticIcon, isFocused, onPress, onOpenSpace };
+  });
 
+  if (currentRouteName === CINEMA_HOME_ROUTE && !androidPhone) {
+    return <CinemaHomeDock dark={isDark} blurTarget={cinemaHomeBlurTarget ?? undefined}
+      phoneBottom={iPhone ? legacyDockBottom.ios : undefined} items={items.map((item) => ({
+        key: item.route.key, label: item.label,
+        icon: item.semanticIcon,
+        selected: item.isFocused, unread: item.route.name === 'chat' ? displayUnread : undefined,
+        onPress: item.onPress, onOpenSpace: item.onOpenSpace,
+      }))} />;
+  }
+
+  const useCinemaIcons = androidPhone && currentRouteName === CINEMA_HOME_ROUTE;
+  const tabs = items.map(({ route, label, isFocused, iconName, semanticIcon, onPress, onOpenSpace }) => {
+    const color = isFocused ? palette.primary : palette.textSecondary;
+    return (
+      <Pressable key={route.key} onPress={onPress} onLongPress={onOpenSpace}
+        accessibilityRole="tab" accessibilityState={{ selected: isFocused }}
+        accessibilityHint={onOpenSpace ? '长按打开空间' : undefined}
+        accessibilityActions={onOpenSpace ? [{ name: 'openSpace', label: '打开空间' }] : undefined}
+        onAccessibilityAction={onOpenSpace ? ({ nativeEvent }) => {
+          if (nativeEvent.actionName === 'openSpace') onOpenSpace();
+        } : undefined}
+        style={({ pressed }) => [styles.tabItem, { opacity: pressed ? 0.4 : 1 }]}>
+        <View style={styles.iconContainer}>
+          {useCinemaIcons ? (
+            <SemanticIcon name={semanticIcon} size={24} color={color} weight="600" />
+          ) : <Ionicons name={iconName} size={24} color={color} />}
+          {route.name === 'chat' && displayUnread > 0 && (
+            <View style={[styles.badge, { borderColor: iOS ? (isDark ? '#1C1C1E' : '#FFF') : palette.dockBackground }]}>
+              <Text style={styles.badgeText}>{displayUnread > 99 ? '99+' : displayUnread}</Text>
+            </View>
+          )}
+        </View>
+        <Text style={[styles.tabText, { color }]}>{label}</Text>
+      </Pressable>
+    );
+  });
+
+  // eb30ee1 CustomTabBar.js: Android uses an unblurred row inside a themed clipping layer.
   return (
     <Animated.View style={[styles.dockPositioner, { transform: [{ translateY: slideAnim }] }]}>
-      <View style={[styles.shadowLayer, { shadowColor: palette.dockShadow }, Platform.OS === 'android' && styles.androidNoShadow]}>
-        <View style={[styles.glassClipping, { borderColor: palette.dockBorder, backgroundColor: Platform.OS === 'android' ? palette.dockBackground : 'transparent' }]}>
-          
-          <TabContainer {...tabContainerProps}>
-            {state.routes.map((route, index) => {
-              const { options } = descriptors[route.key]!;
-              const isFocused = state.index === index;
-              
-              // 👇 核心修复：使用了可选链操作符，并增加了 router 保底机制
-              const onPress = () => {
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                const event = navigation?.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
-                if (!isFocused && (!event || !event.defaultPrevented)) {
-                  // 如果点的是“首页”，强制跳转到 '/'，其他页面跳转到对应的名字
-                  if (route.name === 'index') {
-                    router.navigate('/');
-                  } else {
-                    router.navigate(`/${route.name}`);
-                  }
-                }
-              };
-
-              let iconName: ComponentProps<typeof Ionicons>['name'];
-              switch (route.name) {
-                case 'chat': iconName = isFocused ? 'chatbubble-ellipses' : 'chatbubble-ellipses-outline'; break;
-                case 'index': iconName = isFocused ? 'home' : 'home-outline'; break;
-                case 'space': iconName = isFocused ? 'planet' : 'planet-outline'; break;
-                case 'profile': iconName = isFocused ? 'person' : 'person-outline'; break;
-                default: iconName = 'ellipse';
-              }
-              return (
-                <Pressable key={route.key} onPress={onPress} style={({ pressed }) => [styles.tabItem, { opacity: pressed ? 0.4 : 1 }]}>
-                  <View style={styles.iconContainer}>
-                    <Ionicons name={iconName} size={24} color={isFocused ? palette.primary : palette.textSecondary} />
-                    {route.name === 'chat' && displayUnread > 0 && (
-                      <View style={[styles.badge, { borderColor: Platform.OS === 'ios' ? (isDark ? '#1C1C1E' : '#FFF') : palette.dockBackground }]}>
-                        <Text style={styles.badgeText}>{displayUnread > 99 ? '99+' : displayUnread}</Text>
-                      </View>
-                    )}
-                  </View>
-                  <Text style={[styles.tabText, { color: isFocused ? palette.primary : palette.textSecondary }]}>{options.title}</Text>
-                </Pressable>
-              );
-            })}
-          </TabContainer>
-
+      <View style={[styles.shadowLayer, { shadowColor: palette.dockShadow }, android && styles.androidNoShadow]}>
+        <View style={[styles.glassClipping, { borderColor: palette.dockBorder, backgroundColor: android ? palette.dockBackground : 'transparent' }]}>
+          {iPhone ? (
+            <GlassSurface dark={isDark} radius={32} style={styles.blurView}>{tabs}</GlassSurface>
+          ) : iOS ? (
+            <BlurView tint={isDark ? 'dark' : 'light'} intensity={100} style={styles.blurView}>{tabs}</BlurView>
+          ) : (
+            <View style={[styles.blurView, { backgroundColor: isDark ? ANDROID_GLASS_MATERIAL_DARK : ANDROID_GLASS_MATERIAL_LIGHT }]}>
+              {tabs}
+            </View>
+          )}
         </View>
       </View>
     </Animated.View>
   );
 }
 
+const legacyDockBottom = { ios: 34, android: 24 };
+
 const styles = StyleSheet.create({
-  dockPositioner: { position: 'absolute', bottom: Platform.OS === 'ios' ? 34 : 24, left: 32, right: 32, height: 64 },
+  dockPositioner: { position: 'absolute', bottom: Platform.OS === 'ios' ? legacyDockBottom.ios : legacyDockBottom.android, left: 32, right: 32, height: 64 },
   shadowLayer: { flex: 1, borderRadius: 32, shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.15, shadowRadius: 24 },
   androidNoShadow: { elevation: 0 },
   glassClipping: { flex: 1, borderRadius: 32, overflow: 'hidden', borderWidth: 1.5 },

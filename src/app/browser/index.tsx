@@ -1,18 +1,18 @@
 // --- START OF FILE src/app/browser/index.tsx ---
-import React, { useRef, useState, useMemo, useCallback, useEffect } from 'react';
-import { View, StyleSheet, TouchableOpacity, Text, TextInput, Keyboard, Platform, LayoutAnimation, UIManager, Alert, Animated } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import type { ComponentProps } from 'react';
+import React, { useRef, useState, useMemo, useCallback, useEffect, type ComponentProps, type ComponentRef } from 'react';
+import { View, StyleSheet, Text, Keyboard, Platform, UIManager, Alert, Animated, TextInput, useWindowDimensions } from 'react-native';
+import { BlurTargetView } from 'expo-blur';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { HistoryNavigation } from '../../hooks/browser/watchHistoryLogic';
 import type { PendingResumeTask } from '../../context/BrowserSessionContext';
 import type { SniffedMedia } from '../../types/browser';
 import type { BrowserParams } from '../../types/navigation';
 import { WebView } from 'react-native-webview';
-import { Ionicons } from '@expo/vector-icons';
+import SemanticIcon from '../../components/ui/SemanticIcon';
 import { useLocalSearchParams, router } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import { useAppTheme } from '../../context/ThemeContext';
-import { useBrowserSession } from '../../context/BrowserSessionContext';
+import { useBrowserSession, useBrowserSettings } from '../../context/BrowserSessionContext';
 import { useCinema } from '../../hooks/useCinema';
 import { useAuth } from '../../hooks/useAuth';
 
@@ -22,8 +22,6 @@ import { useBrowserSniffer } from '../../hooks/browser/useBrowserSniffer';
 import { useAdBlocker } from '../../hooks/browser/useAdBlocker';
 import { useBrowserProgress } from '../../hooks/browser/useBrowserProgress';
 import { useBrowserNavigation } from '../../hooks/browser/useBrowserNavigation';
-// 🎬 视频观看历史（V1）：按 owner 隔离的观看记录 + 续播决策
-import { useWatchHistory } from '../../hooks/browser/useWatchHistory';
 import {
   buildMediaKey,
   buildRecordKey,
@@ -39,11 +37,15 @@ import {
 // 🧩 UI 弹窗组件（阶段 4 抽离）
 import BrowserMenuModal from '../../components/browser/BrowserMenuModal';
 import SniffedMediaModal from '../../components/browser/SniffedMediaModal';
+import BrowserGlassChrome from '../../components/browser/BrowserGlassChrome';
+import { browserChromeColors, browserChromeMetrics, browserPageGeometry } from '../../components/browser/browserDesign';
+import { browserViewportTop } from '../../components/browser/browserViewport';
+import { getDeviceLayout } from '../../components/ui/adaptiveLayout';
+import BrowserStartPage from '../../components/browser/BrowserStartPage';
 
 // 🌐 常量与注入脚本（阶段 1 抽离）
 import { MOBILE_USER_AGENT, DESKTOP_USER_AGENT, isSafeUrl } from '../../constants/browser';
 import { buildBeforeLoadScript, AD_DOM_WATCHER_SCRIPT } from '../../scripts/browser';
-import { SPRING } from '../../constants/motion';
 import { haptic } from '../../constants/haptics';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -56,46 +58,60 @@ type BrowserWebViewProps = ComponentProps<typeof WebView>;
 type HandoffState = 'idle' | 'sniffing' | 'matched' | 'ambiguous' | 'failed';
 
 export default function BrowserScreen() {
-  const { isDark, colors: palette } = useAppTheme();
-  const { user, authEpoch } = useAuth()!; // BrowserScreen mounts below AuthProvider.
-  const params = useLocalSearchParams<BrowserParams & { targetUrl?: string }>();
+  const { isDark } = useAppTheme();
+  const palette = browserChromeColors[isDark ? 'dark' : 'light'];
+  const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const geometry = browserPageGeometry(getDeviceLayout(width, height), insets);
+  const { user, authEpoch } = useAuth()!;
+  const params = useLocalSearchParams<BrowserParams & { targetUrl?: string; restore?: string }>();
   const { loadUrl, emitCommand } = useCinema()!; // BrowserScreen mounts below CinemaProvider.
   const {
     pendingUrl, pendingSeq, consumePendingUrl,
     pendingResume, updatePendingResumeStatus,
     lastUrl, rememberUrl,
   } = useBrowserSession();
+  const { pendingSettings, pendingSettingsSeq, consumePendingSettings, reportBrowserSettings } = useBrowserSettings();
 
-  // 🌐 起始网址优先级：显式参数 > 上次访问网址 > 默认首页
-  //    ⚠️ 仅首次挂载生效（useState 惰性初始化），后续切换走 injectUrl
-  //    🐞 修复「冷启动不恢复上次网址」：
-  //       lastUrl 由 BrowserSessionProvider 异步从 AsyncStorage 读取，
-  //       首帧渲染时仍为 null，而 useBrowserNavigation 内部用 useState(startUrl)
-  //       惰性初始化，之后 lastUrl 水合完成也不会再同步 → 恢复功能形同虚设。
-  //       这里用 ref 记录「是否已应用过起始网址」，等 lastUrl 就绪后补一次注入。
-  const startUrl = params.targetUrl || lastUrl || 'https://www.bing.com';
-  const startUrlAppliedRef = useRef(!!params.targetUrl);
+  // 普通打开停留在起始页。换片返回可恢复上次网址，显式导航优先。
+  const restoreLastUrl = params.restore === '1';
+  const canRestore = restoreLastUrl && !pendingUrl && !pendingResume;
+  const startUrl = params.targetUrl || (canRestore ? lastUrl : null) || '';
+  const startUrlAppliedRef = useRef(!!startUrl);
   const webViewRef = useRef<WebView<unknown> | null>(null);
+  const addressInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
+  const [bookmarkEntryEpoch, setBookmarkEntryEpoch] = useState<number | null>(null);
+  const blurTargetRef = useRef<ComponentRef<typeof View> | null>(null);
 
+  // The three top controls stay fixed. iOS uses the native scroll-view inset,
+  // so its content can scroll THROUGH the inset behind the glass. Android has
+  // no native contentInset prop: adapt the viewport top from actual WebView
+  // scroll events, without modifying third-party DOM or remounting WebView.
+  const addressReserve = geometry.top + browserChromeMetrics.addressBar.height + 12;
+  const [androidScrollY, setAndroidScrollY] = useState(0);
+  const androidInset = browserViewportTop(addressReserve, androidScrollY);
+  const iosContentInset = useMemo(() => ({ top: addressReserve, left: 0, bottom: 0, right: 0 }), [addressReserve]);
+  // Explicit structural event type: WebView's installed declaration may expose an untyped onScroll.
+  const onWebScroll = useCallback(({ nativeEvent }: { nativeEvent: { contentOffset: { y: number } } }) => {
+    if (Platform.OS === 'ios') return;
+    const y = nativeEvent.contentOffset.y;
+    if (!Number.isFinite(y)) return;
+    // Once fully underneath the toolbar, further scrolling does not re-render.
+    setAndroidScrollY(Math.min(addressReserve, Math.max(0, Math.round(y))));
+  }, [addressReserve]);
+  const lastStartedUrl = useRef<string | null>(null);
   // 🗂️ 菜单 / 🎬 嗅探弹窗的 UI 状态与动画
   const [menuVisible, setMenuVisible] = useState(false);
-  const [menuAnim] = useState(() => new Animated.Value(0));
   const [pickerVisible, setPickerVisible] = useState(false);
-  const [pickerAnim] = useState(() => new Animated.Value(0));
-  const [pickerExpanded, setPickerExpanded] = useState(false); // false=半屏50% / true=全屏92%
-  const pickerExpandedRef = useRef(false);
 
   const openMenu = useCallback(() => {
     haptic.light();
     setMenuVisible(true);
-    Animated.spring(menuAnim, { toValue: 1, ...SPRING.bouncy, useNativeDriver: true }).start();
-  }, [menuAnim]);
+  }, []);
 
   const closeMenu = useCallback(() => {
-    Animated.timing(menuAnim, { toValue: 0, duration: 150, useNativeDriver: true }).start(({ finished }) => {
-      if (finished) setMenuVisible(false);
-    });
-  }, [menuAnim]);
+    setMenuVisible(false);
+  }, []);
 
   // 🕘 历史记录 + 🏷️ 书签收藏（阶段 2）
   //    🆔 B1-C：传入当前 userId，实现按账号隔离
@@ -103,10 +119,6 @@ export default function BrowserScreen() {
     historyList, addHistory,
     bookmarksList, toggleBookmark, isBookmarked,
   } = useBrowserHistory(user?.id ?? null, authEpoch);
-
-  // 🎬 视频观看历史（V1）：仅用于菜单计数
-  //    ⚠️ 写入由影院页的 useWatchProgressRecorder 负责，本页只读
-  const { watchList } = useWatchHistory(user?.id ?? null, authEpoch);
 
   // 🎬 视频嗅探核心（阶段 3）
   //    🔇 静默嗅探：未命中时零反馈；命中时由 onMediaFound 自动弹出选择播放源窗口
@@ -195,7 +207,7 @@ export default function BrowserScreen() {
 
   // 🛡️ 广告拦截域（阶段 5）
   const {
-    isAdBlockEnabled, blockedAdCount, bumpBlockedAdCount,
+    isAdBlockEnabled, bumpBlockedAdCount,
     handleShouldStartLoad, runAdCleanup, toggleAdBlock,
   } = useAdBlocker(webViewRef);
 
@@ -204,7 +216,7 @@ export default function BrowserScreen() {
     currentUrl, inputUrl, setInputUrl, canGoBack, canGoForward,
     isDesktopMode, actualLoadedUrl, actualLoadedTitle, recordLoadedPage,
     handleSubmitUrl, handleGoBack, handleGoForward, handleClose,
-    toggleDesktopMode, handleNavigationStateChange, injectUrl, goCinema,
+    toggleDesktopMode, handleNavigationStateChange, updateNavigationAvailability, injectUrl, goCinema,
   } = useBrowserNavigation({
     startUrl,
     webViewRef,
@@ -367,6 +379,7 @@ export default function BrowserScreen() {
       consumePendingUrl();
       return;
     }
+    startUrlAppliedRef.current = true;
     injectUrl(pendingUrl);
     consumePendingUrl();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- consumePendingUrl / clearSniffedMedia 为稳定引用
@@ -377,7 +390,7 @@ export default function BrowserScreen() {
   //    且尚未应用过起始网址，则把上次网址注入 WebView。
   //    ⚠️ 只在「首次」补一次，避免用户已手动导航后被强行拉回。
   useEffect(() => {
-    if (startUrlAppliedRef.current) return;
+    if (startUrlAppliedRef.current || !restoreLastUrl) return;
     if (!lastUrl) return;
     if (params.targetUrl) return;
     // 🛡️ 历史导航优先：存在待加载的历史目标页时，绝不用 lastUrl 覆盖它。
@@ -385,7 +398,7 @@ export default function BrowserScreen() {
     if (pendingUrl || pendingResume) return;
     startUrlAppliedRef.current = true;
     injectUrl(lastUrl);
-  }, [lastUrl, params.targetUrl, pendingUrl, pendingResume, injectUrl]);
+  }, [lastUrl, params.targetUrl, pendingUrl, pendingResume, injectUrl, restoreLastUrl]);
 
   // 📊 加载进度条（阶段 5）：加载完成后注入广告清理 + 写入历史
   //    ⚠️ 回调内读取 actualLoadedUrl.current，故不放入依赖数组（ref 引用恒定）
@@ -450,10 +463,78 @@ export default function BrowserScreen() {
   const { progressOpacity, progressWidth, handleLoadStart, handleLoadProgress, handleLoadEnd } =
     useBrowserProgress();
 
+  // Stable source identity: typing, scroll, native back/forward and glass UI
+  // state must not cause another load of the last explicitly submitted URI.
+  const webSource = useMemo(() => ({ uri: currentUrl }), [currentUrl]);
+  const onNativeLoadStart = useCallback<NonNullable<BrowserWebViewProps['onLoadStart']>>((event) => {
+    const native = event.nativeEvent;
+    updateNavigationAvailability(native);
+    if (native.url !== lastStartedUrl.current) {
+      lastStartedUrl.current = native.url;
+      setAndroidScrollY(0);
+    }
+    handleLoadStart();
+  }, [handleLoadStart, updateNavigationAvailability]);
+  const onNativeLoadProgress = useCallback<NonNullable<BrowserWebViewProps['onLoadProgress']>>((event) => {
+    updateNavigationAvailability(event.nativeEvent);
+    handleLoadProgress(event);
+  }, [handleLoadProgress, updateNavigationAvailability]);
+  const onNativeLoadEnd = useCallback<NonNullable<BrowserWebViewProps['onLoadEnd']>>((event) => {
+    updateNavigationAvailability(event.nativeEvent);
+    handleLoadEnd(event);
+  }, [handleLoadEnd, updateNavigationAvailability]);
+  const hasNavigated = isSafeUrl(currentUrl);
+  const addingBookmark = !hasNavigated && bookmarkEntryEpoch === authEpoch;
+  const saveBookmark = useCallback(async (url: string | null, title?: string) => {
+    if (!url || !isSafeUrl(url)) {
+      Alert.alert('无法收藏', '仅支持收藏 HTTPS 安全链接。');
+      return;
+    }
+    if (isBookmarked(url)) {
+      Alert.alert('提示', '该网址已在收藏夹中');
+      return;
+    }
+    const result = await toggleBookmark(url, title);
+    if (!result.ok) {
+      Alert.alert('无法收藏', '请确认已登录并输入有效的 HTTPS 地址。');
+      return;
+    }
+    haptic.success();
+    Alert.alert('收藏成功', '已添加到书签列表');
+  }, [isBookmarked, toggleBookmark]);
+
+  const handleStartPageOpenUrl = useCallback((url: string) => {
+    haptic.light();
+    setBookmarkEntryEpoch(null);
+    startUrlAppliedRef.current = true;
+    injectUrl(url);
+  }, [injectUrl]);
+  const handleStartPageAddBookmark = useCallback(() => {
+    haptic.light();
+    setBookmarkEntryEpoch(authEpoch);
+    addressInputRef.current?.focus();
+  }, [authEpoch]);
+  const cancelBookmarkEntry = useCallback(() => {
+    setBookmarkEntryEpoch(null);
+    setInputUrl('');
+    Keyboard.dismiss();
+  }, [setInputUrl]);
+  const submitAddress = useCallback(() => {
+    const address = inputUrl.trim();
+    if (addingBookmark) {
+      if (isSafeUrl(address)) cancelBookmarkEntry();
+      void saveBookmark(address);
+      return;
+    }
+    if (address) startUrlAppliedRef.current = true;
+    handleSubmitUrl();
+  }, [addingBookmark, inputUrl, saveBookmark, cancelBookmarkEntry, handleSubmitUrl]);
+
   // 🧩 注入脚本装配（阶段 1）：isDesktopMode 变化时才重建
   const runBeforeLoad = useMemo(() => buildBeforeLoadScript({ isDesktopMode }), [isDesktopMode]);
 
   // 📨 WebView 消息分流：AD_BLOCKED 留在编排层，其余交由 useBrowserSniffer
+  //    §4：不再注入滚动监听脚本（固定工具栏无需感知滚动偏移）。
   const onMessage = useCallback<NonNullable<BrowserWebViewProps['onMessage']>>(
     (event) => {
       try {
@@ -475,11 +556,8 @@ export default function BrowserScreen() {
   //    ⚠️ 仅在真正嗅探到片源时由 onMediaFound 触发，空列表不再打开
   const openPicker = useCallback(() => {
     haptic.light();
-    pickerExpandedRef.current = false;
-    setPickerExpanded(false);
     setPickerVisible(true);
-    Animated.spring(pickerAnim, { toValue: 1, ...SPRING.bouncy, useNativeDriver: true }).start();
-  }, [pickerAnim]);
+  }, []);
 
   // 🔗 将 openPicker 挂到 ref，供嗅探 Hook 的 onMediaFound 回调调用
   useEffect(() => {
@@ -487,28 +565,8 @@ export default function BrowserScreen() {
   }, [openPicker]);
 
   const closePicker = useCallback(() => {
-    Animated.timing(pickerAnim, { toValue: 0, duration: 150, useNativeDriver: true }).start(({ finished }) => {
-      if (finished) {
-        setPickerVisible(false);
-        pickerExpandedRef.current = false;
-        setPickerExpanded(false);
-      }
-    });
-  }, [pickerAnim]);
-
-  // 📐 展开 / 收起嗅探弹窗（半屏 50% ⇄ 全屏 92%）
-  const setPickerExpandedState = useCallback((expanded: boolean) => {
-    if (pickerExpandedRef.current === expanded) return;
-    pickerExpandedRef.current = expanded;
-    haptic.light();
-    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-    setPickerExpanded(expanded);
+    setPickerVisible(false);
   }, []);
-
-  const togglePickerExpanded = useCallback(
-    () => setPickerExpandedState(!pickerExpandedRef.current),
-    [setPickerExpandedState]
-  );
 
   // 🔍 嗅探按钮：有源直接开菜单；无源则静默深度扫描（命中后由 onMediaFound 自动弹窗）
   const handleSniffPress = useCallback(() => {
@@ -516,8 +574,12 @@ export default function BrowserScreen() {
       openPicker();
       return;
     }
-    triggerManualSniff(webViewRef);
+    if (webViewRef.current) triggerManualSniff(webViewRef);
   }, [sniffedMediaList.length, triggerManualSniff, openPicker]);
+
+  const handleDetectAgain = useCallback(() => {
+    if (webViewRef.current) triggerManualSniff(webViewRef);
+  }, [triggerManualSniff]);
 
   // ▶ 启动影院：支持传入指定片源 URL（默认取列表首项）
   //    📺 同时把当前网页 URL 一起传给影院（用户无感）：
@@ -621,246 +683,229 @@ export default function BrowserScreen() {
     router.push('/browser/watch-history');
   }, [closeMenu]);
 
-  const handleSaveBookmark = useCallback(async () => {
+  // ⚙️ 浏览器设置入口（设计源 117:1103 / 144:785 / 169:935 / 172:1071 / 173:1207 / 174:1343）
+  //    R4 / R3-10 缺陷修复：旧实现直接 openMenu() 把主菜单当设置页。
+  //    现改为跳转真实独立设置路由 /browser/settings（见 src/app/browser/settings.tsx）。
+  const handleOpenSettings = useCallback(() => {
     haptic.light();
-    // ⚠️ ref 引用恒定，不放入依赖数组
-    const targetUrl = actualLoadedUrl.current;
-    // 🏷️ 直接使用网页自带标题，不做任何自定义命名（空标题时书签页只显示网址）
-    const targetTitle = actualLoadedTitle.current;
-    // 🔒 仅允许保存 https:// 安全链接（拒绝 http:// 与非法协议）
-    if (!isSafeUrl(targetUrl)) {
-      Alert.alert('无法收藏', '仅支持收藏 HTTPS 安全链接。');
-      closeMenu();
-      return;
-    }
-    if (isBookmarked(targetUrl)) {
-      Alert.alert('提示', '该网址已在收藏夹中');
-      closeMenu();
-      return;
-    }
-    const result = await toggleBookmark(targetUrl!, targetTitle);
-    if (!result.ok) {
-      Alert.alert('无法收藏', '仅支持收藏 HTTPS 安全链接。');
-      closeMenu();
-      return;
-    }
-    haptic.success();
-    Alert.alert('收藏成功', '已添加到书签列表');
     closeMenu();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- actualLoadedUrl 为 ref，引用恒定
-  }, [isBookmarked, toggleBookmark, closeMenu]);
-
-  const handleReload = useCallback(() => {
-    closeMenu();
-    webViewRef.current?.reload();
+    router.push('/browser/settings');
   }, [closeMenu]);
 
+  // ⚙️ 消费设置页交接的期望状态（R4 / R3-10）
+  //    ⚠️ toggleAdBlock / toggleDesktopMode 都是「翻转」语义（非幂等），
+  //       因此必须仅在期望值与当前真实值不同时才调用，避免重复翻转导致状态漂移。
+  useEffect(() => {
+    if (!pendingSettings) return;
+    const next = consumePendingSettings();
+    if (!next) return;
+    if (typeof next.adBlockEnabled === 'boolean' && next.adBlockEnabled !== isAdBlockEnabled) {
+      toggleAdBlock();
+    }
+    if (typeof next.desktopMode === 'boolean' && next.desktopMode !== isDesktopMode) {
+      toggleDesktopMode();
+    }
+  }, [pendingSettings, pendingSettingsSeq, consumePendingSettings, isAdBlockEnabled, isDesktopMode, toggleAdBlock, toggleDesktopMode]);
+
+  // ⚙️ 回写当前真实设置到上下文镜像（供设置页渲染开关初值）
+  useEffect(() => {
+    reportBrowserSettings({ adBlockEnabled: isAdBlockEnabled, desktopMode: isDesktopMode });
+  }, [isAdBlockEnabled, isDesktopMode, reportBrowserSettings]);
+
+  const handleSaveBookmark = useCallback(() => {
+    closeMenu();
+    if (!hasNavigated) {
+      handleStartPageAddBookmark();
+      return;
+    }
+    haptic.light();
+    void saveBookmark(actualLoadedUrl.current, actualLoadedTitle.current);
+  }, [closeMenu, hasNavigated, handleStartPageAddBookmark, saveBookmark, actualLoadedUrl, actualLoadedTitle]);
+
+  const handleReload = useCallback(() => {
+    webViewRef.current?.reload();
+  }, []);
+
+  // 🚨 P0 Android 原生闪退隔离：Android 上不再用 BlurTargetView 包裹原生 WebView。
+  //    Chromium 的 RenderNode 一旦被纳入 blur 采样链，会与 Skia/Vulkan 合成冲突
+  //    （SIGTRAP libwebviewchromium.so WebViewFunctor::drawVk / SIGSEGV libhwui.so）。
+  //    iOS 保持 BlurTargetView 不变（Liquid Glass 采样路径）。
+  const ContentContainer = Platform.OS === 'android' ? View : BlurTargetView;
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: palette.background }]} edges={['top', 'bottom']}>
-      <View style={[styles.navBar, { borderBottomColor: palette.separator }]}>
-        <View style={[styles.urlInputContainer, { backgroundColor: palette.card, borderColor: palette.cardBorder }]}>
-          <Ionicons name="search" size={16} color={palette.textSecondary} style={{ marginRight: 8 }} />
-          <TextInput
-            style={[styles.urlInput, { color: palette.textPrimary }]}
-            value={inputUrl}
-            onChangeText={setInputUrl}
-            onSubmitEditing={handleSubmitUrl}
-            returnKeyType="go"
-            selectTextOnFocus
-            autoCapitalize="none"
-            placeholder="搜索在线电影或输入直链"
-            placeholderTextColor={palette.textSecondary}
-          />
-        </View>
-        <TouchableOpacity style={styles.closeBtn} onPress={handleClose}>
-          <Text style={[styles.closeText, { color: palette.primary }]}>取消</Text>
-        </TouchableOpacity>
-      </View>
+    <View style={[styles.container, { backgroundColor: palette.canvas }]}>
+      <ContentContainer ref={Platform.OS === 'android' ? undefined : blurTargetRef} style={styles.container}>
+        {hasNavigated ? (
+          <View style={styles.webContainer}>
+            <Animated.View
+              pointerEvents="none"
+              style={[styles.progressBarTrack, { top: geometry.top + 48, opacity: progressOpacity, backgroundColor: palette.divider }]}
+            >
+              <Animated.View style={[styles.progressBarFill, { width: progressWidth, backgroundColor: palette.accent }]} />
+            </Animated.View>
 
-      <View style={styles.webContainer}>
-        <Animated.View
-          pointerEvents="none"
-          style={[styles.progressBarTrack, { opacity: progressOpacity, backgroundColor: palette.separator }]}
-        >
-          <Animated.View style={[styles.progressBarFill, { width: progressWidth }]} />
-        </Animated.View>
-
-        {/* 🎬 续播交接状态条（故障 B4）：让用户明确知道程序正在做什么，
-            避免「只看到网页、不知道在自动嗅探 / 匹配 / 失败」。
-            ⚠️ 非弹窗式：pointerEvents="none"，不拦截触摸、不遮挡操作。 */}
-        {resumeHandoff !== 'idle' && (
-          <View
-            pointerEvents="none"
-            style={[
-              styles.resumeBanner,
-              {
-                backgroundColor:
-                  resumeHandoff === 'failed'
-                    ? 'rgba(255,59,48,0.92)'
-                    : resumeHandoff === 'ambiguous'
-                      ? 'rgba(255,149,0,0.92)'
-                      : 'rgba(0,122,255,0.92)',
-              },
-            ]}
-          >
-            <Ionicons
-              name={
-                resumeHandoff === 'failed'
-                  ? 'alert-circle'
-                  : resumeHandoff === 'ambiguous'
-                    ? 'hand-left'
+            {/* 🎬 续播交接状态条（故障 B4）：让用户明确知道程序正在做什么，
+                避免「只看到网页、不知道在自动嗅探 / 匹配 / 失败」。
+                ⚠️ 非弹窗式：pointerEvents="none"，不拦截触摸、不遮挡操作。 */}
+            {resumeHandoff !== 'idle' && (
+              <View
+                pointerEvents="none"
+                style={[
+                  styles.resumeBanner,
+                  {
+                    top: geometry.top + 52,
+                    backgroundColor:
+                      resumeHandoff === 'failed'
+                        ? 'rgba(255,59,48,0.92)'
+                        : resumeHandoff === 'ambiguous'
+                          ? 'rgba(255,149,0,0.92)'
+                          : 'rgba(0,122,255,0.92)',
+                  },
+                ]}
+              >
+                <SemanticIcon name={resumeHandoff === 'sniffing' ? 'sync' : 'circlePlay'} size={14} color="#FFFFFF" />
+                <Text style={styles.resumeBannerText} numberOfLines={2}>
+                  {resumeHandoff === 'sniffing'
+                    ? '正在自动检测视频源…'
                     : resumeHandoff === 'matched'
-                      ? 'checkmark-circle'
-                      : 'sync'
-              }
-              size={14}
-              color="#FFFFFF"
-              style={{ marginRight: 6 }}
+                      ? '已匹配到上次观看的视频，正在进入影院…'
+                      : resumeHandoff === 'ambiguous'
+                        ? '检测到多个片源，无法确定上次观看的那一个，可点嗅探按钮重试'
+                        : '未自动找到上次的视频，可点嗅探按钮重试'}
+                </Text>
+              </View>
+            )}
+            <WebView<unknown>
+              ref={webViewRef}
+              source={webSource}
+              style={[styles.webview, Platform.OS !== 'ios' && { marginTop: androidInset }]}
+              contentInset={Platform.OS === 'ios' ? iosContentInset : undefined}
+              automaticallyAdjustContentInsets={false}
+              contentInsetAdjustmentBehavior="never"
+              onScroll={Platform.OS !== 'ios' ? onWebScroll : undefined}
+              originWhitelist={['https://*', 'about:*']}
+              javaScriptEnabled={true}
+              // 🔒 M-4：禁止 WebView 读取本地文件系统，阻断 file:// 越权读取沙箱数据
+              allowFileAccess={false}
+              // 🔒 M-4：禁止 file:// 页面发起跨域请求（Android 上该开关默认可能为 true）
+              allowUniversalAccessFromFileURLs={false}
+              // 🔒 M-4：禁止 file:// 页面读取其他 file:// 资源
+              allowFileAccessFromFileURLs={false}
+              setSupportMultipleWindows={false}
+              contentMode={isDesktopMode ? 'desktop' : 'mobile'}
+              allowsBackForwardNavigationGestures={true}
+              injectedJavaScriptBeforeContentLoaded={runBeforeLoad}
+              injectedJavaScript={AD_DOM_WATCHER_SCRIPT}
+              onMessage={onMessage}
+              onShouldStartLoadWithRequest={handleShouldStartLoad}
+              // 🔄 原生下拉刷新 + iOS 弹性滑动
+              pullToRefreshEnabled={true}
+              bounces={true}
+              onNavigationStateChange={handleNavigationStateChange}
+              onLoadStart={onNativeLoadStart}
+              onLoadProgress={onNativeLoadProgress}
+              onLoad={handleLoadFinish}
+              onLoadEnd={onNativeLoadEnd}
+              allowsInlineMediaPlayback={true}
+              mediaPlaybackRequiresUserAction={false}
+              scalesPageToFit={isDesktopMode}
+              setBuiltInZoomControls={isDesktopMode}
+              userAgent={isDesktopMode ? DESKTOP_USER_AGENT : MOBILE_USER_AGENT}
             />
-            <Text style={styles.resumeBannerText} numberOfLines={2}>
-              {resumeHandoff === 'sniffing'
-                ? '正在自动检测视频源…'
-                : resumeHandoff === 'matched'
-                  ? '已匹配到上次观看的视频，正在进入影院…'
-                  : resumeHandoff === 'ambiguous'
-                    ? '检测到多个片源，无法确定上次观看的那一个，可点嗅探按钮重试'
-                    : '未自动找到上次的视频，可点嗅探按钮重试'}
-            </Text>
           </View>
+        ) : (
+          <BrowserStartPage
+            dark={isDark}
+            bookmarks={bookmarksList}
+            history={historyList}
+            onOpenUrl={handleStartPageOpenUrl}
+            onOpenBookmarks={handleOpenBookmarks}
+            onOpenHistory={handleOpenHistory}
+            onAddBookmark={handleStartPageAddBookmark}
+          />
         )}
-        <WebView<unknown>
-          ref={webViewRef}
-          source={{ uri: currentUrl }}
-          style={styles.webview}
-          originWhitelist={['https://*', 'about:*']}
-          javaScriptEnabled={true}
-          // 🔒 M-4：禁止 WebView 读取本地文件系统，阻断 file:// 越权读取沙箱数据
-          allowFileAccess={false}
-          // 🔒 M-4：禁止 file:// 页面发起跨域请求（Android 上该开关默认可能为 true）
-          allowUniversalAccessFromFileURLs={false}
-          // 🔒 M-4：禁止 file:// 页面读取其他 file:// 资源
-          allowFileAccessFromFileURLs={false}
-          setSupportMultipleWindows={false}
-          contentMode={isDesktopMode ? 'desktop' : 'mobile'}
-          allowsBackForwardNavigationGestures={true}
-          injectedJavaScriptBeforeContentLoaded={runBeforeLoad}
-          injectedJavaScript={AD_DOM_WATCHER_SCRIPT}
-          onMessage={onMessage}
-          onShouldStartLoadWithRequest={handleShouldStartLoad}
-          // 🔄 原生下拉刷新 + iOS 弹性滑动
-          pullToRefreshEnabled={true}
-          bounces={true}
-          onNavigationStateChange={handleNavigationStateChange}
-          onLoadStart={handleLoadStart}
-          onLoadProgress={handleLoadProgress}
-          onLoad={handleLoadFinish}
-          onLoadEnd={handleLoadEnd}
-          allowsInlineMediaPlayback={true}
-          mediaPlaybackRequiresUserAction={false}
-          scalesPageToFit={isDesktopMode}
-          setBuiltInZoomControls={isDesktopMode}
-          userAgent={isDesktopMode ? DESKTOP_USER_AGENT : MOBILE_USER_AGENT}
-        />
-      </View>
+      </ContentContainer>
 
-      <View style={[styles.bottomBar, { backgroundColor: palette.background, borderTopColor: palette.separator }]}>
-        <TouchableOpacity style={styles.bottomBtn} onPress={handleGoBack}>
-          <Ionicons name="chevron-back" size={26} color={canGoBack ? palette.primary : palette.textSecondary} />
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.bottomBtn} onPress={handleGoForward} disabled={!canGoForward}>
-          <Ionicons name="chevron-forward" size={26} color={canGoForward ? palette.primary : palette.separator} />
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.bottomBtn} onPress={handleSniffPress}>
-          <Ionicons name={isSniffing ? 'scan' : 'scan-outline'} size={24} color={isSniffing ? palette.primary : palette.success} />
-          {sniffedMediaList.length > 0 && (
-            <View style={styles.sniffBadge}>
-              <Text style={styles.sniffBadgeText}>{sniffedMediaList.length}</Text>
-            </View>
-          )}
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.bottomBtn} onPress={openMenu}>
-          <Ionicons name="menu" size={28} color={palette.textPrimary} />
-        </TouchableOpacity>
-      </View>
+      {/* 🌐 悬浮玻璃控制层（设计源 117:402 / 114:405 / 164:662）：
+          全屏 WebView 之上叠加顶栏（关闭 / 地址 / 设置）与底栏导航工具栏。
+          所有状态与业务回调由本页注入，组件本身只负责展示。 */}
+      <BrowserGlassChrome
+        dark={isDark}
+        blurTarget={blurTargetRef}
+        addressValue={inputUrl}
+        addressInputRef={addressInputRef}
+        addingBookmark={addingBookmark}
+        onCancelBookmark={cancelBookmarkEntry}
+        onAddressChange={setInputUrl}
+        onAddressSubmit={submitAddress}
+        onReload={handleReload}
+        onClose={handleClose}
+        onOpenSettings={handleOpenSettings}
+        onGoBack={handleGoBack}
+        canGoBack={canGoBack}
+        onGoForward={handleGoForward}
+        canGoForward={canGoForward}
+        onSniff={handleSniffPress}
+        isSniffing={isSniffing}
+        sniffCount={sniffedMediaList.length}
+        onOpenMenu={openMenu}
+      />
 
       {/* 🗂️ 浏览器主菜单（历史/书签已拆为独立页，菜单仅保留入口） */}
+      {/* 🗂️ 更多菜单悬浮玻璃弹层（设计源 117:508 256×192 r20）：
+          仅保留设计源中的 4 项（添加书签 / 浏览历史 / 书签 / 观看历史）。
+          电脑版 / 广告拦截位于独立设置页，刷新位于地址栏。 */}
       <BrowserMenuModal
         visible={menuVisible}
         onRequestClose={closeMenu}
         isDark={isDark}
-        palette={palette}
-        menuAnim={menuAnim}
-        isDesktopMode={isDesktopMode}
-        onToggleDesktopMode={toggleDesktopMode}
+        blurTarget={blurTargetRef}
         onSaveBookmark={handleSaveBookmark}
-        onReload={handleReload}
-        isAdBlockEnabled={isAdBlockEnabled}
-        blockedAdCount={blockedAdCount}
-        onToggleAdBlock={toggleAdBlock}
-        bookmarksList={bookmarksList}
-        historyList={historyList}
-        watchHistoryList={watchList}
         onOpenBookmarks={handleOpenBookmarks}
         onOpenHistory={handleOpenHistory}
         onOpenWatchHistory={handleOpenWatchHistory}
       />
 
-      {/* 🎬 多视频源选择 Bottom Sheet（阶段 4 抽离至 SniffedMediaModal） */}
+      {/* 🎬 视频嗅探悬浮玻璃弹层（设计源 164:662 338×252 r20） */}
       <SniffedMediaModal
         visible={pickerVisible}
         onRequestClose={closePicker}
         isDark={isDark}
-        palette={palette}
-        pickerAnim={pickerAnim}
+        blurTarget={blurTargetRef}
         sniffedMediaList={sniffedMediaList}
         filteredMediaList={filteredMediaList}
         filterFormat={filterFormat}
         onFilterChange={setFilterFormat}
         formatCounts={formatCounts}
-        pickerExpanded={pickerExpanded}
-        onToggleExpanded={togglePickerExpanded}
-        onExpand={() => setPickerExpandedState(true)}
-        onCollapse={() => setPickerExpandedState(false)}
+        onDetectAgain={handleDetectAgain}
+        isSniffing={isSniffing}
         onClear={handleClearSniffedMedia}
         onPlay={handleLaunchCinema}
         onCopy={handleCopyMediaUrl}
         onRemove={removeMediaItem}
       />
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  navBar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
-  urlInputContainer: { flex: 1, flexDirection: 'row', alignItems: 'center', height: 40, borderRadius: 10, paddingHorizontal: 12, borderWidth: 1 },
-  urlInput: { flex: 1, fontSize: 16, height: '100%' },
-  closeBtn: { marginLeft: 12, paddingVertical: 8 },
-  closeText: { fontSize: 16, fontWeight: '500' },
-  webContainer: { flex: 1, position: 'relative' },
+  webContainer: { flex: 1, position: 'relative', overflow: 'hidden' },
   webview: { flex: 1, backgroundColor: 'transparent' },
   progressBarTrack: { position: 'absolute', top: 0, left: 0, right: 0, height: 2, zIndex: 20, overflow: 'hidden' },
-  progressBarFill: { height: 2, backgroundColor: '#FF2D55' },
+  progressBarFill: { height: 2 },
   // 🎬 续播交接状态条（故障 B4）：悬浮在网页顶部，不拦截触摸
   resumeBanner: {
     position: 'absolute',
-    top: 8,
     left: 12,
     right: 12,
     zIndex: 30,
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 6,
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 10,
   },
   resumeBannerText: { flex: 1, fontSize: 12, fontWeight: '600', color: '#FFFFFF' },
-  bottomBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', height: 50, paddingHorizontal: 24, borderTopWidth: StyleSheet.hairlineWidth },
-  bottomBtn: { padding: 8 },
-  // 🔢 嗅探按钮角标（静默提示数量，不挡屏）
-  sniffBadge: { position: 'absolute', top: 2, right: 0, minWidth: 16, height: 16, borderRadius: 8, paddingHorizontal: 4, backgroundColor: '#FF2D55', alignItems: 'center', justifyContent: 'center' },
-  sniffBadgeText: { fontSize: 10, fontWeight: '700', color: '#FFFFFF' },
 });
 // --- END OF FILE src/app/browser/index.tsx ---

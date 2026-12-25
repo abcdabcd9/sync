@@ -1,12 +1,8 @@
 // --- START OF FILE src/app/browser/watch-history.tsx ---
-import type { ListRenderItem } from '@shopify/flash-list';
 import type { WatchRecord } from '../../hooks/browser/watchHistoryLogic';
 import { useCallback } from 'react';
-import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
-import { FlashList } from '@shopify/flash-list';
+import { Alert } from 'react-native';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useBrowserSession } from '../../context/BrowserSessionContext';
 import { useAuth } from '../../hooks/useAuth';
@@ -22,6 +18,12 @@ import {
   shouldResume,
 } from '../../hooks/browser/watchHistoryLogic';
 import EmptyState from '../../components/ui/EmptyState';
+import SemanticIcon from '../../components/ui/SemanticIcon';
+import BrowserPageFrame from '../../components/browser/BrowserPageFrame';
+import BrowserRecordList, {
+  BrowserRecordRow, groupBrowserRecordsByDate,
+} from '../../components/browser/BrowserRecordList';
+import { browserChromeColors } from '../../components/browser/browserDesign';
 import { haptic } from '../../constants/haptics';
 
 /**
@@ -40,7 +42,9 @@ import { haptic } from '../../constants/haptics';
  *      由浏览器导航层识别为直链视频并进入影院（与手动输入直链行为一致）。
  */
 export default function WatchHistoryScreen() {
-  const { colors } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const colors = browserChromeColors[isDark ? 'dark' : 'light'];
+  const { origin } = useLocalSearchParams<{ origin?: string }>();
   const { user, authEpoch } = useAuth()!; // The browser routes have an AuthProvider.
   const { watchList, deleteWatchRecord, clearWatchHistory } = useWatchHistory(
     user?.id ?? null,
@@ -56,7 +60,7 @@ export default function WatchHistoryScreen() {
   //         - 仅直链（无 pageUrl）→ PLAY_AND_SEEK 但标记 unverified，由影院页
   //           在播放失败时回退（不无限等待，超时自动作废）
   const handleResume = useCallback(
-    (item: WatchRecord) => {
+    (item: WatchRecord, leaveHistory: () => void = () => router.back()) => {
       if (!item) return;
       // 本页没有实时候选列表，因此 candidates 传空：
       //   - 有 pageUrl → NAVIGATE_TO_PAGE（Case B，回原页重新嗅探）
@@ -85,7 +89,7 @@ export default function WatchHistoryScreen() {
         episodeLabel: item.episodeLabel,
       });
       setPendingUrl(target);
-      router.back();
+      leaveHistory();
     },
     [setPendingUrl, setPendingResume]
   );
@@ -106,164 +110,41 @@ export default function WatchHistoryScreen() {
     ]);
   }, [clearWatchHistory]);
 
-  const renderItem: ListRenderItem<WatchRecord> = ({ item }) => {
-    const ratio = computeProgressRatio(item.positionMillis, item.durationMillis);
-    const resumable = shouldResume(item);
-    const hasDuration = item.durationMillis > 0;
-    return (
-      <View style={[styles.row, { borderBottomColor: colors.separator }]}>
-        <TouchableOpacity
-          style={styles.rowContent}
-          onPress={() => handleResume(item)}
-          activeOpacity={0.7}
-        >
-          <View style={styles.textGroup}>
-            <Text style={[styles.title, { color: colors.textPrimary }]} numberOfLines={1}>
-              {item.title || item.domain || '未知视频'}
-            </Text>
-            <View style={styles.metaRow}>
-              {item.domain ? (
-                <Text style={[styles.meta, { color: colors.textSecondary }]} numberOfLines={1}>
-                  {item.domain}
-                </Text>
-              ) : null}
-              {item.episodeLabel ? (
-                <Text style={[styles.meta, { color: colors.textSecondary }]} numberOfLines={1}>
-                  · {item.episodeLabel}
-                </Text>
-              ) : null}
-            </View>
-            <Text style={[styles.time, { color: colors.textSecondary }]} numberOfLines={1}>
-              {formatWatchTime(item.lastWatchedAt)}
-            </Text>
-
-            {/* 📊 进度条：仅在有时长时展示 */}
-            {hasDuration ? (
-              <View style={styles.progressWrap}>
-                <View style={[styles.progressTrack, { backgroundColor: colors.separator }]}>
-                  <View
-                    style={[
-                      styles.progressFill,
-                      {
-                        width: `${Math.round(ratio * 100)}%`,
-                        backgroundColor: item.completed ? colors.textSecondary : colors.primary,
-                      },
-                    ]}
-                  />
-                </View>
-                <Text style={[styles.progressText, { color: colors.textSecondary }]}>
-                  {formatDuration(item.positionMillis)} / {formatDuration(item.durationMillis)}
-                </Text>
-              </View>
-            ) : (
-              <Text style={[styles.progressText, { color: colors.textSecondary }]}>
-                {formatDuration(item.positionMillis)}
-              </Text>
-            )}
-          </View>
-
-          <View style={styles.rightGroup}>
-            <Ionicons
-              name={resumable ? 'play-circle' : 'refresh-circle'}
-              size={26}
-              color={resumable ? colors.primary : colors.textSecondary}
-            />
-            <Text style={[styles.actionHint, { color: colors.textSecondary }]}>
-              {resumable ? '续播' : item.completed ? '已看完' : '重播'}
-            </Text>
-          </View>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.deleteBtn} onPress={() => handleDelete(item.id)}>
-          <Ionicons name="close-circle-outline" size={20} color={colors.textSecondary} />
-        </TouchableOpacity>
-      </View>
-    );
-  };
 
   return (
-    <SafeAreaView
-      style={[styles.root, { backgroundColor: colors.background }]}
-      edges={['top', 'bottom']}
+    <BrowserPageFrame
+      dark={isDark}
+      title="观看历史"
+      onBack={() => router.back()}
+      onClear={handleClear}
+      clearDisabled={watchList.length === 0}
     >
-      <View style={styles.navBar}>
-        <TouchableOpacity style={styles.backBtn} onPress={() => router.back()} activeOpacity={0.7}>
-          <Ionicons name="chevron-back" size={24} color={colors.primary} />
-        </TouchableOpacity>
-        <Text style={[styles.navTitle, { color: colors.textPrimary }]}>视频观看历史</Text>
-        <TouchableOpacity
-          style={styles.clearBtn}
-          onPress={handleClear}
-          disabled={watchList.length === 0}
-          activeOpacity={0.7}
-        >
-          <Ionicons
-            name="trash-bin-outline"
-            size={16}
-            color={watchList.length === 0 ? colors.separator : colors.primary}
-          />
-          <Text
-            style={[
-              styles.clearText,
-              { color: watchList.length === 0 ? colors.separator : colors.primary },
-            ]}
-          >
-            清空
-          </Text>
-        </TouchableOpacity>
-      </View>
-
-      {watchList.length === 0 ? (
-        <EmptyState
-          icon="🎬"
-          title="暂无观看记录"
-          subtitle="在浏览器中播放视频后，会自动记录进度并支持续播"
-        />
-      ) : (
-        <FlashList
-          data={watchList}
-          renderItem={renderItem}
-          keyExtractor={(item) => item.id}
-          {...{ estimatedItemSize: 96 }}
-          contentContainerStyle={styles.listContent}
-          showsVerticalScrollIndicator={false}
-        />
-      )}
-    </SafeAreaView>
+      <BrowserRecordList
+        colors={colors}
+        sections={groupBrowserRecordsByDate(watchList, (item) => item.lastWatchedAt)}
+        keyExtractor={(item) => item.id}
+        empty={<EmptyState iconView={<SemanticIcon name="cinema" size={48} color={colors.secondaryText} />} title="暂无观看记录" subtitle="在浏览器中播放视频后，会自动记录进度并支持续播" />}
+        renderRow={(item) => {
+          const title = item.title || item.domain || '未知视频';
+          const hasDuration = item.durationMillis > 0;
+          const position = formatDuration(item.positionMillis);
+          const action = shouldResume(item) ? '续播' : '重播';
+          return (
+            <BrowserRecordRow
+              colors={colors}
+              title={title}
+              subtitle={item.episodeLabel || item.domain || formatWatchTime(item.lastWatchedAt)}
+              detail={hasDuration ? `${position} / ${formatDuration(item.durationMillis)}` : position}
+              actionLabel={`${action} ${title}，${formatWatchTime(item.lastWatchedAt)}`}
+              onPress={() => handleResume(item, origin === 'cinema-home' ? () => router.replace('/browser') : undefined)}
+              onDelete={() => handleDelete(item.id)}
+              progress={hasDuration ? computeProgressRatio(item.positionMillis, item.durationMillis) : undefined}
+              completed={item.completed}
+              tall
+            />
+          );
+        }}
+      />
+    </BrowserPageFrame>
   );
 }
-
-const styles = StyleSheet.create({
-  root: { flex: 1 },
-  navBar: {
-    height: 50,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 12,
-  },
-  backBtn: { padding: 4, marginRight: 4 },
-  navTitle: { flex: 1, fontSize: 20, fontWeight: '700', letterSpacing: -0.3 },
-  clearBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 4 },
-  clearText: { fontSize: 14, fontWeight: '600' },
-  listContent: { paddingHorizontal: 16, paddingBottom: 40 },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 12,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  rowContent: { flex: 1, flexDirection: 'row', alignItems: 'center' },
-  textGroup: { flex: 1, marginRight: 10 },
-  title: { fontSize: 15, fontWeight: '600' },
-  metaRow: { flexDirection: 'row', alignItems: 'center', marginTop: 3 },
-  meta: { fontSize: 12 },
-  time: { fontSize: 12, marginTop: 3, fontVariant: ['tabular-nums'] },
-  progressWrap: { marginTop: 8 },
-  progressTrack: { height: 3, borderRadius: 2, overflow: 'hidden' },
-  progressFill: { height: 3, borderRadius: 2 },
-  progressText: { fontSize: 11, marginTop: 4, fontVariant: ['tabular-nums'] },
-  rightGroup: { alignItems: 'center', justifyContent: 'center', width: 56 },
-  actionHint: { fontSize: 10, marginTop: 2 },
-  deleteBtn: { padding: 8, marginLeft: 4 },
-});
-// --- END OF FILE src/app/browser/watch-history.tsx ---

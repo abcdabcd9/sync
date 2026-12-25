@@ -5,16 +5,18 @@ import { useAppTheme } from '../../context/ThemeContext';
 // 空状态：图标 + 标题 + 副标题 + 可选按钮
 interface EmptyStateProps {
   icon?: ReactNode;
+  /** Semantic icons render outside Text; other existing consumers are unchanged. */
+  iconView?: ReactNode;
   title: ReactNode;
   subtitle?: ReactNode;
   action?: ReactNode;
 }
 
-export default function EmptyState({ icon = '📭', title, subtitle, action }: EmptyStateProps) {
+export default function EmptyState({ icon = '📭', iconView, title, subtitle, action }: EmptyStateProps) {
   const { colors } = useAppTheme();
   return (
     <View style={styles.wrap}>
-      <Text style={styles.icon}>{icon}</Text>
+      {iconView ? <View style={styles.iconView}>{iconView}</View> : <Text style={styles.icon}>{icon}</Text>}
       <Text style={[styles.title, { color: colors.textPrimary }]}>{title}</Text>
       {subtitle ? (
         <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
@@ -35,6 +37,7 @@ const styles = StyleSheet.create({
     paddingVertical: 60,
   },
   icon: { fontSize: 48, marginBottom: 16 },
+  iconView: { marginBottom: 16, alignItems: 'center', justifyContent: 'center' },
   title: { fontSize: 17, fontWeight: '600', textAlign: 'center' },
   subtitle: {
     fontSize: 14,

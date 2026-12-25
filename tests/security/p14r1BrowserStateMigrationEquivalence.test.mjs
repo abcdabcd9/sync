@@ -966,6 +966,7 @@ function mountProvider(opts) {
     consumerRt,
     get ctx() { return liveCtx(() => consumerCtx); },
     get providerValue() { return ctxValue; },
+    get settings() { return element.props.children[0]?.props.value; },
     // 推进异步 effect（hydrate 等）→ settle 重渲染 → 再同步消费者。
     // 必须循环：effect 内 await 完成后 setState 会 scheduleRender，
     // settle 执行重渲染产生新 value，最后再让消费者读到新 value。
@@ -1788,3 +1789,57 @@ process.stdout.write(JSON.stringify({ snap: snapCtx(m) }));
   );
 });
 // --- END OF FILE tests/security/p14r1BrowserStateMigrationEquivalence.test.mjs ---
+
+
+test('R4 browser settings merge rapid changes and consume the batch exactly once', () => {
+  const after = runInSandbox(buildSandbox('after', 'context'), `${CONTEXT_PRELUDE}
+globalThis.__AUTH__ = null;
+const mounted = mountProvider({ userId: 'owner-a', authEpoch: 1 });
+await mounted.flush();
+const settings = mounted.settings;
+settings.setPendingSettings({ desktopMode: true });
+settings.setPendingSettings({ adBlockEnabled: false });
+const pending = settings.consumePendingSettings();
+const repeat = settings.consumePendingSettings();
+await mounted.flush();
+process.stdout.write(JSON.stringify({ pending, repeat, pendingAfter: mounted.settings.pendingSettings }));
+`);
+  assert.deepEqual(after, {
+    pending: { desktopMode: true, adBlockEnabled: false },
+    repeat: null,
+    pendingAfter: null,
+  });
+});
+
+test('R4 browser settings discard pending and delayed callbacks from earlier owners and epochs', () => {
+  const after = runInSandbox(buildSandbox('after', 'context'), `${CONTEXT_PRELUDE}
+globalThis.__AUTH__ = null;
+const mounted = mountProvider({ userId: 'owner-a', authEpoch: 1 });
+await mounted.flush();
+const old = mounted.settings;
+old.setPendingSettings({ desktopMode: true });
+old.reportBrowserSettings({ desktopMode: true, adBlockEnabled: false });
+await mounted.flush();
+mounted.rerenderProvider({ userId: 'owner-b', authEpoch: 2 });
+await mounted.flush();
+old.setPendingSettings({ adBlockEnabled: false });
+old.reportBrowserSettings({ desktopMode: true, adBlockEnabled: false });
+await mounted.flush();
+const otherOwnerPending = mounted.settings.consumePendingSettings();
+const otherOwnerMode = mounted.settings.currentDesktopMode;
+mounted.rerenderProvider({ userId: 'owner-a', authEpoch: 3 });
+await mounted.flush();
+old.setPendingSettings({ desktopMode: true });
+await mounted.flush();
+process.stdout.write(JSON.stringify({
+  otherOwnerPending,
+  otherOwnerMode,
+  sameOwnerNewEpoch: mounted.settings.consumePendingSettings(),
+}));
+`);
+  assert.deepEqual(after, {
+    otherOwnerPending: null,
+    otherOwnerMode: false,
+    sameOwnerNewEpoch: null,
+  });
+});

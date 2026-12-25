@@ -1,0 +1,611 @@
+import React, { useRef, useState, type ComponentRef, type RefObject } from 'react';
+import {
+  Animated,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import GlassSurface from '../ui/GlassSurface';
+import SemanticIcon from '../ui/SemanticIcon';
+import { glassControlColors, glassControlType, typeStyle } from '../ui/glassControls';
+import { useSharedTypography } from '../ui/sharedTypography';
+import { formatEpisodeChipLabel } from './EpisodeDrawer';
+import PlaybackSpeedButton from './PlaybackSpeedButton';
+import { fullscreenGeometry } from './cinemaFullscreenDesign';
+
+export interface CinemaFullscreenControlsProps {
+  dark?: boolean;
+  position: number;
+  duration: number;
+  buffered?: number;
+  playing: boolean;
+  mediaTitle: string;
+  episodeLabel: string;
+  syncLabel: string;
+  connected: boolean;
+  rate: number;
+  opacity?: Animated.Value;
+  interactive?: boolean;
+  episodePanelOpen?: boolean;
+  onBack: () => void;
+  onTogglePlay: () => void;
+  onSeek?: (seconds: number) => void;
+  onScrubStart?: () => void;
+  onScrubPreview?: (seconds: number) => void;
+  onScrubEnd?: (seconds: number) => void;
+  onScrubCancel?: () => void;
+  onNextEpisode: () => void;
+  onResync: () => void;
+  onOpenDanmakuInput: () => void;
+  onSpeedPressIn: () => void;
+  onSpeedPressOut: () => void;
+  onSpeedPressCancel: () => void;
+  onOpenSpeed: () => void;
+  onOpenInvite: () => void;
+  onOpenEpisodes: () => void;
+  onOpenMore: () => void;
+  onChangeMedia: () => void;
+  onExitFullscreen: () => void;
+  blurTarget?: RefObject<ComponentRef<typeof View> | null>;
+}
+
+function formatClock(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '00:00';
+  const total = Math.floor(seconds);
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+/**
+ * 全屏播放器控制层（Figma `03 · 全屏播放器`：`84:418` Phone 横屏 / `111:966` Tablet 横屏）。
+ * - 顶栏：返回玻璃圆钮（短按退全屏 / 长按换片）+ 影片名称与集数独立图层 + 同步状态点；右侧共享玻璃胶囊（同步 + 邀请）
+ * - 底栏：左右时间 + 3px 进度/缓冲条 + 10px 拇指（幂等 scrubGrantedRef 保护）
+ * - 底部 4 组 Liquid Glass 胶囊：播放/下一集、发送弹幕、倍速/选集/更多、退出全屏
+ */
+export default function CinemaFullscreenControls({
+  dark = true,
+  position,
+  duration,
+  buffered,
+  playing,
+  mediaTitle,
+  episodeLabel,
+  syncLabel,
+  connected,
+  rate,
+  opacity,
+  interactive = true,
+  episodePanelOpen = false,
+  onBack,
+  onTogglePlay,
+  onSeek,
+  onScrubStart,
+  onScrubPreview,
+  onScrubEnd,
+  onScrubCancel,
+  onNextEpisode,
+  onResync,
+  onOpenDanmakuInput,
+  onSpeedPressIn,
+  onSpeedPressOut,
+  onSpeedPressCancel,
+  onOpenSpeed,
+  onOpenInvite,
+  onOpenEpisodes,
+  onOpenMore,
+  onChangeMedia,
+  onExitFullscreen,
+  blurTarget,
+}: CinemaFullscreenControlsProps) {
+  const palette = dark ? glassControlColors.dark : glassControlColors.light;
+  const type = useSharedTypography();
+  const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const geo = fullscreenGeometry(width, height);
+
+  const [trackWidth, setTrackWidth] = useState(0);
+  const trackPageX = useRef(0);
+  const scrubGrantedRef = useRef(false);
+
+  const hasDuration = Number.isFinite(duration) && duration > 0;
+  const progress = hasDuration ? Math.min(Math.max(position / duration, 0), 1) : 0;
+  const bufferedProgress =
+    hasDuration && buffered != null && Number.isFinite(buffered)
+      ? Math.min(Math.max(buffered / duration, progress), 1)
+      : progress;
+
+  const seekTimeAt = (pageX: number) =>
+    trackWidth > 0 ? Math.min(Math.max((pageX - trackPageX.current) / trackWidth, 0), 1) * duration : 0;
+
+  const sideInset = Math.max(geo.edge, insets.left + 12, insets.right + 12);
+  const topInset = Math.max(geo.headerTop, insets.top + 8);
+  const bottomInset = Math.max(geo.actionsBottom, insets.bottom + 12);
+  const chipNum = formatEpisodeChipLabel(episodeLabel, 0);
+  const displayEpisode = episodeLabel?.trim() || `第${chipNum}集`;
+  const thumbOffset = trackWidth > 0 ? Math.max(0, Math.min(trackWidth - 10, trackWidth * progress - 5)) : 0;
+
+  return (
+    <Animated.View
+      testID="fullscreen-controls"
+      pointerEvents={interactive ? 'box-none' : 'none'}
+      importantForAccessibility={interactive ? 'auto' : 'no-hide-descendants'}
+      style={[
+        StyleSheet.absoluteFill,
+        styles.overlay,
+        opacity ? { opacity } : null,
+      ]}
+    >
+      {/* 上下微渐变衬底，保证任何明亮画面下文字与图标可读 */}
+      <LinearGradient
+        pointerEvents="none"
+        colors={['rgba(0,0,0,0.58)', 'rgba(0,0,0,0)']}
+        style={styles.topScrim}
+      />
+      <LinearGradient
+        pointerEvents="none"
+        colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.68)']}
+        style={styles.bottomScrim}
+      />
+
+      {/* 顶栏 */}
+      <View
+        style={[
+          styles.topBar,
+          { top: topInset, left: sideInset, right: sideInset },
+        ]}
+      >
+        <View style={styles.topLeft}>
+          <Pressable
+            onPress={onBack}
+            onLongPress={onChangeMedia}
+            accessibilityRole="button"
+            accessibilityLabel="退出全屏"
+            accessibilityHint="长按返回浏览器换片"
+            accessibilityActions={[{ name: 'changeMedia', label: '返回浏览器换片' }]}
+            onAccessibilityAction={({ nativeEvent }) => {
+              if (nativeEvent.actionName === 'changeMedia') onChangeMedia();
+            }}
+            style={({ pressed }) => [pressed && styles.pressed]}
+          >
+            <GlassSurface dark radius={20} blurTarget={blurTarget} style={styles.circleBtn}>
+              <SemanticIcon name="chevronBack" size={20} color="#f5f5f7" />
+            </GlassSurface>
+          </Pressable>
+
+          <View style={styles.titleBlock}>
+            <View style={styles.titleRow}>
+              <Text
+                numberOfLines={1}
+                style={[
+                  typeStyle(glassControlType.fullscreenMediaTitle),
+                  type('700'),
+                  styles.mediaTitle,
+                ]}
+              >
+                {mediaTitle}
+              </Text>
+              <Text
+                numberOfLines={1}
+                style={[
+                  typeStyle(glassControlType.fullscreenEpisodeLabel),
+                  type('700'),
+                  styles.episodeTitle,
+                ]}
+              >
+                {displayEpisode}
+              </Text>
+            </View>
+            <View style={styles.syncRow}>
+              <View
+                style={[
+                  styles.syncDot,
+                  { backgroundColor: connected ? '#34c759' : '#8e8e93' },
+                ]}
+              />
+              <Text
+                numberOfLines={1}
+                style={[
+                  typeStyle(glassControlType.fullscreenSyncLabel),
+                  type('400'),
+                  styles.syncText,
+                ]}
+              >
+                {syncLabel}
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        <GlassSurface dark radius={20} blurTarget={blurTarget} style={styles.headerActionsPill}>
+          <Pressable
+            onPress={onResync}
+            accessibilityRole="button"
+            accessibilityLabel="重新同步"
+            style={({ pressed }) => [styles.pillIconBtn, pressed && styles.pressed]}
+          >
+            <SemanticIcon name="sync" size={20} color="#f5f5f7" />
+          </Pressable>
+          <Pressable
+            onPress={onOpenInvite}
+            accessibilityRole="button"
+            accessibilityLabel="邀请好友"
+            style={({ pressed }) => [styles.pillIconBtn, pressed && styles.pressed]}
+          >
+            <SemanticIcon name="invitePerson" size={20} color="#f5f5f7" />
+          </Pressable>
+        </GlassSurface>
+      </View>
+
+      {/* 底栏：进度条 + 4 组玻璃控制胶囊 */}
+      <View
+        style={[
+          styles.bottomArea,
+          { left: sideInset, right: sideInset, bottom: bottomInset },
+        ]}
+      >
+        <View style={styles.timeRow}>
+          <Text style={[typeStyle(glassControlType.fullscreenTime), type('400'), styles.timeText]}>
+            {formatClock(position)}
+          </Text>
+          {!episodePanelOpen && (
+            <Text style={[typeStyle(glassControlType.fullscreenTime), type('400'), styles.timeText]}>
+              {formatClock(duration)}
+            </Text>
+          )}
+        </View>
+
+        {/* 全屏进度条（幂等 scrubGrantedRef） */}
+        <View
+          style={styles.trackTouch}
+          accessible
+          accessibilityRole="adjustable"
+          accessibilityLabel="播放进度"
+          accessibilityValue={{
+            min: 0,
+            max: Math.round(duration),
+            now: Math.round(position),
+          }}
+          accessibilityActions={[
+            { name: 'increment', label: '快进 10 秒' },
+            { name: 'decrement', label: '快退 10 秒' },
+          ]}
+          onAccessibilityAction={({ nativeEvent: { actionName } }) => {
+            if (!hasDuration || !onSeek) return;
+            if (actionName === 'increment' || actionName === 'decrement') {
+              onSeek(Math.max(0, Math.min(duration, position + (actionName === 'increment' ? 10 : -10))));
+            }
+          }}
+          onLayout={({ nativeEvent }) => {
+            setTrackWidth(nativeEvent.layout.width);
+          }}
+          onStartShouldSetResponder={() => hasDuration}
+          onMoveShouldSetResponder={() => hasDuration}
+          onResponderGrant={({ nativeEvent }) => {
+            if (!hasDuration || trackWidth <= 0) return;
+            if (scrubGrantedRef.current) return;
+            scrubGrantedRef.current = true;
+            trackPageX.current = nativeEvent.pageX - nativeEvent.locationX;
+            onScrubStart?.();
+            onScrubPreview?.(seekTimeAt(nativeEvent.pageX));
+          }}
+          onResponderMove={({ nativeEvent }) => {
+            if (!scrubGrantedRef.current || !hasDuration || trackWidth <= 0) return;
+            onScrubPreview?.(seekTimeAt(nativeEvent.pageX));
+          }}
+          onResponderRelease={({ nativeEvent }) => {
+            if (!scrubGrantedRef.current) return;
+            scrubGrantedRef.current = false;
+            const target = seekTimeAt(nativeEvent.pageX);
+            if (onScrubEnd) onScrubEnd(target);
+            else onSeek?.(target);
+          }}
+          onResponderTerminate={() => {
+            if (!scrubGrantedRef.current) return;
+            scrubGrantedRef.current = false;
+            onScrubCancel?.();
+          }}
+          onResponderTerminationRequest={() => false}
+        >
+          <View
+            pointerEvents="none"
+            style={[
+              styles.trackBar,
+              { backgroundColor: palette.progressTrackFullscreen || 'rgba(255,255,255,0.22)' },
+            ]}
+          >
+            <View
+              style={[
+                styles.trackFill,
+                {
+                  width: `${Math.round(bufferedProgress * 100)}%`,
+                  backgroundColor: palette.progressBufferedFullscreen || 'rgba(255,255,255,0.38)',
+                },
+              ]}
+            />
+            <View
+              style={[
+                styles.trackFill,
+                {
+                  width: `${Math.round(progress * 100)}%`,
+                  backgroundColor: palette.progressWatchedFullscreen || '#f5f5f7',
+                },
+              ]}
+            />
+          </View>
+          {trackWidth > 0 && (
+            <View
+              pointerEvents="none"
+              style={[
+                styles.thumb,
+                {
+                  left: thumbOffset,
+                  backgroundColor: palette.progressThumbFullscreen || '#ffffff',
+                },
+              ]}
+            />
+          )}
+        </View>
+
+        {/* 底部控制行 */}
+        <View style={styles.actionsRow}>
+          <View style={styles.actionsLeft}>
+            <GlassSurface dark radius={20} blurTarget={blurTarget} style={styles.playbackPill}>
+              <Pressable
+                onPress={onTogglePlay}
+                accessibilityRole="button"
+                accessibilityLabel={playing ? '暂停' : '播放'}
+                style={({ pressed }) => [styles.pillIconBtn, pressed && styles.pressed]}
+              >
+                <SemanticIcon name={playing ? 'pause' : 'play'} size={19} color="#f5f5f7" />
+              </Pressable>
+              <Pressable
+                onPress={onNextEpisode}
+                accessibilityRole="button"
+                accessibilityLabel="下一集"
+                style={({ pressed }) => [styles.pillIconBtn, pressed && styles.pressed]}
+              >
+                <SemanticIcon name="skipForward" size={19} color="#f5f5f7" />
+              </Pressable>
+            </GlassSurface>
+
+            <Pressable
+              onPress={onOpenDanmakuInput}
+              accessibilityRole="button"
+              accessibilityLabel="发送弹幕"
+              style={({ pressed }) => [pressed && styles.pressed]}
+            >
+              <GlassSurface
+                dark
+                radius={20}
+                blurTarget={blurTarget}
+                style={[styles.danmakuPill, { width: geo.danmakuWidth }]}
+              >
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    typeStyle(glassControlType.fullscreenDanmuPlaceholder),
+                    type('400'),
+                    styles.danmakuPlaceholder,
+                  ]}
+                >
+                  发送弹幕
+                </Text>
+              </GlassSurface>
+            </Pressable>
+          </View>
+
+          <View style={styles.actionsRight}>
+            <GlassSurface dark radius={20} blurTarget={blurTarget} style={styles.toolsPill}>
+              <PlaybackSpeedButton
+                testID="fullscreen-speed-btn"
+                accessibilityLabel={`播放倍速，当前 ${rate} 倍`}
+                accessibilityHint="短按选择倍速，长按临时 2 倍速"
+                onSpeedPressIn={onSpeedPressIn}
+                onSpeedPressOut={onSpeedPressOut}
+                onSpeedPressCancel={onSpeedPressCancel}
+                onActivate={onOpenSpeed}
+                style={styles.pillIconBtn}
+              >
+                <SemanticIcon
+                  name="speed"
+                  size={20}
+                  color={rate !== 1 ? '#409cff' : '#f5f5f7'}
+                />
+              </PlaybackSpeedButton>
+
+              <Pressable
+                onPress={onOpenEpisodes}
+                accessibilityRole="button"
+                accessibilityLabel="全部选集"
+                style={({ pressed }) => [styles.pillIconBtn, pressed && styles.pressed]}
+              >
+                <SemanticIcon name="list" size={20} color="#f5f5f7" />
+              </Pressable>
+
+              <Pressable
+                onPress={onOpenMore}
+                accessibilityRole="button"
+                accessibilityLabel="更多设置"
+                style={({ pressed }) => [styles.pillIconBtn, pressed && styles.pressed]}
+              >
+                <SemanticIcon name="ellipsis" size={20} color="#f5f5f7" />
+              </Pressable>
+            </GlassSurface>
+
+            <Pressable
+              onPress={onExitFullscreen}
+              accessibilityRole="button"
+              accessibilityLabel="退出全屏"
+              style={({ pressed }) => [pressed && styles.pressed]}
+            >
+              <GlassSurface dark radius={20} blurTarget={blurTarget} style={styles.circleBtn}>
+                <SemanticIcon name="contract" size={20} color="#f5f5f7" />
+              </GlassSurface>
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    </Animated.View>
+  );
+}
+
+const styles = StyleSheet.create({
+  overlay: {
+    zIndex: 25,
+  },
+  pressed: { opacity: 0.68 },
+  topScrim: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 112,
+  },
+  bottomScrim: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    height: 148,
+  },
+  topBar: {
+    position: 'absolute',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 16,
+  },
+  topLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+  },
+  circleBtn: {
+    width: 40,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  titleBlock: {
+    flex: 1,
+    gap: 3,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 10,
+  },
+  mediaTitle: {
+    color: '#f5f5f7',
+    flexShrink: 1,
+  },
+  episodeTitle: {
+    color: '#f5f5f7',
+    flexShrink: 0,
+  },
+  syncRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  syncDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+  },
+  syncText: {
+    color: '#d1d1d6',
+  },
+  headerActionsPill: {
+    width: 100,
+    height: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-evenly',
+  },
+  bottomArea: {
+    position: 'absolute',
+    gap: 10,
+  },
+  timeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  timeText: {
+    color: '#e5e5ea',
+  },
+  trackTouch: {
+    height: 22,
+    justifyContent: 'center',
+  },
+  trackBar: {
+    height: 3,
+    borderRadius: 1.5,
+    overflow: 'hidden',
+  },
+  trackFill: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    borderRadius: 1.5,
+  },
+  thumb: {
+    position: 'absolute',
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    top: 6,
+  },
+  actionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  actionsLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  actionsRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  playbackPill: {
+    width: 100,
+    height: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-evenly',
+  },
+  danmakuPill: {
+    height: 40,
+    paddingHorizontal: 18,
+    justifyContent: 'center',
+  },
+  danmakuPlaceholder: {
+    color: '#d1d1d6',
+  },
+  toolsPill: {
+    width: 150,
+    height: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-evenly',
+  },
+  pillIconBtn: {
+    width: 44,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});

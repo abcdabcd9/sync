@@ -1,17 +1,18 @@
 // --- START OF FILE src/app/browser/bookmarks.tsx ---
-import type { ListRenderItem } from '@shopify/flash-list';
-import type { Bookmark } from '../../types/browser';
 import { useCallback } from 'react';
-import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Alert } from 'react-native';
 import { router } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
-import { FlashList } from '@shopify/flash-list';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useBrowserSession } from '../../context/BrowserSessionContext';
 import { useAuth } from '../../hooks/useAuth';
 import { useBrowserHistory } from '../../hooks/browser/useBrowserHistory';
 import EmptyState from '../../components/ui/EmptyState';
+import SemanticIcon from '../../components/ui/SemanticIcon';
+import BrowserPageFrame from '../../components/browser/BrowserPageFrame';
+import BrowserRecordList, {
+  BrowserRecordRow,
+} from '../../components/browser/BrowserRecordList';
+import { browserChromeColors } from '../../components/browser/browserDesign';
 import { haptic } from '../../constants/haptics';
 import { ellipsisMiddle, isSafeUrl } from '../../constants/browser';
 
@@ -23,7 +24,8 @@ import { ellipsisMiddle, isSafeUrl } from '../../constants/browser';
 //    · 副行：缩小版网址
 //    · 无标题时：主行留空，只显示缩小版网址，整体垂直居中、左对齐
 export default function BrowserBookmarks() {
-  const { colors } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const colors = browserChromeColors[isDark ? 'dark' : 'light'];
   const { user, authEpoch } = useAuth()!; // Browser routes are mounted inside AuthProvider.
   // 🆔 B1-C：按账号隔离读取书签
   // 🛡️ 14-03：传入 authEpoch，使旧会话（A→B→A）的迟到回调失效。
@@ -49,82 +51,24 @@ export default function BrowserBookmarks() {
     [removeBookmark]
   );
 
-  const renderItem: ListRenderItem<Bookmark> = ({ item }) => {
-    const { url, title } = item;
-    const hasTitle = typeof title === 'string' && title.length > 0;
-    return (
-      <View style={[styles.row, { borderBottomColor: colors.separator }]}>
-        <TouchableOpacity style={styles.rowContent} onPress={() => handleLoad(url)} activeOpacity={0.7}>
-          <Ionicons name="globe-outline" size={20} color={colors.textSecondary} style={styles.globe} />
-          <View style={styles.textBox}>
-            {/* 主行：网页自带标题；无标题时不渲染，网址自然垂直居中 */}
-            {hasTitle && (
-              <Text style={[styles.siteName, { color: colors.textPrimary }]} numberOfLines={1}>
-                {title}
-              </Text>
-            )}
-            {/* 副行：缩小版网址 */}
-            <Text
-              style={[
-                styles.urlSub,
-                { color: hasTitle ? colors.textSecondary : colors.textPrimary },
-                !hasTitle && styles.urlSubSolo,
-              ]}
-              numberOfLines={1}
-            >
-              {ellipsisMiddle(url, 30, 14)}
-            </Text>
-          </View>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.deleteBtn} onPress={() => handleDelete(url)}>
-          <Ionicons name="trash-outline" size={20} color={colors.primary} />
-        </TouchableOpacity>
-      </View>
-    );
-  };
 
   return (
-    <SafeAreaView style={[styles.root, { backgroundColor: colors.background }]} edges={['top', 'bottom']}>
-      <View style={styles.navBar}>
-        <Text style={[styles.navTitle, { color: colors.textPrimary }]}>书签</Text>
-      </View>
-
-      {bookmarksList.length === 0 ? (
-        <EmptyState icon="🏷️" title="暂无收藏" subtitle="在浏览器菜单中收藏喜欢的网址" />
-      ) : (
-        <FlashList
-          data={bookmarksList}
-          renderItem={renderItem}
-          keyExtractor={(item) => item.url}
-          {...{ estimatedItemSize: 56 }}
-          contentContainerStyle={styles.listContent}
-          showsVerticalScrollIndicator={false}
-        />
-      )}
-    </SafeAreaView>
+    <BrowserPageFrame dark={isDark} title="书签" onBack={() => router.back()}>
+      <BrowserRecordList
+        colors={colors}
+        sections={bookmarksList.length ? [{ title: '全部书签', data: bookmarksList }] : []}
+        keyExtractor={(item) => item.url}
+        empty={<EmptyState iconView={<SemanticIcon name="bookmark" size={48} color={colors.secondaryText} />} title="暂无收藏" subtitle="在浏览器菜单中收藏喜欢的网址" />}
+        renderRow={(item) => (
+          <BrowserRecordRow
+            colors={colors}
+            title={item.title}
+            subtitle={ellipsisMiddle(item.url, 30, 14)}
+            onPress={() => handleLoad(item.url)}
+            onDelete={() => handleDelete(item.url)}
+          />
+        )}
+      />
+    </BrowserPageFrame>
   );
 }
-
-const styles = StyleSheet.create({
-  root: { flex: 1 },
-  navBar: { height: 50, justifyContent: 'center', paddingHorizontal: 20 },
-  navTitle: { fontSize: 22, fontWeight: '700', letterSpacing: -0.3 },
-  listContent: { paddingHorizontal: 16, paddingBottom: 40 },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 16,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  rowContent: { flex: 1, flexDirection: 'row', alignItems: 'center' },
-  globe: { marginRight: 12 },
-  // 文本容器：垂直居中 + 左对齐（无标题时网址单行居中）
-  textBox: { flex: 1, justifyContent: 'center', alignItems: 'flex-start' },
-  siteName: { fontSize: 15, fontWeight: '500', textAlign: 'left' },
-  urlSub: { fontSize: 12, marginTop: 2, textAlign: 'left' },
-  // 无标题时网址独占一行：去掉上边距，字号略放大以保持视觉重量
-  urlSubSolo: { marginTop: 0, fontSize: 15 },
-  deleteBtn: { padding: 8, marginLeft: 8 },
-});
-// --- END OF FILE src/app/browser/bookmarks.tsx ---

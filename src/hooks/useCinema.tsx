@@ -11,6 +11,7 @@ import { useSyncRoom } from './useSyncRoom';
 import { useOwnerKey } from './useOwnerKey';
 import { supabase } from '../services/supabase';
 import { buildVideoSource } from './cinema/videoSource';
+import { cancelIOSRateTransition, flushIOSRate, isIOSRateTransitionActive } from './cinema/iosRateTransition';
 import type { EpisodeItem, DanmakuItem, PlaybackCommandType, PartnerPresenceStatus } from '../types/cinema';
 
 // ---------------------------------------------------------------------------
@@ -187,13 +188,14 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   const localReplaceTailRef = useRef(Promise.resolve());
   const publishLocalLoad = useCallback((next: LocalLoad) => {
     if (localLoadRef.current.generation !== next.generation) {
+      if (Platform.OS === 'ios') cancelIOSRateTransition(player, true);
       if (silenceTimer.current) clearTimeout(silenceTimer.current);
       silenceTimer.current = null;
       isHandlingRemote.current = false;
     }
     localLoadRef.current = next;
     setLocalLoad(next);
-  }, []);
+  }, [player]);
   const isLocalLoadCurrent = useCallback((generation: number, url: string) => {
     const active = localLoadRef.current;
     return active.generation === generation && active.status === 'ready' && active.url === url;
@@ -205,6 +207,13 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   const isScrubbingRef = useRef(false);
   // 供 cinema 页调用的开关（稳定引用，避免每次渲染新建函数）
   const setScrubbing = useCallback((v: boolean) => { isScrubbingRef.current = !!v; }, []);
+  useEffect(() => {
+    if (Platform.OS !== 'ios' || !player) return;
+    const sub = player.addListener('playingChange', event => {
+      if (event.isPlaying) flushIOSRate(player, true);
+    });
+    return () => { sub.remove(); cancelIOSRateTransition(player, true); };
+  }, [player]);
   // 🍎 记录当前剧集播放页，供 remoteCommand 重载时作为 Referer
   const episodePageUrlRef = useRef<string | null>(null);
   const SYNC_THRESHOLD = 2.5;
@@ -253,6 +262,14 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       if (!player) return;
       const currentVideoTime = player.currentTime;
       const currentPlaying = player.playing;
+      if (Platform.OS === 'ios') {
+        if (currentPlaying) flushIOSRate(player, true);
+        if (!currentPlaying && lastPlayingState.current && isIOSRateTransitionActive(player)) {
+          // A bounded rate-transition waiting state is not an explicit PAUSE.
+          lastVideoTime.current = currentVideoTime;
+          return;
+        }
+      }
 
       // 🎚️ 用户正在拖动进度条 / 屏幕横向快进：
       //    此时 currentTime 是人为主观跳变，不是播放漂移。
@@ -344,6 +361,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         }
       } else {
         // 'background' | 'inactive'（iOS 切屏/来电/下拉通知中心）一律暂停
+        if (Platform.OS === 'ios' && player) cancelIOSRateTransition(player);
         stopPolling();
       }
     });
@@ -380,7 +398,10 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       if (type === 'PLAY') {
         if (!player.playing) { player.play(); setIsPlaying(true); }
       } else if (type === 'PAUSE') {
-        if (player.playing) { player.pause(); setIsPlaying(false); }
+        if (player.playing || (Platform.OS === 'ios' && isIOSRateTransitionActive(player))) {
+          if (Platform.OS === 'ios') cancelIOSRateTransition(player);
+          player.pause(); setIsPlaying(false);
+        }
       }
       if (Math.abs(player.currentTime - safeTime) > SYNC_THRESHOLD) {
         player.currentTime = safeTime;
@@ -408,7 +429,10 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         if (type === 'PLAY') {
           if (!player.playing) { player.play(); setIsPlaying(true); }
         } else if (type === 'PAUSE') {
-          if (player.playing) { player.pause(); setIsPlaying(false); }
+          if (player.playing || (Platform.OS === 'ios' && isIOSRateTransitionActive(player))) {
+          if (Platform.OS === 'ios') cancelIOSRateTransition(player);
+          player.pause(); setIsPlaying(false);
+        }
         }
         if (Math.abs(player.currentTime - safeTime) > SYNC_THRESHOLD) {
           player.currentTime = safeTime;
@@ -455,9 +479,13 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       if (!player.playing) { player.play(); setIsPlaying(true); }
       if (needsSync && !isSeekLocked) { player.currentTime = safeTime; lastVideoTime.current = safeTime; seekLockTimer.current = now; }
     } else if (type === 'PAUSE') {
-      if (player.playing) { player.pause(); setIsPlaying(false); }
+      if (player.playing || (Platform.OS === 'ios' && isIOSRateTransitionActive(player))) {
+          if (Platform.OS === 'ios') cancelIOSRateTransition(player);
+          player.pause(); setIsPlaying(false);
+        }
       if (needsSync && !isSeekLocked) { player.currentTime = safeTime; lastVideoTime.current = safeTime; seekLockTimer.current = now; }
     } else if (type === 'FORCE_SYNC') {
+      if (Platform.OS === 'ios') cancelIOSRateTransition(player);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
       player.currentTime = safeTime; lastVideoTime.current = safeTime; seekLockTimer.current = now;
     } else if (type === 'AUTO_SYNC') {
@@ -634,7 +662,10 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   const togglePlay = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     if (!player) return;
-    if (player.playing) { player.pause(); setIsPlaying(false); } else { player.play(); setIsPlaying(true); }
+    if (player.playing || (Platform.OS === 'ios' && isIOSRateTransitionActive(player))) {
+          if (Platform.OS === 'ios') cancelIOSRateTransition(player);
+          player.pause(); setIsPlaying(false);
+        } else { player.play(); setIsPlaying(true); }
   }, [player]);
 
   // 📺 写入选集列表（隐藏 WebView 抓取完成后调用）

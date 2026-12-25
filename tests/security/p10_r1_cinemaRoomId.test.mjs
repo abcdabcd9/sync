@@ -61,6 +61,7 @@ function buildSandbox() {
     'index.js': `
 export const useState = (v) => [typeof v === 'function' ? v() : v, () => {}];
 export const useEffect = () => {};
+export const useLayoutEffect = () => {};
 export const useRef = (v) => ({ current: v });
 export const useCallback = (fn) => fn;
 export const useMemo = (fn) => fn();
@@ -81,6 +82,7 @@ export const TextInput = () => null; export const KeyboardAvoidingView = () => n
 export const TouchableWithoutFeedback = () => null; export const Dimensions = { get: () => ({ width: 400, height: 800 }) };
 export const StatusBar = { setHidden(){} }; export const BackHandler = { addEventListener: () => ({ remove(){} }) };
 export const ActivityIndicator = () => null;
+export const AppState = { currentState: 'active', addEventListener: () => ({ remove(){} }) };
 export default {};
 `,
   });
@@ -107,12 +109,12 @@ export default {};
 
   mk('expo-blur', {
     'package.json': JSON.stringify({ name: 'expo-blur', version: '0.0.0', type: 'module', main: 'index.js' }),
-    'index.js': `export const BlurView = () => null; export default { BlurView };`,
+    'index.js': `export const BlurView = () => null; export const BlurTargetView = () => null; export default { BlurView, BlurTargetView };`,
   });
 
   mk('expo-router', {
     'package.json': JSON.stringify({ name: 'expo-router', version: '0.0.0', type: 'module', main: 'index.js' }),
-    'index.js': `export const useRouter = () => ({ push(){}, back(){}, replace(){} }); export const useLocalSearchParams = () => ({}); export const useNavigation = () => ({ addListener: () => ({ remove(){} }) }); export default {};`,
+    'index.js': `export const useRouter = () => ({ push(){}, back(){}, replace(){} }); export const useLocalSearchParams = () => ({}); export const useNavigation = () => ({ addListener: () => ({ remove(){} }) }); export const useFocusEffect = () => {}; export default {};`,
   });
 
   mk('expo-video', {
@@ -167,11 +169,33 @@ export default {};
   relStub('src/hooks/browser/skipIntroOutroLogic', ts.transpileModule(skipLogic, {
     compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
   }).outputText);
+  // Load the real pure rate coordinator. UI hooks below are import-only stubs;
+  // this sandbox tests room identity, not component rendering.
+  const rateSource = fs.readFileSync(path.join(repoRoot, 'src/hooks/cinema/iosRateTransition.ts'), 'utf8');
+  relStub('src/hooks/cinema/iosRateTransition', ts.transpileModule(rateSource, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  relStub('src/components/ui/usePopupPresence', `export const usePopupPresence = () => { throw new Error('UI hook must not be invoked in room identity test'); };`);
+  relStub('src/components/ui/sharedTypography', `export const useSharedTypography = () => { throw new Error('UI hook must not be invoked in room identity test'); };`);
   relStub('src/hooks/useCinema', `export const useCinema = () => ({}); export default {};`);
   relStub('src/hooks/useAuth', `export const useAuth = () => ({ user: null }); export default {};`);
   relStub('src/hooks/useOwnerKey', `export const useOwnerKey = () => ({ ownerKey: 'anon::0' }); export default {};`);
   relStub('src/components/cinema/EpisodeDrawer', `export default () => null;`);
+  relStub('src/components/cinema/cinemaOrientation', `export const claimCinemaOrientation = () => () => {};`);
   relStub('src/components/cinema/HiddenSnifferWebView', `export default () => null;`);
+  // 🧩 P2.UI R3：cinema.tsx 现拆分为普通模式播放器与全屏控制层两个子组件。
+  //    本测试只验证 resolveCinemaRoomId / resolveOwnedCinemaRoomBinding 纯函数，
+  //    故对这两个展示型组件给出最小 stub（不驱动渲染）。
+  relStub('src/hooks/profile/useProfileCache', `export const useProfileCache = () => ({ profile: null });`);
+  relStub('src/hooks/cinema/useRoomMembers', `export const useRoomMembers = () => [];`);
+  relStub('src/components/ui/GlassSurface', `export default () => null;`);
+  relStub('src/components/ui/SemanticIcon', `export default () => null;`);
+  for (const component of [
+    'CinemaOrdinaryPlayer', 'CinemaFullscreenControls', 'FullscreenSpeedPopover',
+    'FullscreenMorePopover', 'FullscreenEpisodesPopover', 'FullscreenInviteOverlay', 'CinemaInviteFriends', 'GestureFeedbackHud',
+  ]) {
+    relStub(`src/components/cinema/${component}`, `export default () => null;`);
+  }
 
   // Read the production TSX and transpile types and JSX for the Node sandbox.
   const sourcePath = 'src/app/cinema.tsx';

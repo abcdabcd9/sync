@@ -18,7 +18,6 @@
         }
       ],
       "expo-secure-store",
-      "expo-font",
       "expo-asset",
       "expo-image",
       "expo-status-bar",

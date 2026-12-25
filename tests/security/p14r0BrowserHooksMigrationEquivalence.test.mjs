@@ -495,13 +495,14 @@ process.stdout.write(JSON.stringify({ snap: snapshot(api) }));
 `;
   const { before, after } = runBoth('useBrowserNavigation', body, 'ios');
   assert.deepEqual(after.snap, {
-    ...before.snap, actualLoadedUrl: null, keys: [...before.snap.keys, 'recordLoadedPage'].sort(),
+    ...before.snap, actualLoadedUrl: null, keys: [...before.snap.keys, 'recordLoadedPage', 'updateNavigationAvailability'].sort(),
   });
   assert.deepEqual(after.snap.keys, [
     'actualLoadedTitle', 'actualLoadedUrl', 'canGoBack', 'canGoForward', 'currentUrl',
     'goCinema', 'handleClose', 'handleGoBack', 'handleGoForward', 'handleNavigationStateChange',
     'handleSubmitUrl', 'injectUrl', 'inputUrl', 'isDesktopMode', 'launchTimerRef',
     'loadUrlInWebView', 'recordLoadedPage', 'setInputUrl', 'toggleDesktopMode',
+    'updateNavigationAvailability',
   ]);
 });
 
@@ -536,38 +537,56 @@ process.stdout.write(JSON.stringify({ results }));
     snap: {
       ...entry.snap, actualLoadedUrl: null,
       inputUrl: entry.load.length || entry.snap.currentUrl === 'https://start.example' ? entry.snap.inputUrl : entry.snap.currentUrl,
-      keys: [...entry.snap.keys, 'recordLoadedPage'].sort(),
+      keys: [...entry.snap.keys, 'recordLoadedPage', 'updateNavigationAvailability'].sort(),
     },
   })));
 });
 
 test('P14R0-NAV-3 toggleDesktopMode 主机名改写 + 注入/reload 一致', () => {
-  const body = `${NAV_PRELUDE}
-const results = [];
-for (const start of ['https://m.example.com/a', 'https://wap.example.com/b', 'https://www.example.com/c', 'https://example.com/d', 'https://x.com/path://m.foo']) {
-  globalThis.__INJECT_LOG__.length = 0;
-  globalThis.__RELOAD_LOG__.length = 0;
-  globalThis.__HAPTIC_LOG__.length = 0;
-  const { rt, api } = mountNav({ startUrl: start });
-  api.handleNavigationStateChange({ url: start, loading: true, canGoBack: false, canGoForward: false });
-  rt.settle();
-  api.toggleDesktopMode();
-  rt.settle();
-  results.push({
-    start,
-    snap: snapshot(api),
-    inject: globalThis.__INJECT_LOG__.slice(),
-    reload: globalThis.__RELOAD_LOG__.slice(),
-    haptic: globalThis.__HAPTIC_LOG__.slice(),
-  });
-}
-process.stdout.write(JSON.stringify({ results }));
+  // The hook runtime is a singleton in each sandbox. Isolate input cases so
+  // the preceding case's source URI cannot leak into this one.
+  for (const start of ['https://m.example.com/a', 'https://wap.example.com/b', 'https://www.example.com/c', 'https://example.com/d', 'https://x.com/path://m.foo']) {
+    const body = `${NAV_PRELUDE}
+const start = ${JSON.stringify(start)};
+const { rt, api } = mountNav({ startUrl: start });
+api.handleNavigationStateChange({ url: start, loading: true, canGoBack: false, canGoForward: false });
+rt.settle();
+api.toggleDesktopMode();
+rt.settle();
+process.stdout.write(JSON.stringify({
+  start,
+  snap: snapshot(api),
+  inject: globalThis.__INJECT_LOG__.slice(),
+  reload: globalThis.__RELOAD_LOG__.slice(),
+  haptic: globalThis.__HAPTIC_LOG__.slice(),
+}));
 `;
-  const { before, after } = runBoth('useBrowserNavigation', body, 'ios');
-  assert.deepEqual(after.results, before.results.map((entry) => ({
-    ...entry,
-    snap: { ...entry.snap, actualLoadedUrl: entry.start, keys: [...entry.snap.keys, 'recordLoadedPage'].sort() },
-  })));
+    const { before, after } = runBoth('useBrowserNavigation', body, 'ios');
+    // V1/V2 deliberately keep the React source URI stable when an existing
+    // WebView is navigated natively. Changing both would initiate a duplicate load.
+    // Preserve all other observable assertions including the exact injection.
+    assert.deepEqual(after, {
+      ...before,
+      snap: {
+        ...before.snap, currentUrl: start, actualLoadedUrl: start,
+        keys: [...before.snap.keys, 'recordLoadedPage', 'updateNavigationAvailability'].sort(),
+      },
+    });
+  }
+});
+
+test('R4 desktop mode selected on the start page applies before the first WebView loads', () => {
+  const after = runInSandbox(buildSandbox('after', 'useBrowserNavigation'), `${NAV_PRELUDE}
+const { rt, api } = mountNav({ startUrl: '' });
+api.toggleDesktopMode();
+rt.settle();
+process.stdout.write(JSON.stringify({
+  desktop: api.isDesktopMode,
+  inject: globalThis.__INJECT_LOG__,
+  reload: globalThis.__RELOAD_LOG__,
+}));
+`, 'ios');
+  assert.deepEqual(after, { desktop: true, inject: [], reload: [] });
 });
 
 test('P14R0-NAV-4 handleNavigationStateChange 同步 + 历史写入一致', () => {
@@ -598,7 +617,7 @@ process.stdout.write(JSON.stringify({ results }));
 `;
   const { before, after } = runBoth('useBrowserNavigation', body, 'ios');
   assert.deepEqual(after.results, before.results.map((entry) => ({
-    ...entry, snap: { ...entry.snap, keys: [...entry.snap.keys, 'recordLoadedPage'].sort() },
+    ...entry, snap: { ...entry.snap, keys: [...entry.snap.keys, 'recordLoadedPage', 'updateNavigationAvailability'].sort() },
   })));
 });
 
@@ -621,8 +640,49 @@ process.stdout.write(JSON.stringify({ results }));
 `;
   const { before, after } = runBoth('useBrowserNavigation', body, 'ios');
   assert.deepEqual(after.results, before.results.map((entry) => ({
-    ...entry, snap: { ...entry.snap, actualLoadedUrl: null, keys: [...entry.snap.keys, 'recordLoadedPage'].sort() },
+    ...entry, snap: { ...entry.snap, actualLoadedUrl: null, keys: [...entry.snap.keys, 'recordLoadedPage', 'updateNavigationAvailability'].sort() },
   })));
+});
+
+test('P2.UI navigation availability consumes native flags without changing page identity', () => {
+  for (const platform of ['ios', 'android']) {
+    const after = runInSandbox(buildSandbox('after', 'useBrowserNavigation'), `${NAV_PRELUDE}
+const { rt, api } = mountNav({ startUrl: 'https://start.example' });
+api.handleGoBack(); api.handleGoForward();
+api.updateNavigationAvailability({ canGoBack: true, canGoForward: true });
+// Call before the next render: the native callback must update refs immediately.
+api.handleGoBack(); api.handleGoForward();
+rt.settle();
+const both = snapshot(api);
+api.updateNavigationAvailability({ canGoBack: false });
+api.handleGoBack(); api.handleGoForward();
+rt.settle();
+const forwardOnly = snapshot(api);
+api.updateNavigationAvailability({});
+rt.settle();
+const unchanged = snapshot(api);
+api.updateNavigationAvailability({ canGoForward: false });
+api.handleGoForward();
+rt.settle();
+const neither = snapshot(api);
+process.stdout.write(JSON.stringify({ both, forwardOnly, unchanged, neither,
+  arrows: globalThis.__NAV_OPTS_LOG__.filter(x => x[0] === 'goBack' || x[0] === 'goForward'),
+  history: globalThis.__HISTORY_LOG__, visited: globalThis.__VISITED_LOG__,
+  inject: globalThis.__INJECT_LOG__, reload: globalThis.__RELOAD_LOG__, router: globalThis.__ROUTER_LOG__,
+}));
+`, platform);
+    assert.deepEqual([after.both.canGoBack, after.both.canGoForward], [true, true]);
+    assert.deepEqual([after.forwardOnly.canGoBack, after.forwardOnly.canGoForward], [false, true]);
+    assert.deepEqual(after.unchanged, after.forwardOnly);
+    assert.deepEqual([after.neither.canGoBack, after.neither.canGoForward], [false, false]);
+    for (const snapshot of [after.both, after.forwardOnly, after.unchanged, after.neither]) {
+      assert.equal(snapshot.currentUrl, 'https://start.example');
+      assert.equal(snapshot.inputUrl, 'https://start.example');
+      assert.equal(snapshot.actualLoadedUrl, null);
+    }
+    assert.deepEqual(after.arrows, [['goBack'], ['goForward'], ['goForward']]);
+    for (const key of ['history', 'visited', 'inject', 'reload', 'router']) assert.deepEqual(after[key], []);
+  }
 });
 
 test('P14R0-NAV-6 iOS goCinema 150ms 延迟 / Android 立即（定时器行为）', () => {
