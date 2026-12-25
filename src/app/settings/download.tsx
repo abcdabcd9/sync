@@ -1,5 +1,5 @@
-// --- START OF FILE src/app/settings/download.tsx ---
 import React from 'react';
+import { StyleSheet } from 'react-native';
 import { useAppSettings } from '../../hooks/useAppSettings';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
 import SwitchRow from '../../components/settings/SwitchRow';
@@ -10,10 +10,10 @@ export default function DownloadSettingsScreen() {
 
   return (
     <SettingsPage
-      title="自动下载设置"
+      title="自动下载"
       footer="自动下载会消耗流量，建议在 Wi-Fi 环境下开启视频与文件。"
     >
-      <GroupTitle>自动下载媒体</GroupTitle>
+      <GroupTitle style={styles.firstTitle}>自动下载媒体</GroupTitle>
       <Group>
         <SwitchRow
           title="图片"
@@ -39,4 +39,7 @@ export default function DownloadSettingsScreen() {
     </SettingsPage>
   );
 }
-// --- END OF FILE src/app/settings/download.tsx ---
+
+const styles = StyleSheet.create({
+  firstTitle: { marginTop: 4 },
+});

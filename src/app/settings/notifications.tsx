@@ -1,19 +1,21 @@
-// --- START OF FILE src/app/settings/notifications.tsx ---
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Linking, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Notifications from 'expo-notifications';
-import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
 import { useAppSettings } from '../../hooks/useAppSettings';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
 import SwitchRow from '../../components/settings/SwitchRow';
+import SemanticIcon from '../../components/ui/SemanticIcon';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
+import { profileColors, profileType } from '../../components/profile/profileDesign';
 
 export default function NotificationSettingsScreen() {
-  const { colors } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
+  const font = useSharedTypography();
   const { settings, updateSetting } = useAppSettings();
 
-  // 系统级通知权限（granted / denied / undetermined）
   const [permission, setPermission] = useState('undetermined');
 
   const refreshPermission = useCallback(async () => {
@@ -60,34 +62,47 @@ export default function NotificationSettingsScreen() {
   const permissionLabel =
     permission === 'granted' ? '已开启' : permission === 'denied' ? '已关闭' : '未设置';
   const permissionColor =
-    permission === 'granted' ? colors.primary : permission === 'denied' ? '#FF3B30' : colors.textSecondary;
+    permission === 'granted'
+      ? palette.accent
+      : permission === 'denied'
+        ? palette.danger
+        : palette.secondaryText;
 
   return (
     <SettingsPage
       title="通知"
       footer="应用内开关仅保存偏好，系统级通知权限需在系统设置中授权。"
     >
-      <GroupTitle>系统权限</GroupTitle>
+      <GroupTitle style={styles.firstTitle}>系统权限</GroupTitle>
       <Group>
-        <TouchableOpacity
-          style={styles.row}
-          onPress={permission === 'granted' ? () => Linking.openSettings() : handleRequestPermission}
-          activeOpacity={0.6}
-        >
-          <View style={[styles.iconBox, { backgroundColor: '#FF3B30' }]}>
-            <Ionicons name="notifications" size={16} color="#FFF" />
-          </View>
-          <View style={styles.textWrap}>
-            <Text style={[styles.title, { color: colors.textPrimary }]}>允许通知</Text>
-            <Text style={[styles.desc, { color: colors.textSecondary }]}>
-              {permission === 'granted'
-                ? '点击前往系统设置管理'
-                : '点击申请系统通知权限'}
+        <View style={styles.rowWrap}>
+          <Pressable
+            style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+            onPress={permission === 'granted' ? () => Linking.openSettings() : handleRequestPermission}
+            accessibilityRole="button"
+            accessibilityLabel={`允许通知，${permissionLabel}`}
+          >
+            <View style={styles.textWrap}>
+              <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
+                允许通知
+              </Text>
+              <Text
+                style={[
+                  profileType.tileSubtitle,
+                  font('400'),
+                  styles.desc,
+                  { color: palette.secondaryText },
+                ]}
+              >
+                {permission === 'granted' ? '点击前往系统设置管理' : '点击申请系统通知权限'}
+              </Text>
+            </View>
+            <Text style={[profileType.rowValue, font('500'), { color: permissionColor }]}>
+              {permissionLabel}
             </Text>
-          </View>
-          <Text style={[styles.value, { color: permissionColor }]}>{permissionLabel}</Text>
-          <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
-        </TouchableOpacity>
+            <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+          </Pressable>
+        </View>
       </Group>
 
       <GroupTitle>消息提醒</GroupTitle>
@@ -115,7 +130,7 @@ export default function NotificationSettingsScreen() {
       </Group>
 
       {Platform.OS === 'android' && (
-        <Text style={[styles.hint, { color: colors.textSecondary }]}>
+        <Text style={[styles.hint, font('400'), { color: palette.secondaryText }]}>
           Android 上通知渠道由系统管理，如需调整请前往系统设置。
         </Text>
       )}
@@ -124,19 +139,17 @@ export default function NotificationSettingsScreen() {
 }
 
 const styles = StyleSheet.create({
+  firstTitle: { marginTop: 4 },
+  rowWrap: { paddingHorizontal: 16 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 52,
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    gap: 12,
+    minHeight: 62,
+    paddingVertical: 10,
+    gap: 10,
   },
-  iconBox: { width: 28, height: 28, borderRadius: 8, justifyContent: 'center', alignItems: 'center' },
   textWrap: { flex: 1 },
-  title: { fontSize: 16, fontWeight: '400' },
-  desc: { fontSize: 12, marginTop: 2 },
-  value: { fontSize: 15 },
-  hint: { fontSize: 12, lineHeight: 18, marginTop: 16, paddingHorizontal: 16 },
+  desc: { marginTop: 3 },
+  hint: { fontSize: 12, lineHeight: 18, marginTop: 14, paddingHorizontal: 8 },
+  pressed: { opacity: 0.68 },
 });
-// --- END OF FILE src/app/settings/notifications.tsx ---

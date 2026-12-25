@@ -1,37 +1,36 @@
-// --- START OF FILE src/app/settings/chat.tsx ---
 import React from 'react';
-import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAppSettings } from '../../hooks/useAppSettings';
 import { CHAT_BACKGROUNDS, labelOf } from '../../constants/settings';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
 import SwitchRow from '../../components/settings/SwitchRow';
+import SemanticIcon from '../../components/ui/SemanticIcon';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
+import { profileColors, profileType } from '../../components/profile/profileDesign';
 
 // 聊天设置：聊天背景 + 听筒模式 + 消息预览
 export default function ChatSettingsScreen() {
-  const { colors } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
+  const font = useSharedTypography();
   const { settings, updateSetting } = useAppSettings();
 
   const currentBg = labelOf(CHAT_BACKGROUNDS, settings.chatBackground, '跟随主题');
 
   const handlePickBackground = () => {
     haptic.light();
-    Alert.alert(
-      '聊天背景',
-      '选择聊天页面的背景风格',
-      [
-        ...CHAT_BACKGROUNDS.map((opt) => ({
-          text: opt.label + (opt.key === settings.chatBackground ? '  ✓' : ''),
-          onPress: () => {
-            updateSetting('chatBackground', opt.key);
-            haptic.success();
-          },
-        })),
-        { text: '取消', style: 'cancel' },
-      ]
-    );
+    Alert.alert('聊天背景', '选择聊天页面的背景风格', [
+      ...CHAT_BACKGROUNDS.map((opt) => ({
+        text: opt.label + (opt.key === settings.chatBackground ? '  ✓' : ''),
+        onPress: () => {
+          updateSetting('chatBackground', opt.key);
+          haptic.success();
+        },
+      })),
+      { text: '取消', style: 'cancel' },
+    ]);
   };
 
   return (
@@ -39,21 +38,24 @@ export default function ChatSettingsScreen() {
       title="聊天设置"
       footer="听筒模式与消息预览将在后续版本接入聊天页，当前仅保存你的偏好。"
     >
-      <GroupTitle>外观</GroupTitle>
+      <GroupTitle style={styles.firstTitle}>外观</GroupTitle>
       <Group>
-        <TouchableOpacity
-          style={[styles.row, { backgroundColor: colors.card }]}
+        <Pressable
+          style={({ pressed }) => [styles.row, pressed && styles.pressed]}
           onPress={handlePickBackground}
-          activeOpacity={0.6}
           accessibilityRole="button"
           accessibilityLabel={`聊天背景，当前${currentBg}`}
         >
-          <Text style={[styles.title, { color: colors.textPrimary }]}>聊天背景</Text>
+          <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
+            聊天背景
+          </Text>
           <View style={styles.right}>
-            <Text style={[styles.value, { color: colors.textSecondary }]}>{currentBg}</Text>
-            <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
+            <Text style={[profileType.rowValue, font('400'), { color: palette.secondaryText }]}>
+              {currentBg}
+            </Text>
+            <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
           </View>
-        </TouchableOpacity>
+        </Pressable>
       </Group>
 
       <GroupTitle>播放与提醒</GroupTitle>
@@ -78,17 +80,15 @@ export default function ChatSettingsScreen() {
 }
 
 const styles = StyleSheet.create({
+  firstTitle: { marginTop: 4 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: 52,
+    minHeight: 56,
     paddingHorizontal: 16,
-    paddingVertical: 12,
     gap: 12,
   },
-  title: { fontSize: 16, flex: 1 },
-  right: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  value: { fontSize: 15 },
+  right: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  pressed: { opacity: 0.68 },
 });
-// --- END OF FILE src/app/settings/chat.tsx ---

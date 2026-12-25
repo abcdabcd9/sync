@@ -1,22 +1,12 @@
-// --- START OF FILE src/components/settings/SwitchRow.tsx ---
 import React from 'react';
 import { StyleSheet, Switch, Text, View } from 'react-native';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
+import { useSharedTypography } from '../ui/sharedTypography';
+import { profileColors, profileType } from '../profile/profileDesign';
 
 /**
- * 开关行
- *
- * 视觉对齐 AppleListRow：minHeight 52 / paddingHorizontal 16 / gap 12 / fontSize 16
- * 右侧放 RN 原生 Switch，trackColor 用主题主色。
- *
- * props:
- *   title      主标题
- *   desc       可选副标题（小字，说明该开关的作用）
- *   value      当前值
- *   onValueChange(value) 变更回调
- *   isFirst / isLast  首尾圆角
- *   disabled   禁用态
+ * Figma `08 · 个人中心` 设置开关行（56dp 高度，系统绿色开关）。
  */
 interface SwitchRowProps {
   title: string;
@@ -33,11 +23,12 @@ export default function SwitchRow({
   desc,
   value,
   onValueChange,
-  isFirst = false,
   isLast = false,
   disabled = false,
 }: SwitchRowProps) {
-  const { colors } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
+  const font = useSharedTypography();
 
   const handleChange = (next: boolean) => {
     haptic.selection();
@@ -45,48 +36,50 @@ export default function SwitchRow({
   };
 
   return (
-    <View
-      style={[
-        styles.row,
-        { backgroundColor: colors.card },
-        !isLast && {
-          borderBottomWidth: StyleSheet.hairlineWidth,
-          borderBottomColor: colors.separator,
-        },
-        isFirst && { borderTopLeftRadius: 14, borderTopRightRadius: 14 },
-        isLast && { borderBottomLeftRadius: 14, borderBottomRightRadius: 14 },
-        disabled && { opacity: 0.4 },
-      ]}
-    >
-      <View style={styles.textWrap}>
-        <Text style={[styles.title, { color: colors.textPrimary }]}>{title}</Text>
-        {desc ? (
-          <Text style={[styles.desc, { color: colors.textSecondary }]}>{desc}</Text>
-        ) : null}
+    <View style={[styles.wrap, disabled && styles.disabled]}>
+      <View
+        style={[
+          styles.row,
+          !isLast && {
+            borderBottomWidth: StyleSheet.hairlineWidth,
+            borderBottomColor: palette.separator,
+          },
+        ]}
+      >
+        <View style={styles.textWrap}>
+          <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
+            {title}
+          </Text>
+          {desc ? (
+            <Text style={[profileType.tileSubtitle, font('400'), styles.desc, { color: palette.secondaryText }]}>
+              {desc}
+            </Text>
+          ) : null}
+        </View>
+        <Switch
+          value={Boolean(value)}
+          onValueChange={handleChange}
+          disabled={disabled}
+          trackColor={{ false: palette.separator, true: palette.success }}
+          ios_backgroundColor={palette.separator}
+          thumbColor="#ffffff"
+          accessibilityLabel={title}
+        />
       </View>
-      <Switch
-        value={Boolean(value)}
-        onValueChange={handleChange}
-        disabled={disabled}
-        trackColor={{ false: colors.separator, true: colors.primary }}
-        ios_backgroundColor={colors.separator}
-        accessibilityLabel={title}
-      />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  wrap: { paddingHorizontal: 16 },
+  disabled: { opacity: 0.45 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 52,
-    paddingHorizontal: 16,
-    paddingVertical: 8,
+    minHeight: 56,
+    paddingVertical: 10,
     gap: 12,
   },
   textWrap: { flex: 1 },
-  title: { fontSize: 16, fontWeight: '400' },
-  desc: { fontSize: 12, marginTop: 3, lineHeight: 16 },
+  desc: { marginTop: 3 },
 });
-// --- END OF FILE src/components/settings/SwitchRow.tsx ---

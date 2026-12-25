@@ -1,12 +1,12 @@
-// --- START OF FILE src/app/settings/storage.tsx ---
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
+import { profileColors, profileType } from '../../components/profile/profileDesign';
 
-// 缓存分类：按 AsyncStorage key 前缀归类
 interface StorageCategory {
   key: string;
   label: string;
@@ -19,13 +19,24 @@ interface StorageRow extends StorageCategory {
 }
 
 const CATEGORIES: StorageCategory[] = [
-  { key: 'health', label: '健康与打卡数据', match: (k) => k.startsWith('@water') || k.startsWith('@meals') || k.startsWith('@maxWater') || k.startsWith('@motto') || k.startsWith('@mealGuides') || k.startsWith('@streak') || k.startsWith('@lastCheckIn') || k.startsWith('@lastActive') },
+  {
+    key: 'health',
+    label: '健康与打卡数据',
+    match: (k) =>
+      k.startsWith('@water') ||
+      k.startsWith('@meals') ||
+      k.startsWith('@maxWater') ||
+      k.startsWith('@motto') ||
+      k.startsWith('@mealGuides') ||
+      k.startsWith('@streak') ||
+      k.startsWith('@lastCheckIn') ||
+      k.startsWith('@lastActive'),
+  },
   { key: 'theme', label: '外观与主题', match: (k) => k === '@app_theme_mode' },
   { key: 'settings', label: '应用设置', match: (k) => k === '@app_settings' },
   { key: 'other', label: '其他缓存', match: () => true },
 ];
 
-// 字节数 → 可读文本
 function formatBytes(bytes: number) {
   if (!bytes || bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB'];
@@ -38,7 +49,6 @@ function formatBytes(bytes: number) {
   return `${value.toFixed(value >= 100 || i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
-// 字符串按 UTF-8 估算字节数（中文 3 字节，ASCII 1 字节）
 function byteLength(str: string | null) {
   if (!str) return 0;
   let bytes = 0;
@@ -47,7 +57,6 @@ function byteLength(str: string | null) {
     if (code < 0x80) bytes += 1;
     else if (code < 0x800) bytes += 2;
     else if (code >= 0xd800 && code <= 0xdbff) {
-      // 代理对：一个 emoji 占 4 字节，跳过下一个码元
       bytes += 4;
       i += 1;
     } else bytes += 3;
@@ -55,9 +64,10 @@ function byteLength(str: string | null) {
   return bytes;
 }
 
-// 存储空间：真实统计 AsyncStorage 占用
 export default function StorageSettingsScreen() {
-  const { colors } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
+  const font = useSharedTypography();
   const [loading, setLoading] = useState(true);
   const [rows, setRows] = useState<StorageRow[]>([]);
   const [total, setTotal] = useState(0);
@@ -77,7 +87,6 @@ export default function StorageSettingsScreen() {
       pairs.forEach(([key, value]) => {
         const size = byteLength(key) + byteLength(value);
         sum += size;
-        // 按顺序匹配第一个命中的分类（other 兜底）
         const bucket = buckets.find((b) => b.match(key));
         if (bucket) {
           bucket.bytes += size;
@@ -96,14 +105,15 @@ export default function StorageSettingsScreen() {
     }
   }, []);
 
-  // 挂载后异步统计一次；measure 内部不再同步 setState，避免 set-state-in-effect
   useEffect(() => {
     let cancelled = false;
     (async () => {
       await measure();
       if (cancelled) return;
     })();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [measure]);
 
   const handleClear = () => {
@@ -129,7 +139,7 @@ export default function StorageSettingsScreen() {
             }
           },
         },
-      ]
+      ],
     );
   };
 
@@ -138,14 +148,18 @@ export default function StorageSettingsScreen() {
       title="存储空间"
       footer="仅统计本机 AsyncStorage 缓存，不含云端聊天媒体文件。"
     >
-      <GroupTitle>占用概览</GroupTitle>
+      <GroupTitle style={styles.firstTitle}>占用概览</GroupTitle>
       <Group>
-        <View style={[styles.totalRow, { backgroundColor: colors.card }]}>
-          <Text style={[styles.totalLabel, { color: colors.textPrimary }]}>本地缓存总计</Text>
+        <View style={styles.totalRow}>
+          <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
+            本地缓存总计
+          </Text>
           {loading ? (
-            <ActivityIndicator color={colors.primary} />
+            <ActivityIndicator color={palette.accent} />
           ) : (
-            <Text style={[styles.totalValue, { color: colors.primary }]}>{formatBytes(total)}</Text>
+            <Text style={[styles.totalValue, font('700'), { color: palette.accent }]}>
+              {formatBytes(total)}
+            </Text>
           )}
         </View>
       </Group>
@@ -153,68 +167,82 @@ export default function StorageSettingsScreen() {
       <GroupTitle>分类明细</GroupTitle>
       <Group>
         {rows.map((row, index) => (
-          <View
-            key={row.key}
-            style={[
-              styles.row,
-              { backgroundColor: colors.card },
-              index < rows.length - 1 && {
-                borderBottomWidth: StyleSheet.hairlineWidth,
-                borderBottomColor: colors.separator,
-              },
-            ]}
-          >
-            <View style={styles.rowLeft}>
-              <Text style={[styles.rowLabel, { color: colors.textPrimary }]}>{row.label}</Text>
-              <Text style={[styles.rowCount, { color: colors.textSecondary }]}>
-                {row.count} 项
+          <View key={row.key} style={styles.rowWrap}>
+            <View
+              style={[
+                styles.row,
+                index < rows.length - 1 && {
+                  borderBottomWidth: StyleSheet.hairlineWidth,
+                  borderBottomColor: palette.separator,
+                },
+              ]}
+            >
+              <View style={styles.rowLeft}>
+                <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
+                  {row.label}
+                </Text>
+                <Text
+                  style={[
+                    profileType.tileSubtitle,
+                    font('400'),
+                    styles.rowCount,
+                    { color: palette.secondaryText },
+                  ]}
+                >
+                  {row.count} 项
+                </Text>
+              </View>
+              <Text style={[profileType.rowValue, font('400'), { color: palette.secondaryText }]}>
+                {formatBytes(row.bytes)}
               </Text>
             </View>
-            <Text style={[styles.rowValue, { color: colors.textSecondary }]}>
-              {formatBytes(row.bytes)}
-            </Text>
           </View>
         ))}
       </Group>
 
       <GroupTitle>清理</GroupTitle>
       <Group>
-        <TouchableOpacity
-          style={[styles.row, { backgroundColor: colors.card }]}
+        <Pressable
+          style={({ pressed }) => [styles.clearRow, pressed && styles.pressed]}
           onPress={handleClear}
-          activeOpacity={0.6}
           accessibilityRole="button"
           accessibilityLabel="清除本地缓存"
         >
-          <Text style={[styles.rowLabel, { color: colors.primary }]}>清除本地缓存</Text>
-        </TouchableOpacity>
+          <Text style={[profileType.rowTitle, font('500'), { color: palette.danger }]}>
+            清除本地缓存
+          </Text>
+        </Pressable>
       </Group>
     </SettingsPage>
   );
 }
 
 const styles = StyleSheet.create({
+  firstTitle: { marginTop: 4 },
   totalRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: 56,
+    minHeight: 60,
     paddingHorizontal: 16,
   },
-  totalLabel: { fontSize: 16 },
-  totalValue: { fontSize: 20, fontWeight: '700', letterSpacing: -0.4 },
+  totalValue: { fontSize: 20, letterSpacing: -0.3 },
+  rowWrap: { paddingHorizontal: 16 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: 52,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
+    minHeight: 58,
+    paddingVertical: 10,
     gap: 12,
   },
   rowLeft: { flex: 1 },
-  rowLabel: { fontSize: 16 },
-  rowCount: { fontSize: 12, marginTop: 2 },
-  rowValue: { fontSize: 15 },
+  rowCount: { marginTop: 2 },
+  clearRow: {
+    minHeight: 56,
+    paddingHorizontal: 16,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  pressed: { opacity: 0.68 },
 });
-// --- END OF FILE src/app/settings/storage.tsx ---

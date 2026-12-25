@@ -1,37 +1,36 @@
-// --- START OF FILE src/app/settings/privacy.tsx ---
 import React from 'react';
-import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAppSettings } from '../../hooks/useAppSettings';
 import { MOMENTS_VISIBILITY, labelOf } from '../../constants/settings';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
 import SwitchRow from '../../components/settings/SwitchRow';
+import SemanticIcon from '../../components/ui/SemanticIcon';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
+import { profileColors, profileType } from '../../components/profile/profileDesign';
 
 // 朋友权限：朋友圈可见范围 + 加好友 + 被搜索
 export default function PrivacySettingsScreen() {
-  const { colors } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
+  const font = useSharedTypography();
   const { settings, updateSetting } = useAppSettings();
 
   const currentVisibility = labelOf(MOMENTS_VISIBILITY, settings.momentsVisibility, '仅好友');
 
   const handlePickVisibility = () => {
     haptic.light();
-    Alert.alert(
-      '朋友圈可见范围',
-      '选择谁可以看到你发布的朋友圈',
-      [
-        ...MOMENTS_VISIBILITY.map((opt) => ({
-          text: opt.label + (opt.key === settings.momentsVisibility ? '  ✓' : ''),
-          onPress: () => {
-            updateSetting('momentsVisibility', opt.key);
-            haptic.success();
-          },
-        })),
-        { text: '取消', style: 'cancel' },
-      ]
-    );
+    Alert.alert('朋友圈可见范围', '选择谁可以看到你发布的朋友圈', [
+      ...MOMENTS_VISIBILITY.map((opt) => ({
+        text: opt.label + (opt.key === settings.momentsVisibility ? '  ✓' : ''),
+        onPress: () => {
+          updateSetting('momentsVisibility', opt.key);
+          haptic.success();
+        },
+      })),
+      { text: '取消', style: 'cancel' },
+    ]);
   };
 
   return (
@@ -39,21 +38,24 @@ export default function PrivacySettingsScreen() {
       title="朋友权限"
       footer="这些设置只影响新朋友与朋友圈的可见性，不会改变已有的好友关系。"
     >
-      <GroupTitle>朋友圈</GroupTitle>
+      <GroupTitle style={styles.firstTitle}>动态可见范围</GroupTitle>
       <Group>
-        <TouchableOpacity
-          style={[styles.row, { backgroundColor: colors.card }]}
+        <Pressable
+          style={({ pressed }) => [styles.row, pressed && styles.pressed]}
           onPress={handlePickVisibility}
-          activeOpacity={0.6}
           accessibilityRole="button"
           accessibilityLabel={`朋友圈可见范围，当前${currentVisibility}`}
         >
-          <Text style={[styles.title, { color: colors.textPrimary }]}>谁可以看我的朋友圈</Text>
+          <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
+            谁可以看我的动态
+          </Text>
           <View style={styles.right}>
-            <Text style={[styles.value, { color: colors.textSecondary }]}>{currentVisibility}</Text>
-            <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
+            <Text style={[profileType.rowValue, font('400'), { color: palette.secondaryText }]}>
+              {currentVisibility}
+            </Text>
+            <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
           </View>
-        </TouchableOpacity>
+        </Pressable>
       </Group>
 
       <GroupTitle>添加方式</GroupTitle>
@@ -78,17 +80,15 @@ export default function PrivacySettingsScreen() {
 }
 
 const styles = StyleSheet.create({
+  firstTitle: { marginTop: 4 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: 52,
+    minHeight: 56,
     paddingHorizontal: 16,
-    paddingVertical: 12,
     gap: 12,
   },
-  title: { fontSize: 16, flex: 1 },
-  right: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  value: { fontSize: 15 },
+  right: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  pressed: { opacity: 0.68 },
 });
-// --- END OF FILE src/app/settings/privacy.tsx ---

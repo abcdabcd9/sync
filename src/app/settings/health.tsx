@@ -1,28 +1,33 @@
-// --- START OF FILE src/app/settings/health.tsx ---
 import React, { useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
+  Modal,
   Platform,
+  Pressable,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useHealthData } from '../../hooks/useHealthData';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
+import SemanticIcon from '../../components/ui/SemanticIcon';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
+import { profileColors, profileType } from '../../components/profile/profileDesign';
 
 // 🔒 安全审计 #18：首页寄语长度上限（与数据库 profiles_motto_length_check 保持一致）
 const MOTTO_MAX = 50;
 
 export default function HealthSettingsScreen() {
-  const { colors } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
+  const font = useSharedTypography();
   const { maxWater, updateMaxWater, motto, updateMotto, mealGuides, updateMealGuide, resetToday } =
-    useHealthData()!; // The settings route is below HealthProvider.
+    useHealthData()!;
 
   const [localMotto, setLocalMotto] = useState(motto);
   const [editingMeal, setEditingMeal] = useState<string | null>(null);
@@ -33,7 +38,6 @@ export default function HealthSettingsScreen() {
     updateMaxWater(Math.max(500, Math.min(5000, maxWater + delta)));
   };
 
-  // 🔒 安全审计 #18：寄语长度硬校验（与数据库 profiles_motto_length_check 保持一致）
   const handleSaveMotto = () => {
     const next = localMotto.trim();
     if (next.length > MOTTO_MAX) {
@@ -74,172 +78,229 @@ export default function HealthSettingsScreen() {
   const isMottoOverLimit = localMotto.trim().length > MOTTO_MAX;
 
   return (
-    <SettingsPage title="健康与打卡偏好">
+    <SettingsPage title="健康设置">
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <GroupTitle>基础目标</GroupTitle>
+        <GroupTitle style={styles.firstTitle}>基础目标</GroupTitle>
         <Group>
           <View style={styles.customRow}>
-            <Text style={[styles.customRowLabel, { color: colors.textPrimary }]}>饮水目标</Text>
+            <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
+              饮水目标
+            </Text>
             <View style={styles.stepper}>
-              <TouchableOpacity
-                style={[styles.stepBtn, { backgroundColor: colors.background }]}
+              <Pressable
+                style={({ pressed }) => [
+                  styles.stepBtn,
+                  { backgroundColor: palette.pageBg },
+                  pressed && styles.pressed,
+                ]}
                 onPress={() => handleAdjustWater(-100)}
-                activeOpacity={0.6}
+                accessibilityRole="button"
+                accessibilityLabel="减少饮水目标 100 毫升"
               >
-                <Ionicons name="remove" size={16} color={colors.primary} />
-              </TouchableOpacity>
-              <Text style={[styles.stepValue, { color: colors.textPrimary }]}>{maxWater} mL</Text>
-              <TouchableOpacity
-                style={[styles.stepBtn, { backgroundColor: colors.background }]}
+                <Text style={[styles.stepBtnText, font('600'), { color: palette.accent }]}>−</Text>
+              </Pressable>
+              <Text style={[styles.stepValue, font('600'), { color: palette.primaryText }]}>
+                {maxWater} mL
+              </Text>
+              <Pressable
+                style={({ pressed }) => [
+                  styles.stepBtn,
+                  { backgroundColor: palette.pageBg },
+                  pressed && styles.pressed,
+                ]}
                 onPress={() => handleAdjustWater(100)}
-                activeOpacity={0.6}
+                accessibilityRole="button"
+                accessibilityLabel="增加饮水目标 100 毫升"
               >
-                <Ionicons name="add" size={16} color={colors.primary} />
-              </TouchableOpacity>
+                <SemanticIcon name="add" size={16} color={palette.accent} />
+              </Pressable>
             </View>
           </View>
         </Group>
 
-        <GroupTitle>个性化</GroupTitle>
+        <GroupTitle>个人签名与首页寄语</GroupTitle>
         <Group>
-          <View style={[styles.customRow, { borderBottomWidth: 0, paddingBottom: 4 }]}>
-            <Text style={[styles.customRowLabel, { color: colors.textPrimary }]}>首页寄语</Text>
+          <View style={styles.mottoHeader}>
+            <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
+              首页寄语
+            </Text>
+            <Text
+              style={[
+                profileType.tileSubtitle,
+                font('400'),
+                { color: isMottoOverLimit ? palette.danger : palette.secondaryText },
+              ]}
+            >
+              {localMotto.trim().length}/{MOTTO_MAX}
+            </Text>
           </View>
           <View style={styles.inputRow}>
             <TextInput
-              style={[styles.input, { color: colors.primary }]}
+              style={[styles.input, font('500'), { color: palette.accent }]}
               value={localMotto}
               onChangeText={setLocalMotto}
               onBlur={handleSaveMotto}
+              onSubmitEditing={handleSaveMotto}
               returnKeyType="done"
               maxLength={MOTTO_MAX}
               placeholder="输入首页短句..."
-              placeholderTextColor={colors.textSecondary}
+              placeholderTextColor={palette.mutedText}
             />
           </View>
-          {/* 🔒 安全审计 #18：实时字符计数，接近上限时给出提示 */}
-          <Text
-            style={[
-              styles.counter,
-              { color: isMottoOverLimit ? '#FF3B30' : colors.textSecondary },
-            ]}
-          >
-            {localMotto.trim().length}/{MOTTO_MAX}
-          </Text>
         </Group>
 
         <GroupTitle>自定义食谱</GroupTitle>
         <Group>
           {['早餐', '午餐', '晚餐'].map((meal, index) => (
-            <View key={meal}>
-              <TouchableOpacity
-                style={styles.customRow}
+            <View key={meal} style={styles.rowWrap}>
+              <Pressable
+                style={({ pressed }) => [
+                  styles.mealRow,
+                  index < 2 && {
+                    borderBottomWidth: StyleSheet.hairlineWidth,
+                    borderBottomColor: palette.separator,
+                  },
+                  pressed && styles.pressed,
+                ]}
                 onPress={() => openMealEditor(meal)}
-                activeOpacity={0.6}
+                accessibilityRole="button"
+                accessibilityLabel={`编辑${meal}食谱`}
               >
-                <Text style={[styles.customRowLabel, { color: colors.textPrimary }]}>{meal}</Text>
+                <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
+                  {meal}
+                </Text>
                 <View style={styles.rowRight}>
-                  <Text style={[styles.rowValue, { color: colors.textSecondary }]}>编辑内容</Text>
-                  <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
+                  <Text style={[profileType.rowValue, font('400'), { color: palette.secondaryText }]}>
+                    编辑内容
+                  </Text>
+                  <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
                 </View>
-              </TouchableOpacity>
-              {index < 2 && (
-                <View style={[styles.rowSeparator, { backgroundColor: colors.separator }]} />
-              )}
+              </Pressable>
             </View>
           ))}
         </Group>
 
-        <Group style={{ marginTop: 32 }}>
-          <TouchableOpacity style={styles.customRow} onPress={handleResetToday} activeOpacity={0.6}>
-            <Text style={[styles.customRowLabel, { color: colors.primary }]}>重置今日打卡数据</Text>
-          </TouchableOpacity>
+        <Group style={styles.resetGroup}>
+          <Pressable
+            style={({ pressed }) => [styles.resetRow, pressed && styles.pressed]}
+            onPress={handleResetToday}
+            accessibilityRole="button"
+            accessibilityLabel="重置今日打卡数据"
+          >
+            <Text style={[profileType.rowTitle, font('500'), { color: palette.danger }]}>
+              重置今日打卡数据
+            </Text>
+          </Pressable>
         </Group>
       </KeyboardAvoidingView>
 
-      {/* 饮食编辑二级弹窗 */}
-      {!!editingMeal && (
-        <View style={styles.modalOverlay}>
-          <KeyboardAvoidingView
-            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-            style={styles.modalCenter}
-          >
-            <View
-              style={[styles.editorCard, { backgroundColor: colors.card, borderColor: colors.cardBorder }]}
-            >
-              <View style={[styles.editorHeader, { borderBottomColor: colors.separator }]}>
-                <TouchableOpacity onPress={() => setEditingMeal(null)} style={styles.editorBtn}>
-                  <Text style={[styles.editorBtnText, { color: colors.textSecondary }]}>取消</Text>
-                </TouchableOpacity>
-                <Text style={[styles.editorTitle, { color: colors.textPrimary }]}>
-                  编辑{editingMeal}
-                </Text>
-                <TouchableOpacity onPress={saveMealEditor} style={styles.editorBtn}>
-                  <Text style={[styles.editorSave, { color: colors.primary }]}>保存</Text>
-                </TouchableOpacity>
-              </View>
-              <TextInput
-                style={[styles.editorInput, { color: colors.textPrimary }]}
-                value={tempMealText}
-                onChangeText={setTempMealText}
-                multiline
-                autoFocus
-                placeholder={`编辑${editingMeal}内容...\n首行将作为高亮标题显示`}
-                placeholderTextColor={colors.textSecondary}
-                textAlignVertical="top"
-              />
+      <Modal
+        visible={Boolean(editingMeal)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setEditingMeal(null)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={styles.modalOverlay}
+        >
+          <View style={[styles.editorCard, { backgroundColor: palette.cardBg }]}>
+            <View style={[styles.editorHeader, { borderBottomColor: palette.separator }]}>
+              <TouchableOpacity onPress={() => setEditingMeal(null)} style={styles.editorBtn}>
+                <Text style={[styles.editorBtnText, { color: palette.secondaryText }]}>取消</Text>
+              </TouchableOpacity>
+              <Text style={[styles.editorTitle, font('600'), { color: palette.primaryText }]}>
+                编辑{editingMeal}
+              </Text>
+              <TouchableOpacity onPress={saveMealEditor} style={styles.editorBtn}>
+                <Text style={[styles.editorSave, font('600'), { color: palette.accent }]}>保存</Text>
+              </TouchableOpacity>
             </View>
-          </KeyboardAvoidingView>
-        </View>
-      )}
+            <TextInput
+              style={[styles.editorInput, { color: palette.primaryText }]}
+              value={tempMealText}
+              onChangeText={setTempMealText}
+              multiline
+              autoFocus
+              placeholder={`编辑${editingMeal}内容...\n首行将作为高亮标题显示`}
+              placeholderTextColor={palette.mutedText}
+              textAlignVertical="top"
+            />
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </SettingsPage>
   );
 }
 
 const styles = StyleSheet.create({
+  firstTitle: { marginTop: 4 },
   customRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    minHeight: 48,
+    minHeight: 56,
     paddingHorizontal: 16,
   },
-  customRowLabel: { fontSize: 16, fontWeight: '400' },
-  rowRight: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  rowValue: { fontSize: 15 },
-  rowSeparator: { height: StyleSheet.hairlineWidth, marginLeft: 16 },
+  mottoHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 6,
+  },
+  rowWrap: { paddingHorizontal: 16 },
+  mealRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    minHeight: 56,
+  },
+  rowRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   stepper: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  stepBtn: { width: 32, height: 32, borderRadius: 16, justifyContent: 'center', alignItems: 'center' },
-  stepValue: { fontSize: 17, fontWeight: '600', minWidth: 85, textAlign: 'center' },
+  stepBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  stepBtnText: { fontSize: 18, lineHeight: 20 },
+  stepValue: { fontSize: 16, minWidth: 82, textAlign: 'center' },
   inputRow: { paddingHorizontal: 16, paddingBottom: 16 },
-  input: { fontSize: 17, fontWeight: '500', padding: 0 },
-  counter: { fontSize: 12, textAlign: 'right', paddingHorizontal: 16, paddingBottom: 10 },
-
+  input: { fontSize: 16, padding: 0 },
+  resetGroup: { marginTop: 24 },
+  resetRow: {
+    minHeight: 56,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pressed: { opacity: 0.68 },
   modalOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: 'rgba(0,0,0,0.5)',
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 20,
   },
-  modalCenter: { width: '100%', alignItems: 'center' },
-  editorCard: { width: '100%', borderRadius: 20, borderWidth: 1, overflow: 'hidden' },
+  editorCard: {
+    width: '100%',
+    maxWidth: 420,
+    borderRadius: 22,
+    overflow: 'hidden',
+  },
   editorHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 8,
+    paddingHorizontal: 10,
     paddingVertical: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   editorBtn: { padding: 8 },
   editorBtnText: { fontSize: 16 },
-  editorTitle: { fontSize: 17, fontWeight: '600' },
-  editorSave: { fontSize: 16, fontWeight: '600' },
+  editorTitle: { fontSize: 17 },
+  editorSave: { fontSize: 16 },
   editorInput: { height: 200, fontSize: 16, lineHeight: 24, padding: 16 },
 });
-// --- END OF FILE src/app/settings/health.tsx ---

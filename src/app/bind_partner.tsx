@@ -1,12 +1,12 @@
 // --- START OF FILE src/app/bind_partner.tsx ---
 import type { FriendProfile } from '../hooks/chat/useChatList';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { View, Text, StyleSheet, FlatList, TouchableOpacity, Alert, ActivityIndicator } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
+import { View, Text, StyleSheet, FlatList, Pressable, Alert, ActivityIndicator, useWindowDimensions } from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { StatusBar } from 'expo-status-bar';
 
 import { useAppTheme } from '../context/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
@@ -14,6 +14,16 @@ import { useHealthData } from '../hooks/useHealthData';
 import { buildProfileCacheKey } from '../hooks/profile/useProfileCache';
 import { supabase } from '../services/supabase';
 import { sendPushNotification } from '../services/pushService';
+import GlassSurface from '../components/ui/GlassSurface';
+import SemanticIcon from '../components/ui/SemanticIcon';
+import { getDeviceLayout } from '../components/ui/adaptiveLayout';
+import { useSharedTypography } from '../components/ui/sharedTypography';
+import ChatAvatar from '../components/chat/ChatAvatar';
+import {
+  getProfileLayoutGeometry,
+  profileColors,
+  profileType,
+} from '../components/profile/profileDesign';
 
 interface PartnerIdentity { userId: string | null; epoch: number }
 interface PartnerPageData {
@@ -445,74 +455,256 @@ export default function BindPartnerScreen() {
   };
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: palette.background }]} edges={['top']}>
-      <View style={[styles.header, { borderBottomColor: palette.separator }]}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-          <Ionicons name="chevron-back" size={28} color={palette.primary} />
-        </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: palette.textPrimary }]}>选择守护伴侣</Text>
-        <View style={{ width: 28 }} />
-      </View>
-
-      <View style={styles.subHeader}>
-        <Text style={[styles.subText, { color: palette.textSecondary }]}>打卡进度将仅向绑定的用户发送实时通知</Text>
-      </View>
-
-      {visibleBoundPartnerId && (
-        <View style={styles.unbindContainer}>
-          <TouchableOpacity style={[styles.unbindBtn, { backgroundColor: palette.card, borderColor: '#FF3B30' }]} onPress={handleUnbind}>
-            <Ionicons name="heart-dislike" size={20} color="#FF3B30" />
-            <Text style={styles.unbindText}>解除当前守护伴侣</Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {visibleLoading ? (
-        <View style={styles.center}><ActivityIndicator color={palette.primary} /></View>
-      ) : visibleFriends.length === 0 ? (
-        <View style={styles.center}>
-          <Ionicons name="people-outline" size={64} color={palette.separator} />
-          <Text style={{ color: palette.textSecondary, marginTop: 16 }}>你还没有添加好友哦</Text>
-        </View>
-      ) : (
-        <FlatList
-          data={visibleFriends}
-          keyExtractor={item => item.id}
-          contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 8 }}
-          renderItem={({ item }) => (
-            <TouchableOpacity style={[styles.friendCard, { backgroundColor: palette.card, borderColor: palette.cardBorder }]} onPress={() => handleBindPartner(item.id, item.username!)} activeOpacity={0.7}>
-              <View style={[styles.avatar, { backgroundColor: palette.primary }]}>
-                <Text style={styles.avatarText}>{item.username!.substring(0, 2).toUpperCase()}</Text>
-              </View>
-              <Text style={{ flex: 1, fontSize: 17, color: palette.textPrimary, fontWeight: '500' }}>{item.username}</Text>
-              
-              {visibleBoundPartnerId === item.id ? (
-                <Ionicons name="checkmark-circle" size={24} color="#34C759" />
-              ) : (
-                <View style={[styles.radioEmpty, { borderColor: palette.textSecondary }]} />
-              )}
-            </TouchableOpacity>
-          )}
-        />
-      )}
+    <SafeAreaView style={[styles.container, { backgroundColor: palette.background }]} edges={['left', 'right']}>
+      <BindPartnerContent
+        friends={visibleFriends}
+        boundPartnerId={visibleBoundPartnerId}
+        loading={visibleLoading}
+        onBack={() => router.back()}
+        onBindPartner={handleBindPartner}
+        onUnbind={handleUnbind}
+      />
     </SafeAreaView>
+  );
+}
+
+interface BindPartnerContentProps {
+  friends: FriendProfile[];
+  boundPartnerId: string | null;
+  loading: boolean;
+  onBack: () => void;
+  onBindPartner: (friendId: string, friendName: string) => void;
+  onUnbind: () => void;
+}
+
+function BindPartnerContent({
+  friends,
+  boundPartnerId,
+  loading,
+  onBack,
+  onBindPartner,
+  onUnbind,
+}: BindPartnerContentProps) {
+  const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
+  const font = useSharedTypography();
+  const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const layout = getDeviceLayout(width, height);
+  const geo = getProfileLayoutGeometry(layout, width);
+  const horizontalInset = Math.max(geo.tablet ? 28 : 20, insets.left + 12, insets.right + 12);
+
+  const boundFriend = boundPartnerId ? friends.find((f) => f.id === boundPartnerId) : null;
+  const boundPartnerLabel = boundFriend?.nickname || boundFriend?.username || '当前搭子';
+
+  return (
+    <View style={[styles.container, { backgroundColor: palette.pageBg }]}>
+      <StatusBar style={isDark ? 'light' : 'dark'} />
+      <View
+        style={[
+          styles.topBar,
+          {
+            paddingTop: Math.max(insets.top + 8, 16),
+            paddingHorizontal: horizontalInset,
+          },
+        ]}
+      >
+        <Pressable
+          onPress={onBack}
+          accessibilityRole="button"
+          accessibilityLabel="返回"
+          style={({ pressed }) => [pressed && styles.pressed]}
+        >
+          <GlassSurface dark={isDark} radius={22} style={styles.circleBtn}>
+            <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
+          </GlassSurface>
+        </Pressable>
+      </View>
+
+      <View
+        style={[
+          styles.inner,
+          geo.tablet && { maxWidth: geo.maxSubPageWidth, alignSelf: 'center', width: '100%' },
+          { paddingHorizontal: horizontalInset },
+        ]}
+      >
+        <Text
+          style={[
+            profileType.subPageTitle,
+            font('700'),
+            styles.pageTitle,
+            { color: palette.primaryText },
+          ]}
+        >
+          搭子关系
+        </Text>
+
+        {boundPartnerId ? (
+          <>
+            <View style={[styles.relationCard, { backgroundColor: palette.cardBg }]}>
+              <Text style={[styles.relationName, font('600'), { color: palette.primaryText }]}>
+                {boundPartnerLabel}
+              </Text>
+              <Text style={[profileType.body, font('400'), styles.relationState, { color: palette.secondaryText }]}>
+                已建立搭子关系
+              </Text>
+              <Text style={[profileType.caption, font('400'), styles.relationNote, { color: palette.secondaryText }]}>
+                打卡进度将仅向绑定的搭子发送实时通知
+              </Text>
+            </View>
+
+            <View style={[styles.manageCard, { backgroundColor: palette.cardBg }]}>
+              <Pressable
+                style={({ pressed }) => [styles.manageRow, pressed && styles.pressed]}
+                onPress={onUnbind}
+                accessibilityRole="button"
+                accessibilityLabel="解除搭子关系"
+              >
+                <Text style={[profileType.rowTitle, font('500'), { color: palette.danger }]}>
+                  解除搭子关系
+                </Text>
+              </Pressable>
+            </View>
+          </>
+        ) : (
+          <View style={[styles.relationCard, { backgroundColor: palette.cardBg }]}>
+            <Text style={[styles.relationName, font('600'), { color: palette.primaryText }]}>
+              尚未绑定搭子
+            </Text>
+            <Text style={[profileType.caption, font('400'), styles.relationNote, { color: palette.secondaryText }]}>
+              从下方好友中选择一位发送搭子邀请，对方同意后双方打卡进度将互相通知。
+            </Text>
+          </View>
+        )}
+
+        <Text
+          style={[
+            profileType.sectionTitle,
+            font('700'),
+            styles.listHeading,
+            { color: palette.primaryText },
+          ]}
+        >
+          选择好友
+        </Text>
+
+        {loading ? (
+          <View style={styles.center}>
+            <ActivityIndicator color={palette.accent} />
+          </View>
+        ) : friends.length === 0 ? (
+          <View style={[styles.emptyCard, { backgroundColor: palette.cardBg }]}>
+            <SemanticIcon name="room" size={32} color={palette.mutedText} />
+            <Text style={[profileType.body, font('400'), styles.emptyText, { color: palette.secondaryText }]}>
+              你还没有添加好友
+            </Text>
+          </View>
+        ) : (
+          <FlatList
+            data={friends}
+            keyExtractor={(item) => item.id}
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={{ paddingBottom: Math.max(insets.bottom + 28, 36) }}
+            renderItem={({ item, index }) => {
+              const label = item.nickname || item.username || '好友';
+              const isBound = boundPartnerId === item.id;
+              const isFirst = index === 0;
+              const isLast = index === friends.length - 1;
+              return (
+                <Pressable
+                  style={({ pressed }) => [
+                    styles.friendRow,
+                    { backgroundColor: palette.cardBg },
+                    isFirst && styles.friendRowFirst,
+                    isLast && styles.friendRowLast,
+                    !isLast && {
+                      borderBottomWidth: StyleSheet.hairlineWidth,
+                      borderBottomColor: palette.separator,
+                    },
+                    pressed && styles.pressed,
+                  ]}
+                  onPress={() => onBindPartner(item.id, label)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${label}${isBound ? '，当前已绑定' : '，发送搭子邀请'}`}
+                >
+                  <ChatAvatar seed={item.id} name={label} size={42} radius={12} dark={isDark} />
+                  <Text
+                    numberOfLines={1}
+                    style={[profileType.rowTitle, font('500'), styles.friendName, { color: palette.primaryText }]}
+                  >
+                    {label}
+                  </Text>
+                  {isBound ? (
+                    <SemanticIcon name="check" size={18} color={palette.success} />
+                  ) : (
+                    <Text style={[profileType.caption, font('500'), { color: palette.accent }]}>
+                      邀请
+                    </Text>
+                  )}
+                </Pressable>
+              );
+            }}
+          />
+        )}
+      </View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
-  backBtn: { padding: 4, marginLeft: -8 },
-  headerTitle: { fontSize: 17, fontWeight: '600' },
-  subHeader: { paddingHorizontal: 20, paddingVertical: 16 },
-  subText: { fontSize: 13, textAlign: 'center' },
-  center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  friendCard: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, paddingHorizontal: 16, borderRadius: 16, marginBottom: 12, borderWidth: 1 },
-  avatar: { width: 44, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center', marginRight: 16 },
-  avatarText: { color: '#FFF', fontWeight: 'bold', fontSize: 16 },
-  radioEmpty: { width: 22, height: 22, borderRadius: 11, borderWidth: 1.5 },
-  unbindContainer: { paddingHorizontal: 16, paddingBottom: 12 },
-  unbindBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 14, borderRadius: 16, borderWidth: 1 },
-  unbindText: { color: '#FF3B30', fontSize: 16, fontWeight: 'bold', marginLeft: 8 }
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingBottom: 10,
+  },
+  circleBtn: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inner: { flex: 1 },
+  pageTitle: { marginTop: 6, marginBottom: 18 },
+  relationCard: {
+    borderRadius: 20,
+    paddingHorizontal: 18,
+    paddingVertical: 18,
+  },
+  relationName: { fontSize: 20, lineHeight: 26 },
+  relationState: { marginTop: 6 },
+  relationNote: { marginTop: 10, lineHeight: 19 },
+  manageCard: {
+    marginTop: 14,
+    borderRadius: 18,
+    paddingHorizontal: 16,
+  },
+  manageRow: {
+    height: 56,
+    justifyContent: 'center',
+  },
+  listHeading: {
+    marginTop: 22,
+    marginBottom: 10,
+  },
+  center: { paddingVertical: 48, alignItems: 'center' },
+  emptyCard: {
+    borderRadius: 18,
+    paddingVertical: 36,
+    alignItems: 'center',
+    gap: 10,
+  },
+  emptyText: { textAlign: 'center' },
+  friendRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    gap: 12,
+  },
+  friendRowFirst: { borderTopLeftRadius: 18, borderTopRightRadius: 18 },
+  friendRowLast: { borderBottomLeftRadius: 18, borderBottomRightRadius: 18 },
+  friendName: { flex: 1 },
+  pressed: { opacity: 0.68 },
 });
 // --- END OF FILE src/app/bind_partner.tsx ---
