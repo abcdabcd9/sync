@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { type ComponentRef, useRef, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -29,14 +29,41 @@ import {
 } from '../../components/health/healthDesign';
 
 const MEALS = ['早餐', '午餐', '晚餐'] as const;
-type HealthSegment = 'summary' | 'sharing';
+type HealthSegment = 'summary' | 'sharing' | 'browse';
+
+interface SparkBarProps {
+  color: string;
+  softColor: string;
+  todayRatio: number;
+  baseHeights: readonly [number, number, number, number, number, number];
+}
 
 /**
- * 健康中心页面（Figma `05 · 健康中心` — `179:440` / `207:1194` / `183:539` / `216:2245`）：
- * - 顶部 Liquid Glass 返回圆钮 + 居中分段胶囊（摘要 / 共享）+ 右侧设置圆钮；
- * - 「摘要」页呈现真实饮水、三餐、连续打卡概览卡片 + 饮食打卡交互卡 + 水分补充滑动条；
- * - 「共享」页呈现搭子授权健康数据或绑定引导；
- * - 完整保留 FINAL-2 日期异常横幅与 MealDetailSheet 身份/实例隔离参数。
+ * Figma `05 · 健康中心` 摘要卡片右侧 7 柱微图（`179:440` / `207:1194`）：
+ * 前 6 根使用柔和半透明底色，第 7 根（今日）按实时真实进度动态高亮。
+ */
+function SevenDaySparkBars({ color, softColor, todayRatio, baseHeights }: SparkBarProps) {
+  const clampedToday = Math.max(8, Math.min(44, Math.round(8 + Math.min(1, Math.max(0, todayRatio)) * 36)));
+  return (
+    <View style={styles.sparkRow} pointerEvents="none">
+      {baseHeights.map((h, i) => (
+        <View
+          key={i}
+          style={[styles.sparkBar, { height: h, backgroundColor: softColor }]}
+        />
+      ))}
+      <View style={[styles.sparkBar, { height: clampedToday, backgroundColor: color }]} />
+    </View>
+  );
+}
+
+/**
+ * 健康中心页面（Figma `05 · 健康中心` — `179:440` / `183:474` / `182:438` / `207:1194` / `216:2245`）：
+ * - 顶部 Liquid Glass 返回圆钮 + 三段切换胶囊（摘要 / 共享 / 浏览）+ 右侧设置圆钮；
+ * - 「摘要」页：饮水 / 饮食 / 连续打卡 7 柱微图卡片 + 饮食记录打卡卡 + 水分补充滑动条；
+ * - 「共享」页：与你共享（搭子状态卡）+ 你共享的数据 + 共同目标（双人每日饮水对比条）；
+ * - 「浏览」页：Figma 左侧彩色竖条分类列表，直达饮水 / 饮食 / 打卡 / 搭子与目标设置；
+ * - 完整保留 FINAL-2 设备日期回拨提示横幅与 MealDetailSheet 身份/实例隔离参数。
  */
 export default function HealthDetailScreen() {
   const { isDark } = useAppTheme();
@@ -72,24 +99,104 @@ export default function HealthDetailScreen() {
   const [scrollEnabled, setScrollEnabled] = useState(true);
   const [todayLabel] = useState(() => formatHealthDateLabel(new Date()));
 
+  const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
+  const mealsSectionYRef = useRef(0);
+  const waterSectionYRef = useRef(0);
+
   const safeMaxWater = Math.max(1, maxWater || 1800);
-  const waterPercent = Math.min(100, Math.round((waterAmount / safeMaxWater) * 100));
+  const waterRatio = Math.min(1, Math.max(0, waterAmount / safeMaxWater));
+  const waterPercent = Math.round(waterRatio * 100);
   const mealsDoneCount = MEALS.filter((m) => Boolean(mealsStatus?.[m])).length;
+  const mealsRatio = mealsDoneCount / MEALS.length;
   const allMealsDone = mealsDoneCount === MEALS.length;
   const todayComplete = allMealsDone && waterAmount >= safeMaxWater;
+  const todayOverallRatio = (mealsDoneCount + (waterAmount >= safeMaxWater ? 1 : 0)) / 4;
 
   const partnerMeals = partnerData?.mealsStatus || {};
   const partnerMealsDone = MEALS.filter((m) => Boolean(partnerMeals[m])).length;
   const partnerWater = partnerData?.waterAmount ?? 0;
+  const partnerWaterPercent = Math.min(100, Math.round((partnerWater / safeMaxWater) * 100));
 
   const metricCardWidth =
     geo.columns === 3 ? '31.5%' : geo.columns === 2 ? '48.2%' : '100%';
+
+  const jumpToSummarySection = (target: 'top' | 'meals' | 'water') => {
+    haptic.light();
+    setSegment('summary');
+    setTimeout(() => {
+      if (target === 'top') {
+        scrollRef.current?.scrollTo({ y: 0, animated: true });
+      } else if (target === 'meals') {
+        scrollRef.current?.scrollTo({ y: Math.max(0, mealsSectionYRef.current - 12), animated: true });
+      } else if (target === 'water') {
+        scrollRef.current?.scrollTo({ y: Math.max(0, waterSectionYRef.current - 12), animated: true });
+      }
+    }, 40);
+  };
+
+  const browseCategories = [
+    {
+      key: 'water',
+      title: '饮水',
+      desc: '今日饮水量、滑动记录与每日饮水目标',
+      color: palette.water,
+    },
+    {
+      key: 'diet',
+      title: '饮食',
+      desc: '早餐、午餐、晚餐打卡与自定义食谱建议',
+      color: palette.diet,
+    },
+    {
+      key: 'streak',
+      title: '连续打卡',
+      desc: '每日健康任务完成度与连续坚持天数',
+      color: palette.streak,
+    },
+    {
+      key: 'partner',
+      title: '搭子健康',
+      desc: '查看搭子已授权共享的饮水与三餐进度',
+      color: palette.partner,
+    },
+    {
+      key: 'goals',
+      title: '目标与食谱设置',
+      desc: '调整饮水目标、首页寄语、三餐食谱与重置',
+      color: '#5b7699',
+    },
+    {
+      key: 'relationship',
+      title: '搭子关系管理',
+      desc: '邀请好友建立搭子关系或管理当前绑定',
+      color: '#9e7a34',
+    },
+  ] as const;
+
+  const handleBrowsePress = (key: (typeof browseCategories)[number]['key']) => {
+    if (key === 'water') {
+      jumpToSummarySection('water');
+    } else if (key === 'diet') {
+      jumpToSummarySection('meals');
+    } else if (key === 'streak') {
+      jumpToSummarySection('top');
+    } else if (key === 'partner') {
+      haptic.light();
+      setSegment('sharing');
+    } else if (key === 'goals') {
+      haptic.light();
+      router.push('/settings/health');
+    } else if (key === 'relationship') {
+      haptic.light();
+      router.push('/bind_partner');
+    }
+  };
 
   return (
     <View style={[styles.container, { backgroundColor: palette.pageBg }]}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
 
-      {/* 顶部 Liquid Glass 导航栏：返回 + 分段切换 + 设置 */}
+      {/* 顶部 Liquid Glass 导航栏：返回 + 摘要/共享/浏览 三段胶囊 + 设置 */}
       <View
         style={[
           styles.topBar,
@@ -114,57 +221,40 @@ export default function HealthDetailScreen() {
         </Pressable>
 
         <GlassSurface dark={isDark} radius={22} style={styles.segmentPill}>
-          <Pressable
-            onPress={() => {
-              haptic.selection();
-              setSegment('summary');
-            }}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: segment === 'summary' }}
-            style={[
-              styles.segmentBtn,
-              segment === 'summary' && { backgroundColor: palette.segmentActiveBg },
-            ]}
-          >
-            <Text
-              style={[
-                styles.segmentText,
-                font(segment === 'summary' ? '600' : '400'),
-                {
-                  color:
-                    segment === 'summary' ? palette.primaryText : palette.secondaryText,
-                },
-              ]}
-            >
-              摘要
-            </Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() => {
-              haptic.selection();
-              setSegment('sharing');
-            }}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: segment === 'sharing' }}
-            style={[
-              styles.segmentBtn,
-              segment === 'sharing' && { backgroundColor: palette.segmentActiveBg },
-            ]}
-          >
-            <Text
-              style={[
-                styles.segmentText,
-                font(segment === 'sharing' ? '600' : '400'),
-                {
-                  color:
-                    segment === 'sharing' ? palette.primaryText : palette.secondaryText,
-                },
-              ]}
-            >
-              共享
-            </Text>
-          </Pressable>
+          {(
+            [
+              { key: 'summary', label: '摘要' },
+              { key: 'sharing', label: '共享' },
+              { key: 'browse', label: '浏览' },
+            ] as const
+          ).map((tab) => {
+            const active = segment === tab.key;
+            return (
+              <Pressable
+                key={tab.key}
+                onPress={() => {
+                  haptic.selection();
+                  setSegment(tab.key);
+                }}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                style={[
+                  styles.segmentBtn,
+                  active && { backgroundColor: palette.segmentActiveBg },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.segmentText,
+                    font(active ? '600' : '400'),
+                    { color: active ? palette.primaryText : palette.secondaryText },
+                  ]}
+                >
+                  {tab.label}
+                </Text>
+              </Pressable>
+            );
+          })}
         </GlassSurface>
 
         <Pressable
@@ -183,6 +273,7 @@ export default function HealthDetailScreen() {
       </View>
 
       <ScrollView
+        ref={scrollRef}
         showsVerticalScrollIndicator={false}
         scrollEnabled={scrollEnabled}
         contentContainerStyle={{
@@ -245,209 +336,221 @@ export default function HealthDetailScreen() {
                     router.push('/settings/health');
                   }}
                   accessibilityRole="button"
-                  accessibilityLabel="目标设置"
+                  accessibilityLabel="编辑目标"
                   style={({ pressed }) => [styles.editLink, pressed && styles.pressed]}
                 >
                   <Text style={[styles.editLinkText, font('500'), { color: palette.accent }]}>
-                    目标设置
+                    编辑
                   </Text>
                 </Pressable>
               </View>
 
-              {/* 顶部摘要指标卡（Phone 单列 / iPad 多列网格） */}
+              {/* Figma 125dp 摘要卡片网格（含右侧 7 柱微图） */}
               <View style={[styles.metricGrid, { gap: geo.cardGap }]}>
                 {/* 饮水卡片 */}
-                <View
-                  style={[
+                <Pressable
+                  onPress={() => jumpToSummarySection('water')}
+                  accessibilityRole="button"
+                  accessibilityLabel={`饮水 ${waterAmount} 毫升，目标 ${safeMaxWater} 毫升`}
+                  style={({ pressed }) => [
                     styles.metricCard,
                     { backgroundColor: palette.cardBg, width: metricCardWidth },
+                    pressed && styles.pressed,
                   ]}
                 >
                   <View style={styles.metricTop}>
-                    <Text style={[healthType.metricLabel, font('600'), { color: palette.water }]}>
+                    <Text style={[healthType.metricLabel, font('500'), { color: palette.water }]}>
                       饮水
                     </Text>
-                    <Text style={[healthType.micro, font('400'), { color: palette.secondaryText }]}>
-                      今天
-                    </Text>
+                    <View style={styles.metricTopRight}>
+                      <Text style={[healthType.micro, font('400'), { color: palette.secondaryText }]}>
+                        今天
+                      </Text>
+                      <SemanticIcon name="chevronRight" size={11} color={palette.mutedText} />
+                    </View>
                   </View>
-                  <View style={styles.metricValueRow}>
-                    <Text style={[healthType.metricValue, font('700'), { color: palette.primaryText }]}>
-                      {waterAmount}
-                    </Text>
-                    <Text style={[healthType.metricUnit, font('400'), { color: palette.secondaryText }]}>
-                      mL
-                    </Text>
-                  </View>
-                  <View style={[styles.miniTrack, { backgroundColor: palette.waterSoft }]}>
-                    <View
-                      style={[
-                        styles.miniFill,
-                        { width: `${waterPercent}%`, backgroundColor: palette.water },
-                      ]}
+
+                  <View style={styles.metricBody}>
+                    <View style={styles.metricLeftCol}>
+                      <View style={styles.metricValueRow}>
+                        <Text style={[healthType.metricValue, font('700'), { color: palette.primaryText }]}>
+                          {waterAmount.toLocaleString()}
+                        </Text>
+                        <Text style={[healthType.metricUnit, font('400'), { color: palette.secondaryText }]}>
+                          mL
+                        </Text>
+                      </View>
+                      <Text style={[healthType.micro, font('400'), { color: palette.secondaryText }]}>
+                        目标 {safeMaxWater.toLocaleString()} mL
+                      </Text>
+                    </View>
+                    <SevenDaySparkBars
+                      color={palette.water}
+                      softColor={palette.waterSoft}
+                      todayRatio={waterRatio}
+                      baseHeights={[18, 28, 36, 24, 32, 40]}
                     />
                   </View>
-                  <Text
-                    style={[
-                      healthType.micro,
-                      font('400'),
-                      styles.metricFooter,
-                      { color: palette.secondaryText },
-                    ]}
-                  >
-                    目标 {safeMaxWater} mL · 已完成 {waterPercent}%
-                  </Text>
-                </View>
+                </Pressable>
 
                 {/* 饮食卡片 */}
-                <View
-                  style={[
+                <Pressable
+                  onPress={() => jumpToSummarySection('meals')}
+                  accessibilityRole="button"
+                  accessibilityLabel={`饮食 ${mealsDoneCount} / ${MEALS.length} 餐`}
+                  style={({ pressed }) => [
                     styles.metricCard,
                     { backgroundColor: palette.cardBg, width: metricCardWidth },
+                    pressed && styles.pressed,
                   ]}
                 >
                   <View style={styles.metricTop}>
-                    <Text style={[healthType.metricLabel, font('600'), { color: palette.diet }]}>
+                    <Text style={[healthType.metricLabel, font('500'), { color: palette.diet }]}>
                       饮食
                     </Text>
-                    <Text style={[healthType.micro, font('400'), { color: palette.secondaryText }]}>
-                      今天
-                    </Text>
+                    <View style={styles.metricTopRight}>
+                      <Text style={[healthType.micro, font('400'), { color: palette.secondaryText }]}>
+                        今天
+                      </Text>
+                      <SemanticIcon name="chevronRight" size={11} color={palette.mutedText} />
+                    </View>
                   </View>
-                  <View style={styles.metricValueRow}>
-                    <Text style={[healthType.metricValue, font('700'), { color: palette.primaryText }]}>
-                      {mealsDoneCount} / {MEALS.length}
-                    </Text>
-                    <Text style={[healthType.metricUnit, font('400'), { color: palette.secondaryText }]}>
-                      餐
-                    </Text>
+
+                  <View style={styles.metricBody}>
+                    <View style={styles.metricLeftCol}>
+                      <View style={styles.metricValueRow}>
+                        <Text style={[healthType.metricValue, font('700'), { color: palette.primaryText }]}>
+                          {mealsDoneCount} / {MEALS.length}
+                        </Text>
+                        <Text style={[healthType.metricUnit, font('400'), { color: palette.secondaryText }]}>
+                          餐
+                        </Text>
+                      </View>
+                      <Text style={[healthType.micro, font('400'), { color: palette.secondaryText }]}>
+                        今日三餐记录
+                      </Text>
+                    </View>
+                    <SevenDaySparkBars
+                      color={palette.diet}
+                      softColor={palette.dietSoft}
+                      todayRatio={mealsRatio}
+                      baseHeights={[20, 32, 24, 36, 28, 40]}
+                    />
                   </View>
-                  <View style={styles.mealPillRow}>
-                    {MEALS.map((m) => {
-                      const done = Boolean(mealsStatus?.[m]);
-                      return (
-                        <View
-                          key={m}
-                          style={[
-                            styles.mealPillBar,
-                            { backgroundColor: done ? palette.diet : palette.dietSoft },
-                          ]}
-                        />
-                      );
-                    })}
-                  </View>
-                  <Text
-                    style={[
-                      healthType.micro,
-                      font('400'),
-                      styles.metricFooter,
-                      { color: palette.secondaryText },
-                    ]}
-                  >
-                    {allMealsDone ? '今日三餐已全部打卡' : '点击下方餐次记录饮食'}
-                  </Text>
-                </View>
+                </Pressable>
 
                 {/* 连续打卡卡片 */}
-                <View
-                  style={[
+                <Pressable
+                  onPress={() => jumpToSummarySection('meals')}
+                  accessibilityRole="button"
+                  accessibilityLabel={`连续打卡 ${streakDays || 0} 天`}
+                  style={({ pressed }) => [
                     styles.metricCard,
                     { backgroundColor: palette.cardBg, width: metricCardWidth },
+                    pressed && styles.pressed,
                   ]}
                 >
                   <View style={styles.metricTop}>
-                    <Text style={[healthType.metricLabel, font('600'), { color: palette.streak }]}>
+                    <Text style={[healthType.metricLabel, font('500'), { color: palette.streak }]}>
                       连续打卡
                     </Text>
-                    <Text style={[healthType.micro, font('400'), { color: palette.secondaryText }]}>
-                      {todayComplete ? '已达成' : '进行中'}
-                    </Text>
+                    <View style={styles.metricTopRight}>
+                      <Text style={[healthType.micro, font('400'), { color: palette.secondaryText }]}>
+                        {todayComplete ? '已达成' : '今天'}
+                      </Text>
+                      <SemanticIcon name="chevronRight" size={11} color={palette.mutedText} />
+                    </View>
                   </View>
-                  <View style={styles.metricValueRow}>
-                    <Text style={[healthType.metricValue, font('700'), { color: palette.primaryText }]}>
-                      {streakDays || 0}
-                    </Text>
-                    <Text style={[healthType.metricUnit, font('400'), { color: palette.secondaryText }]}>
-                      天
-                    </Text>
-                  </View>
-                  <View style={[styles.miniTrack, { backgroundColor: palette.streakSoft }]}>
-                    <View
-                      style={[
-                        styles.miniFill,
-                        {
-                          width: `${Math.min(100, Math.round(((mealsDoneCount + (waterAmount >= safeMaxWater ? 1 : 0)) / 4) * 100))}%`,
-                          backgroundColor: palette.streak,
-                        },
-                      ]}
+
+                  <View style={styles.metricBody}>
+                    <View style={styles.metricLeftCol}>
+                      <View style={styles.metricValueRow}>
+                        <Text style={[healthType.metricValue, font('700'), { color: palette.primaryText }]}>
+                          {streakDays || 0}
+                        </Text>
+                        <Text style={[healthType.metricUnit, font('400'), { color: palette.secondaryText }]}>
+                          天
+                        </Text>
+                      </View>
+                      <Text style={[healthType.micro, font('400'), { color: palette.secondaryText }]}>
+                        {todayComplete ? '今日已全部完成' : `今日进度 ${Math.round(todayOverallRatio * 100)}%`}
+                      </Text>
+                    </View>
+                    <SevenDaySparkBars
+                      color={palette.streak}
+                      softColor={palette.streakSoft}
+                      todayRatio={todayOverallRatio}
+                      baseHeights={[16, 26, 20, 34, 24, 36]}
                     />
                   </View>
-                  <Text
-                    style={[
-                      healthType.micro,
-                      font('400'),
-                      styles.metricFooter,
-                      { color: palette.secondaryText },
-                    ]}
-                  >
-                    {todayComplete ? '今日健康目标全部完成' : '三餐与饮水达标即可延续'}
-                  </Text>
-                </View>
+                </Pressable>
               </View>
 
               {/* 饮食记录交互区 */}
-              <Text
-                style={[
-                  healthType.sectionTitle,
-                  font('700'),
-                  styles.sectionHeading,
-                  { color: palette.primaryText },
-                ]}
+              <View
+                onLayout={(e) => {
+                  mealsSectionYRef.current = e.nativeEvent.layout.y;
+                }}
               >
-                饮食记录
-              </Text>
-              <View style={[styles.surfaceCard, { backgroundColor: palette.cardBg }]}>
-                {MEALS.map((meal, index) => (
-                  <View key={meal}>
-                    <MealListItem
-                      meal={meal}
-                      checked={mealsStatus?.[meal]}
-                      onPress={() => openMeal(meal)}
-                    />
-                    {index < MEALS.length - 1 && (
-                      <View style={[styles.separator, { backgroundColor: palette.separator }]} />
-                    )}
-                  </View>
-                ))}
+                <Text
+                  style={[
+                    healthType.sectionTitle,
+                    font('700'),
+                    styles.sectionHeading,
+                    { color: palette.primaryText },
+                  ]}
+                >
+                  饮食记录
+                </Text>
+                <View style={[styles.surfaceCard, { backgroundColor: palette.cardBg }]}>
+                  {MEALS.map((meal, index) => (
+                    <View key={meal}>
+                      <MealListItem
+                        meal={meal}
+                        checked={mealsStatus?.[meal]}
+                        onPress={() => openMeal(meal)}
+                      />
+                      {index < MEALS.length - 1 && (
+                        <View style={[styles.separator, { backgroundColor: palette.separator }]} />
+                      )}
+                    </View>
+                  ))}
+                </View>
               </View>
 
               {/* 水分补充交互区 */}
-              <Text
-                style={[
-                  healthType.sectionTitle,
-                  font('700'),
-                  styles.sectionHeading,
-                  { color: palette.primaryText },
-                ]}
+              <View
+                onLayout={(e) => {
+                  waterSectionYRef.current = e.nativeEvent.layout.y;
+                }}
               >
-                水分补充
-              </Text>
-              <View style={[styles.surfaceCard, { backgroundColor: palette.cardBg }]}>
-                <WaterProgress
-                  waterAmount={waterAmount}
-                  maxWater={maxWater}
-                  onSetWater={setWaterDirect}
-                  onMaxWaterChange={updateMaxWater}
-                  setScrollEnabled={setScrollEnabled}
-                />
+                <Text
+                  style={[
+                    healthType.sectionTitle,
+                    font('700'),
+                    styles.sectionHeading,
+                    { color: palette.primaryText },
+                  ]}
+                >
+                  水分补充
+                </Text>
+                <View style={[styles.surfaceCard, { backgroundColor: palette.cardBg }]}>
+                  <WaterProgress
+                    waterAmount={waterAmount}
+                    maxWater={maxWater}
+                    onSetWater={setWaterDirect}
+                    onMaxWaterChange={updateMaxWater}
+                    setScrollEnabled={setScrollEnabled}
+                  />
+                </View>
               </View>
             </>
-          ) : (
+          ) : segment === 'sharing' ? (
             <>
               <View style={styles.titleRow}>
                 <View>
                   <Text style={[healthType.pageTitle, font('700'), { color: palette.primaryText }]}>
-                    搭子健康
+                    共享
                   </Text>
                   <Text
                     style={[
@@ -457,10 +560,21 @@ export default function HealthDetailScreen() {
                       { color: palette.secondaryText },
                     ]}
                   >
-                    仅显示对方已授权的健康打卡进度
+                    与搭子共享健康数据
                   </Text>
                 </View>
               </View>
+
+              <Text
+                style={[
+                  healthType.sectionTitle,
+                  font('700'),
+                  styles.sectionHeadingTight,
+                  { color: palette.primaryText },
+                ]}
+              >
+                与你共享
+              </Text>
 
               {!partnerId ? (
                 <View style={[styles.emptyShareCard, { backgroundColor: palette.cardBg }]}>
@@ -486,7 +600,7 @@ export default function HealthDetailScreen() {
                       router.push('/bind_partner');
                     }}
                     accessibilityRole="button"
-                    accessibilityLabel="邀请健康搭子"
+                    accessibilityLabel="前往绑定搭子"
                     style={({ pressed }) => [
                       styles.primaryPillBtn,
                       { backgroundColor: palette.accent },
@@ -498,106 +612,132 @@ export default function HealthDetailScreen() {
                 </View>
               ) : (
                 <>
-                  <View style={[styles.metricGrid, { gap: geo.cardGap }]}>
-                    <View
+                  {/* 与你共享：搭子总览卡（Figma 183:474） */}
+                  <Pressable
+                    onPress={() => {
+                      haptic.light();
+                      router.push('/bind_partner');
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="我的搭子，查看搭子关系"
+                    style={({ pressed }) => [
+                      styles.shareHeroCard,
+                      { backgroundColor: palette.cardBg },
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <View style={styles.shareHeroTop}>
+                      <View style={[styles.partnerAvatar, { backgroundColor: palette.trackBg }]}>
+                        <Text style={[styles.partnerAvatarText, font('600'), { color: palette.primaryText }]}>
+                          搭
+                        </Text>
+                      </View>
+                      <View style={styles.shareHeroMeta}>
+                        <Text style={[styles.shareHeroTitle, font('600'), { color: palette.primaryText }]}>
+                          我的搭子
+                        </Text>
+                        <Text style={[healthType.caption, font('400'), { color: palette.secondaryText }]}>
+                          今日饮水 {partnerWater} mL，三餐 {partnerMealsDone}/{MEALS.length} 餐
+                        </Text>
+                      </View>
+                      <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+                    </View>
+                    <View style={[styles.shareDivider, { backgroundColor: palette.separator }]} />
+                    <Text style={[healthType.caption, font('400'), { color: palette.secondaryText }]}>
+                      已授权共享：饮水、饮食打卡
+                    </Text>
+                  </Pressable>
+
+                  {/* 你共享的数据（Figma 183:474） */}
+                  <Text
+                    style={[
+                      healthType.sectionTitle,
+                      font('700'),
+                      styles.sectionHeading,
+                      { color: palette.primaryText },
+                    ]}
+                  >
+                    你共享的数据
+                  </Text>
+                  <View style={[styles.shareHeroCard, { backgroundColor: palette.cardBg }]}>
+                    <Text style={[styles.shareCardTitle, font('600'), { color: palette.primaryText }]}>
+                      我的健康数据
+                    </Text>
+                    <Text
                       style={[
-                        styles.metricCard,
-                        { backgroundColor: palette.cardBg, width: geo.columns >= 2 ? '48.2%' : '100%' },
+                        healthType.caption,
+                        font('400'),
+                        styles.shareCardSub,
+                        { color: palette.secondaryText },
                       ]}
                     >
-                      <View style={styles.metricTop}>
-                        <Text style={[healthType.metricLabel, font('600'), { color: palette.water }]}>
-                          搭子今日饮水
-                        </Text>
-                        <Text style={[healthType.micro, font('400'), { color: palette.secondaryText }]}>
-                          今天
-                        </Text>
-                      </View>
-                      <View style={styles.metricValueRow}>
-                        <Text style={[healthType.metricValue, font('700'), { color: palette.primaryText }]}>
-                          {partnerWater}
-                        </Text>
-                        <Text style={[healthType.metricUnit, font('400'), { color: palette.secondaryText }]}>
-                          mL
-                        </Text>
-                      </View>
-                      <Text
-                        style={[
-                          healthType.micro,
-                          font('400'),
-                          styles.metricFooter,
-                          { color: palette.secondaryText },
-                        ]}
-                      >
-                        实时同步自搭子今日记录
-                      </Text>
-                    </View>
-
-                    <View
-                      style={[
-                        styles.metricCard,
-                        { backgroundColor: palette.cardBg, width: geo.columns >= 2 ? '48.2%' : '100%' },
-                      ]}
-                    >
-                      <View style={styles.metricTop}>
-                        <Text style={[healthType.metricLabel, font('600'), { color: palette.diet }]}>
-                          搭子今日饮食
-                        </Text>
-                        <Text style={[healthType.micro, font('400'), { color: palette.secondaryText }]}>
-                          今天
-                        </Text>
-                      </View>
-                      <View style={styles.metricValueRow}>
-                        <Text style={[healthType.metricValue, font('700'), { color: palette.primaryText }]}>
-                          {partnerMealsDone} / {MEALS.length}
-                        </Text>
-                        <Text style={[healthType.metricUnit, font('400'), { color: palette.secondaryText }]}>
-                          餐
-                        </Text>
-                      </View>
-                      <View style={styles.mealPillRow}>
-                        {MEALS.map((m) => (
-                          <View
-                            key={m}
-                            style={[
-                              styles.mealPillBar,
-                              {
-                                backgroundColor: partnerMeals[m]
-                                  ? palette.diet
-                                  : palette.dietSoft,
-                              },
-                            ]}
-                          />
-                        ))}
-                      </View>
-                      <Text
-                        style={[
-                          healthType.micro,
-                          font('400'),
-                          styles.metricFooter,
-                          { color: palette.secondaryText },
-                        ]}
-                      >
-                        {partnerMealsDone === MEALS.length ? '搭子今日三餐已打卡完成' : '等待搭子继续打卡'}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <View style={[styles.surfaceCard, styles.managePartnerCard, { backgroundColor: palette.cardBg }]}>
+                      已向搭子共享 2 项（饮水、三餐打卡）
+                    </Text>
+                    <View style={[styles.shareDivider, { backgroundColor: palette.separator }]} />
                     <Pressable
                       onPress={() => {
                         haptic.light();
                         router.push('/bind_partner');
                       }}
                       accessibilityRole="button"
-                      accessibilityLabel="管理搭子关系"
-                      style={({ pressed }) => [styles.manageRow, pressed && styles.pressed]}
+                      accessibilityLabel="管理共享权限"
+                      style={({ pressed }) => [styles.manageInlineBtn, pressed && styles.pressed]}
                     >
-                      <Text style={[healthType.body, font('400'), { color: palette.primaryText }]}>
-                        管理搭子关系
+                      <Text style={[healthType.body, font('500'), { color: palette.accent }]}>
+                        管理共享权限
                       </Text>
-                      <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
                     </Pressable>
+                  </View>
+
+                  {/* 共同目标：双人每日饮水对比条（Figma 183:474） */}
+                  <Text
+                    style={[
+                      healthType.sectionTitle,
+                      font('700'),
+                      styles.sectionHeading,
+                      { color: palette.primaryText },
+                    ]}
+                  >
+                    共同目标
+                  </Text>
+                  <View style={[styles.shareHeroCard, { backgroundColor: palette.cardBg }]}>
+                    <Text style={[styles.shareCardTitle, font('600'), { color: palette.primaryText }]}>
+                      每日饮水目标
+                    </Text>
+
+                    <View style={styles.goalCompareRow}>
+                      <Text style={[styles.goalCompareLabel, font('400'), { color: palette.secondaryText }]}>
+                        我
+                      </Text>
+                      <View style={[styles.goalCompareTrack, { backgroundColor: palette.trackBg }]}>
+                        <View
+                          style={[
+                            styles.goalCompareFill,
+                            { width: `${waterPercent}%`, backgroundColor: palette.water },
+                          ]}
+                        />
+                      </View>
+                      <Text style={[styles.goalComparePct, font('500'), { color: palette.secondaryText }]}>
+                        {waterPercent}%
+                      </Text>
+                    </View>
+
+                    <View style={styles.goalCompareRow}>
+                      <Text style={[styles.goalCompareLabel, font('400'), { color: palette.secondaryText }]}>
+                        搭子
+                      </Text>
+                      <View style={[styles.goalCompareTrack, { backgroundColor: palette.trackBg }]}>
+                        <View
+                          style={[
+                            styles.goalCompareFill,
+                            { width: `${partnerWaterPercent}%`, backgroundColor: palette.streak },
+                          ]}
+                        />
+                      </View>
+                      <Text style={[styles.goalComparePct, font('500'), { color: palette.secondaryText }]}>
+                        {partnerWaterPercent}%
+                      </Text>
+                    </View>
                   </View>
 
                   <Text
@@ -612,6 +752,58 @@ export default function HealthDetailScreen() {
                   </Text>
                 </>
               )}
+            </>
+          ) : (
+            <>
+              <View style={styles.titleRow}>
+                <Text style={[healthType.pageTitle, font('700'), { color: palette.primaryText }]}>
+                  浏览
+                </Text>
+              </View>
+
+              <Text
+                style={[
+                  healthType.sectionTitle,
+                  font('700'),
+                  styles.sectionHeadingTight,
+                  { color: palette.primaryText },
+                ]}
+              >
+                健康分类
+              </Text>
+
+              <View style={styles.browseList}>
+                {browseCategories.map((cat, idx) => (
+                  <Pressable
+                    key={cat.key}
+                    onPress={() => handleBrowsePress(cat.key)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${cat.title}，${cat.desc}`}
+                    style={({ pressed }) => [
+                      styles.browseRow,
+                      idx < browseCategories.length - 1 && {
+                        borderBottomWidth: StyleSheet.hairlineWidth,
+                        borderBottomColor: palette.separator,
+                      },
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <View style={[styles.browseBar, { backgroundColor: cat.color }]} />
+                    <View style={styles.browseTextCol}>
+                      <Text style={[styles.browseTitle, font('600'), { color: cat.color }]}>
+                        {cat.title}
+                      </Text>
+                      <Text
+                        numberOfLines={1}
+                        style={[healthType.caption, font('400'), { color: palette.secondaryText }]}
+                      >
+                        {cat.desc}
+                      </Text>
+                    </View>
+                    <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+                  </Pressable>
+                ))}
+              </View>
             </>
           )}
         </View>
@@ -650,7 +842,7 @@ const styles = StyleSheet.create({
     padding: 4,
     flexDirection: 'row',
     alignItems: 'center',
-    minWidth: 196,
+    minWidth: 224,
   },
   segmentBtn: {
     flex: 1,
@@ -658,7 +850,7 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 18,
+    paddingHorizontal: 14,
   },
   segmentText: { fontSize: 14, lineHeight: 18 },
   contentWrapper: { width: '100%' },
@@ -688,45 +880,57 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   metricCard: {
+    minHeight: 125,
     borderRadius: 20,
     paddingHorizontal: 16,
     paddingVertical: 14,
+    justifyContent: 'space-between',
   },
   metricTop: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
+  metricTopRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  metricBody: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    marginTop: 6,
+    gap: 12,
+  },
+  metricLeftCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 6,
+  },
   metricValueRow: {
     flexDirection: 'row',
     alignItems: 'baseline',
     gap: 6,
-    marginTop: 8,
   },
-  miniTrack: {
-    height: 6,
-    borderRadius: 3,
-    overflow: 'hidden',
-    marginTop: 12,
-  },
-  miniFill: {
-    height: '100%',
-    borderRadius: 3,
-  },
-  mealPillRow: {
+  sparkRow: {
     flexDirection: 'row',
-    gap: 6,
-    marginTop: 12,
+    alignItems: 'flex-end',
+    gap: 5,
+    height: 46,
+    paddingBottom: 2,
   },
-  mealPillBar: {
-    flex: 1,
-    height: 6,
+  sparkBar: {
+    width: 8,
     borderRadius: 3,
   },
-  metricFooter: { marginTop: 10 },
   sectionHeading: {
     marginTop: 24,
     marginBottom: 10,
+  },
+  sectionHeadingTight: {
+    marginTop: 4,
+    marginBottom: 12,
   },
   surfaceCard: {
     borderRadius: 20,
@@ -764,19 +968,73 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   primaryPillText: { color: '#ffffff', fontSize: 15 },
-  managePartnerCard: {
-    marginTop: 16,
-    paddingHorizontal: 16,
+  shareHeroCard: {
+    borderRadius: 20,
+    paddingHorizontal: 18,
+    paddingVertical: 16,
   },
-  manageRow: {
-    height: 56,
+  shareHeroTop: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    gap: 14,
   },
-  shareFooter: {
+  partnerAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  partnerAvatarText: { fontSize: 17 },
+  shareHeroMeta: { flex: 1, gap: 3 },
+  shareHeroTitle: { fontSize: 17, lineHeight: 22 },
+  shareDivider: {
+    height: StyleSheet.hairlineWidth,
+    marginVertical: 14,
+  },
+  shareCardTitle: { fontSize: 17, lineHeight: 22 },
+  shareCardSub: { marginTop: 4 },
+  manageInlineBtn: { paddingVertical: 2 },
+  goalCompareRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
     marginTop: 14,
+  },
+  goalCompareLabel: { width: 32, fontSize: 13 },
+  goalCompareTrack: {
+    flex: 1,
+    height: 8,
+    borderRadius: 4,
+    overflow: 'hidden',
+  },
+  goalCompareFill: {
+    height: '100%',
+    borderRadius: 4,
+  },
+  goalComparePct: { width: 40, textAlign: 'right', fontSize: 13 },
+  shareFooter: {
+    marginTop: 16,
     paddingHorizontal: 6,
   },
+  browseList: {
+    marginTop: 4,
+  },
+  browseRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 16,
+    gap: 14,
+  },
+  browseBar: {
+    width: 4,
+    height: 36,
+    borderRadius: 2,
+  },
+  browseTextCol: {
+    flex: 1,
+    gap: 4,
+  },
+  browseTitle: { fontSize: 17, lineHeight: 22 },
   pressed: { opacity: 0.7 },
 });

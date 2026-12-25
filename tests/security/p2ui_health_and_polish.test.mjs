@@ -44,12 +44,18 @@ test('p2ui health: formatHealthDateLabel formats month, day, and Chinese weekday
   assert.equal(formatHealthDateLabel(sample), '12月5日 星期六');
 });
 
-test('p2ui health: Health screen preserves FINAL-2 date anomaly notice and MealDetailSheet owner isolation props', () => {
+test('p2ui health: Health screen preserves FINAL-2 date anomaly notice, 3-segment Figma parity, and MealDetailSheet isolation', () => {
   const src = read('src/app/health/index.tsx');
   assert.match(src, /dateAnomalyNotice/);
   assert.match(src, /clearDateAnomalyNotice/);
   assert.match(src, /sessionOwnerKey=\{currentSessionOwnerKey\}/);
   assert.match(src, /selectionId=\{selectedMealSelectionId\}/);
+  assert.match(src, /SevenDaySparkBars/);
+  assert.match(src, /key: 'summary'/);
+  assert.match(src, /key: 'sharing'/);
+  assert.match(src, /key: 'browse'/);
+  assert.match(src, /每日饮水目标/);
+  assert.match(src, /健康分类/);
   assert.match(src, /WaterProgress/);
   assert.match(src, /MealListItem/);
 });
