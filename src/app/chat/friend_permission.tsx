@@ -1,13 +1,14 @@
-// --- START OF FILE src/app/chat/friend_permission.tsx ---
 import type { FriendPermissionParams } from '../../types/navigation';
 import React, { useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
-import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
+import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
+import { chatColors, chatType } from '../../components/chat/chatDesign';
+import SemanticIcon from '../../components/ui/SemanticIcon';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
 
 // params: id, nickname
 // 朋友权限（L3 独立页）
@@ -22,14 +23,16 @@ const PERMISSIONS = [
     label: '仅聊天',
     desc: '对方只能与你聊天，看不到朋友圈与运动数据',
   },
-];
+] as const;
 
 export default function FriendPermissionScreen() {
-  const { colors: palette } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? chatColors.dark : chatColors.light;
+  const font = useSharedTypography();
   const { nickname } = useLocalSearchParams<Partial<FriendPermissionParams>>();
 
   // 本地选择（权限字段尚未落到数据库，先做交互闭环）
-  const [selected, setSelected] = useState('all');
+  const [selected, setSelected] = useState<string>('all');
 
   const handlePick = (key: string) => {
     haptic.selection();
@@ -38,56 +41,69 @@ export default function FriendPermissionScreen() {
   };
 
   return (
-    <SettingsPage title="朋友权限">
-      <GroupTitle>{nickname ? `对「${nickname}」的权限` : '权限范围'}</GroupTitle>
-      <Group>
+    <ChatSubPageFrame dark={isDark} title="朋友权限">
+      <Text style={[chatType.sectionTitle, font('700'), styles.sectionHeading, { color: palette.primaryText }]}>
+        {nickname ? `对「${nickname}」的权限` : '权限范围'}
+      </Text>
+      <View style={[styles.groupCard, { backgroundColor: palette.cardBg }]}>
         {PERMISSIONS.map((opt, index) => {
           const active = opt.key === selected;
+          const isLast = index === PERMISSIONS.length - 1;
           return (
-            <TouchableOpacity
+            <Pressable
               key={opt.key}
-              style={[
+              style={({ pressed }) => [
                 styles.row,
-                index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.separator },
+                !isLast && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.rowSeparator },
+                pressed && styles.pressed,
               ]}
               onPress={() => handlePick(opt.key)}
-              activeOpacity={0.6}
               accessibilityRole="button"
               accessibilityState={{ selected: active }}
               accessibilityLabel={opt.label}
             >
               <View style={styles.textCol}>
-                <Text style={[styles.title, { color: palette.textPrimary }]}>{opt.label}</Text>
-                <Text style={[styles.desc, { color: palette.textSecondary }]}>{opt.desc}</Text>
+                <Text style={[chatType.rowTitle, font('500'), { color: palette.primaryText }]}>
+                  {opt.label}
+                </Text>
+                <Text style={[chatType.rowSubtitle, font('400'), { color: palette.secondaryText }]}>
+                  {opt.desc}
+                </Text>
               </View>
-              {active && <Ionicons name="checkmark" size={20} color={palette.primary} />}
-            </TouchableOpacity>
+              {active ? <SemanticIcon name="check" size={18} color={palette.accent} /> : null}
+            </Pressable>
           );
         })}
-      </Group>
-      <View style={styles.footer}>
-        <Text style={[styles.footerText, { color: palette.textSecondary }]}>
-          修改权限不会通知对方。
-        </Text>
       </View>
-    </SettingsPage>
+      <Text style={[chatType.rowSubtitle, font('400'), styles.footerText, { color: palette.secondaryText }]}>
+        修改权限不会通知对方。
+      </Text>
+    </ChatSubPageFrame>
   );
 }
 
 const styles = StyleSheet.create({
+  sectionHeading: {
+    marginTop: 4,
+    marginBottom: 10,
+  },
+  groupCard: {
+    borderRadius: 18,
+    paddingHorizontal: 16,
+  },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: 60,
-    paddingHorizontal: 16,
+    minHeight: 66,
     paddingVertical: 12,
     gap: 12,
   },
-  textCol: { flex: 1 },
-  title: { fontSize: 16 },
-  desc: { fontSize: 12, marginTop: 4, lineHeight: 17 },
-  footer: { paddingHorizontal: 16, paddingTop: 12 },
-  footerText: { fontSize: 12, lineHeight: 18 },
+  textCol: { flex: 1, gap: 3 },
+  footerText: {
+    marginTop: 12,
+    paddingHorizontal: 4,
+    lineHeight: 19,
+  },
+  pressed: { opacity: 0.68 },
 });
-// --- END OF FILE src/app/chat/friend_permission.tsx ---

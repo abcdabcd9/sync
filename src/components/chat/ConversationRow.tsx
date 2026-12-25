@@ -1,145 +1,195 @@
-// --- START OF FILE src/components/chat/ConversationRow.tsx ---
 import type { FriendProfile } from '../../hooks/chat/useChatList';
 import React from 'react';
-import { StyleSheet, Text, TouchableOpacity, View, type GestureResponderEvent } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-
+import {
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  type GestureResponderEvent,
+} from 'react-native';
 import { useAppTheme } from '../../context/ThemeContext';
+import SemanticIcon from '../ui/SemanticIcon';
+import { useSharedTypography } from '../ui/sharedTypography';
+import ChatAvatar from './ChatAvatar';
+import { chatColors, chatType, formatConversationTime } from './chatDesign';
 
-/**
- * 会话行
- *
- * 视觉与原 src/app/(tabs)/chat.js 的 renderMessagesView 逐项对齐：
- *   46×46 圆角 10 头像 + 未读角标（静音时改为小红点）+ 昵称 + 预览 + 静音图标
- * 交互：点击进聊天室，长按弹菜单（由父组件处理）
- */
 interface ConversationRowProps {
   item: FriendProfile;
   displayName: string;
   previewText: string;
+  lastMsgTime?: number;
   unreadNum?: number;
   isMuted?: boolean;
   isPinned?: boolean;
   isSelected?: boolean;
+  showDivider?: boolean;
   onPress?: () => void;
   onLongPress?: (event: GestureResponderEvent) => void;
 }
 
+/**
+ * 会话列表行（Figma `257:505` / `328:6421` / `343:4233`）：
+ * - 48×48 圆角 14 柔和方圆头像（支持真实头像）
+ * - 昵称 + 右上角时间戳（`19:42` / `昨天`）
+ * - 预览文本 + 右下角蓝色圆形未读徽标（静音时改为铃铛关闭图标 + 灰点）
+ */
 export default function ConversationRow({
   item,
   displayName,
   previewText,
+  lastMsgTime,
   unreadNum = 0,
   isMuted = false,
   isPinned = false,
   isSelected = false,
+  showDivider = true,
   onPress,
   onLongPress,
 }: ConversationRowProps) {
-  const { isDark, colors: palette } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? chatColors.dark : chatColors.light;
+  const font = useSharedTypography();
+  const timeLabel = formatConversationTime(lastMsgTime);
 
-  // 置顶行背景：浅色模式「压暗」、深色模式「提亮」，两者对称，都与选中态区分明显
-  const pinnedBg = isDark ? '#2A2A2E' : '#E2E2E7';
-  const selectedBg = isDark ? '#1C1C1E' : '#F2F2F7';
+  const rowBg = isSelected
+    ? palette.selectedBg
+    : isPinned
+      ? palette.pinnedBg
+      : 'transparent';
 
   return (
-    <TouchableOpacity
-      style={[
-        styles.row,
-        isPinned && { backgroundColor: pinnedBg },
-        isSelected && { backgroundColor: selectedBg },
-      ]}
+    <Pressable
       onPress={onPress}
       onLongPress={onLongPress}
-      // 长按触发时间缩短 50%（RN 默认 500ms → 250ms）
       delayLongPress={250}
-      activeOpacity={0.6}
       accessibilityRole="button"
       accessibilityLabel={`${displayName}${unreadNum > 0 ? `，${unreadNum} 条未读` : ''}`}
+      style={({ pressed }) => [
+        styles.row,
+        { backgroundColor: rowBg },
+        pressed && styles.pressed,
+      ]}
     >
-      <View style={styles.avatarArea}>
-        <View style={[styles.avatar, { backgroundColor: palette.primary }]}>
-          <Text style={styles.avatarText}>{displayName.substring(0, 2).toUpperCase()}</Text>
-          {unreadNum > 0 && !isMuted && (
-            <View style={styles.badgeContainer}>
-              <Text style={styles.badgeText}>{unreadNum > 99 ? '99+' : unreadNum}</Text>
-            </View>
-          )}
-          {unreadNum > 0 && isMuted && <View style={styles.mutedBadgeContainer} />}
-        </View>
+      <View style={styles.avatarWrap}>
+        <ChatAvatar
+          seed={item.id}
+          name={displayName}
+          avatarUrl={(item as { avatar_url?: string | null }).avatar_url ?? null}
+          size={48}
+          radius={14}
+          dark={isDark}
+        />
       </View>
 
       <View
         style={[
-          styles.contentArea,
-          { borderBottomColor: isSelected ? 'transparent' : palette.separator },
+          styles.content,
+          showDivider && !isSelected && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.divider },
         ]}
       >
-        <View style={styles.textContainer}>
-          <Text style={[styles.name, { color: palette.textPrimary }]} numberOfLines={1}>
+        <View style={styles.topLine}>
+          <Text
+            numberOfLines={1}
+            style={[chatType.rowTitle, font('500'), styles.name, { color: palette.primaryText }]}
+          >
             {displayName}
           </Text>
-          <Text style={[styles.preview, { color: palette.textSecondary }]} numberOfLines={1}>
-            {unreadNum > 0 ? `[${unreadNum}条] ${previewText}` : previewText}
-          </Text>
+          {timeLabel !== '' && (
+            <Text style={[chatType.timestamp, font('400'), { color: palette.mutedText }]}>
+              {timeLabel}
+            </Text>
+          )}
         </View>
-        <View style={styles.rightInfo}>
-          {isMuted && <Ionicons name="notifications-off" size={14} color={palette.textSecondary} />}
+
+        <View style={styles.bottomLine}>
+          <Text
+            numberOfLines={1}
+            style={[chatType.rowSubtitle, font('400'), styles.preview, { color: palette.secondaryText }]}
+          >
+            {previewText}
+          </Text>
+
+          <View style={styles.trailingMeta}>
+            {isMuted && (
+              <SemanticIcon name="bellOff" size={14} color={palette.mutedText} />
+            )}
+            {unreadNum > 0 && !isMuted && (
+              <View style={[styles.unreadBadge, { backgroundColor: palette.unreadBadgeBg }]}>
+                <Text style={[styles.unreadText, font('600')]}>
+                  {unreadNum > 99 ? '99+' : unreadNum}
+                </Text>
+              </View>
+            )}
+            {unreadNum > 0 && isMuted && (
+              <View style={[styles.mutedDot, { backgroundColor: palette.unreadMutedDot }]} />
+            )}
+          </View>
         </View>
       </View>
-    </TouchableOpacity>
+    </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16 },
-  avatarArea: { paddingVertical: 12, paddingRight: 14, justifyContent: 'center' },
-  avatar: {
-    width: 46,
-    height: 46,
-    borderRadius: 10,
-    justifyContent: 'center',
-    alignItems: 'center',
-    position: 'relative',
-  },
-  avatarText: { color: '#FFFFFF', fontSize: 17, fontWeight: '600' },
-  contentArea: {
-    flex: 1,
+  row: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 66,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 20,
   },
-  // 🔒 安全审计 #18：minWidth: 0 + flexShrink 让超长昵称在 flex 布局中真正被压缩
-  textContainer: { flex: 1, minWidth: 0, justifyContent: 'center' },
-  name: { fontSize: 16, fontWeight: '500', marginBottom: 4, flexShrink: 1 },
-  preview: { fontSize: 13, flexShrink: 1 },
-  rightInfo: { alignItems: 'flex-end', marginLeft: 8, flexShrink: 0 },
-  badgeContainer: {
-    position: 'absolute',
-    top: -5,
-    right: -5,
-    backgroundColor: '#FF3B30',
-    minWidth: 18,
-    height: 18,
-    borderRadius: 9,
+  pressed: { opacity: 0.7 },
+  avatarWrap: {
+    paddingVertical: 13,
+    paddingRight: 14,
+  },
+  content: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 74,
     justifyContent: 'center',
-    alignItems: 'center',
-    borderWidth: 1.5,
-    borderColor: '#FFFFFF',
-    paddingHorizontal: 4,
+    gap: 5,
   },
-  badgeText: { color: '#FFFFFF', fontSize: 10, fontWeight: 'bold' },
-  mutedBadgeContainer: {
-    position: 'absolute',
-    top: -2,
-    right: -2,
-    backgroundColor: '#FF3B30',
+  topLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  name: {
+    flex: 1,
+    flexShrink: 1,
+  },
+  bottomLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  preview: {
+    flex: 1,
+    flexShrink: 1,
+  },
+  trailingMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  unreadBadge: {
+    minWidth: 22,
+    height: 22,
+    borderRadius: 11,
+    paddingHorizontal: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  unreadText: {
+    color: '#ffffff',
+    fontSize: 12,
+    lineHeight: 15,
+  },
+  mutedDot: {
     width: 8,
     height: 8,
     borderRadius: 4,
-    borderWidth: 1,
-    borderColor: '#FFFFFF',
   },
 });
-// --- END OF FILE src/components/chat/ConversationRow.tsx ---

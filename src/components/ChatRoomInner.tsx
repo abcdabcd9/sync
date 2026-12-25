@@ -3,8 +3,10 @@ import type { LocalChatMessage } from '../hooks/chat/useChatMessages';
 import type { ChatActionMessage } from './ChatContextMenu';
 import type { ChatInputHandle } from './ChatInputBar';
 import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { View, Text, StyleSheet, FlatList, Keyboard, Modal, ActivityIndicator, TouchableOpacity, Alert } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { View, Text, StyleSheet, FlatList, Keyboard, Modal, ActivityIndicator, Alert, Pressable } from 'react-native';
+import GlassSurface from './ui/GlassSurface';
+import SemanticIcon from './ui/SemanticIcon';
+import { chatColors } from './chat/chatDesign';
 import * as Haptics from 'expo-haptics';
 import * as Crypto from 'expo-crypto';
 import * as Clipboard from 'expo-clipboard';
@@ -93,7 +95,7 @@ interface ChatRoomInnerProps {
 }
 
 export default function ChatRoomInner({ targetId, targetName, isTabletMode = false, onBack }: ChatRoomInnerProps) {
-  const { colors: palette } = useAppTheme();
+  const { colors: palette, isDark } = useAppTheme();
   const router = useRouter();
   const { user } = useAuth()!; // The chat room mounts inside AuthProvider.
   const { refreshPartner } = useHealthData()!; // The chat room mounts inside HealthProvider.
@@ -563,29 +565,58 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     });
   }, [router, targetId, targetName]);
 
+  const chatTheme = isDark ? chatColors.dark : chatColors.light;
+  const effectiveBg =
+    chatBackgroundColor === palette.background ? chatTheme.pageBg : chatBackgroundColor;
+
   return (
-    <View style={[styles.container, { backgroundColor: palette.background }]}>
-      <View style={[styles.header, { borderBottomColor: palette.chatBorder }]}>
-        {!isTabletMode && (
-          <TouchableOpacity onPress={onBack} style={styles.backBtn}><Ionicons name="chevron-back" size={28} color={palette.primary} /></TouchableOpacity>
+    <View style={[styles.container, { backgroundColor: chatTheme.pageBg }]}>
+      <View style={styles.header}>
+        {!isTabletMode ? (
+          <Pressable
+            onPress={onBack}
+            accessibilityRole="button"
+            accessibilityLabel="返回"
+            style={({ pressed }) => [pressed && styles.pressed]}
+          >
+            <GlassSurface dark={isDark} radius={22} style={styles.headerCircleBtn}>
+              <SemanticIcon name="chevronBack" size={20} color={chatTheme.primaryText} />
+            </GlassSurface>
+          </Pressable>
+        ) : (
+          <View style={styles.headerSpacer} />
         )}
-        <Text style={[styles.headerTitle, { color: palette.textPrimary, marginLeft: isTabletMode ? 16 : 0 }]}>{targetName || '好友'}</Text>
-        <TouchableOpacity
+
+        <Pressable
           onPress={openChatSettings}
-          style={styles.headerActionBtn}
-          activeOpacity={0.6}
+          accessibilityRole="button"
+          accessibilityLabel={`${targetName || '好友'}，查看聊天设置`}
+          style={({ pressed }) => [pressed && styles.pressed]}
+        >
+          <GlassSurface dark={isDark} radius={22} style={styles.headerTitlePill}>
+            <Text numberOfLines={1} style={[styles.headerTitle, { color: chatTheme.primaryText }]}>
+              {targetName || '好友'}
+            </Text>
+          </GlassSurface>
+        </Pressable>
+
+        <Pressable
+          onPress={openChatSettings}
           accessibilityRole="button"
           accessibilityLabel="聊天设置"
           accessibilityHint="打开聊天设置页面"
+          style={({ pressed }) => [pressed && styles.pressed]}
         >
-          <Ionicons name="ellipsis-horizontal" size={24} color={palette.primary} />
-        </TouchableOpacity>
+          <GlassSurface dark={isDark} radius={22} style={styles.headerCircleBtn}>
+            <SemanticIcon name="ellipsis" size={20} color={chatTheme.primaryText} />
+          </GlassSurface>
+        </Pressable>
       </View>
 
       {(isTransitioning || loading || isOwnerMismatch) ? (
-        <View style={styles.loadingContainer}><ActivityIndicator size="small" color={palette.textSecondary} /></View>
+        <View style={styles.loadingContainer}><ActivityIndicator size="small" color={chatTheme.secondaryText} /></View>
       ) : (
-        <View style={[styles.chatArea, { backgroundColor: chatBackgroundColor }]}>
+        <View style={[styles.chatArea, { backgroundColor: effectiveBg }]}>
           {uploading && (
             <View style={[styles.uploadBar, { backgroundColor: palette.chatBorder }]}>
               <View style={[styles.uploadBarFill, { width: `${Math.round(uploadProgress * 100)}%`, backgroundColor: palette.primary }]} />
@@ -659,10 +690,31 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
-  backBtn: { padding: 4, marginLeft: -8 }, headerTitle: { fontSize: 17, fontWeight: '600' },
-  headerActionBtn: { padding: 4, marginRight: -4 },
-  chatArea: { flex: 1, position: 'relative' }, listContent: { paddingHorizontal: 16, paddingTop: 24, paddingBottom: 60 },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    gap: 12,
+  },
+  headerCircleBtn: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerSpacer: { width: 44, height: 44 },
+  headerTitlePill: {
+    height: 44,
+    paddingHorizontal: 22,
+    maxWidth: 220,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerTitle: { fontSize: 16, fontWeight: '600' },
+  pressed: { opacity: 0.7 },
+  chatArea: { flex: 1, position: 'relative' }, listContent: { paddingHorizontal: 16, paddingTop: 20, paddingBottom: 40 },
   loadingContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   uploadBar: { height: 22, justifyContent: 'center', overflow: 'hidden' },
   uploadBarFill: { position: 'absolute', left: 0, top: 0, bottom: 0 },

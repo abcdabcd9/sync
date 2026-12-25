@@ -1,8 +1,6 @@
-// --- START OF FILE src/app/chat/contacts.tsx ---
 import type { FriendProfile, FriendRelation, FriendRequestWithProfile } from '../../hooks/chat/useChatList';
 import React, { useCallback } from 'react';
-import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
@@ -10,16 +8,25 @@ import { useAuth } from '../../hooks/useAuth';
 import { supabase } from '../../services/supabase';
 import { haptic } from '../../constants/haptics';
 import { useChatList } from '../../hooks/chat/useChatList';
-import SettingsPage from '../../components/settings/SettingsPage';
+import ChatAvatar from '../../components/chat/ChatAvatar';
+import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
+import { chatColors, chatType } from '../../components/chat/chatDesign';
+import GlassSurface from '../../components/ui/GlassSurface';
+import SemanticIcon from '../../components/ui/SemanticIcon';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
 
-// params: 无
-// 联系人页：新朋友请求 + 所有联系人；右上角「+」进入 /chat/search
+/**
+ * 联系人页（Figma `257:593`）：
+ * 顶部 Liquid Glass 返回 + 右上「+」添加好友，大标题「联系人」，好友申请 + 我的好友列表。
+ * 保留安全审计 #6 / #7 归属校验，只能处理发给当前登录用户的好友请求。
+ */
 export default function ChatContactsScreen() {
-  const { colors: palette } = useAppTheme();
-  const { user } = useAuth()!; // The chat routes are mounted inside AuthProvider.
+  const { isDark } = useAppTheme();
+  const palette = isDark ? chatColors.dark : chatColors.light;
+  const font = useSharedTypography();
+  const { user } = useAuth()!;
   const { friends, requests, loading, refresh, getDisplayName } = useChatList(user);
 
-  // 🔒 安全审计 #6/#7：归属校验，只能处理「发给自己的」好友请求
   const handleAcceptRequest = useCallback(
     async (request: FriendRequestWithProfile) => {
       if (!user || !request || request.receiver_id !== user.id) return;
@@ -32,7 +39,6 @@ export default function ChatContactsScreen() {
           .update({ status: 'accepted' })
           .eq('id', request.id!)
           .eq('receiver_id', user.id);
-        // 🔒 安全审计 #7：friends 关系必须包含当前用户自身，禁止代他人建立关系
         await supabase!
           .from('friends')
           .insert({ user_id: user.id, friend_id: request.sender_id })
@@ -42,10 +48,9 @@ export default function ChatContactsScreen() {
         Alert.alert('操作失败', '同意好友请求失败，请稍后重试。');
       }
     },
-    [user, refresh]
+    [user, refresh],
   );
 
-  // 🔒 安全审计 #6：归属校验，只能删除「发给自己的」好友请求
   const handleRejectRequest = useCallback(
     async (request: FriendRequestWithProfile) => {
       if (!user || !request || request.receiver_id !== user.id) return;
@@ -58,12 +63,14 @@ export default function ChatContactsScreen() {
         .eq('receiver_id', user.id);
       refresh();
     },
-    [user, refresh]
+    [user, refresh],
   );
 
   const openContactProfile = (item: FriendProfile) => {
     haptic.light();
-    const rel: (FriendProfile & Pick<FriendRelation, 'remark'>) | undefined = friends.find((f) => f.id === item.id);
+    const rel: (FriendProfile & Pick<FriendRelation, 'remark'>) | undefined = friends.find(
+      (f) => f.id === item.id,
+    );
     router.push({
       pathname: '/contact_profile',
       params: {
@@ -77,162 +84,222 @@ export default function ChatContactsScreen() {
   };
 
   return (
-    <SettingsPage title="联系人">
-      <TouchableOpacity
-        style={[styles.searchEntry, { backgroundColor: palette.card, borderColor: palette.cardBorder }]}
-        onPress={() => {
-          haptic.light();
-          router.push('/chat/search');
-        }}
-        activeOpacity={0.6}
-        accessibilityRole="button"
-        accessibilityLabel="搜索添加好友"
-      >
-        <Ionicons name="search" size={20} color={palette.textSecondary} style={styles.searchIcon} />
-        <Text style={[styles.searchPlaceholder, { color: palette.textSecondary }]}>
-          通过 Sync ID 搜索添加好友
-        </Text>
-        <Ionicons name="chevron-forward" size={18} color={palette.textSecondary} />
-      </TouchableOpacity>
-
+    <ChatSubPageFrame
+      dark={isDark}
+      title="联系人"
+      rightSlot={
+        <Pressable
+          onPress={() => {
+            haptic.light();
+            router.push('/chat/search');
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="添加好友"
+          style={({ pressed }) => [pressed && styles.pressed]}
+        >
+          <GlassSurface dark={isDark} radius={22} style={styles.addBtn}>
+            <SemanticIcon name="add" size={22} color={palette.primaryText} />
+          </GlassSurface>
+        </Pressable>
+      }
+    >
       {loading ? (
         <View style={styles.center}>
-          <ActivityIndicator color={palette.textSecondary} />
+          <ActivityIndicator color={palette.secondaryText} />
         </View>
       ) : (
-        <ScrollView showsVerticalScrollIndicator={false}>
+        <View style={styles.body}>
           {requests.length > 0 && (
             <View style={styles.section}>
-              <Text style={[styles.sectionHeader, { color: palette.textSecondary }]}>新朋友请求</Text>
-              {requests.map((req) => {
-                const displayName = req.sender_profile?.nickname || req.sender_profile?.username || '未知';
-                return (
-                  <View
-                    key={req.id}
-                    style={[styles.requestCard, { backgroundColor: palette.card, borderColor: palette.primary }]}
-                  >
-                    <View style={[styles.avatarRound, { backgroundColor: palette.iconBackground }]}>
-                      <Text style={styles.avatarTextRound}>{displayName!.substring(0, 2).toUpperCase()}</Text>
+              <Text style={[chatType.sectionTitle, font('700'), styles.sectionTitle, { color: palette.primaryText }]}>
+                好友申请
+              </Text>
+              <View style={styles.requestList}>
+                {requests.map((req) => {
+                  const displayName =
+                    req.sender_profile?.nickname || req.sender_profile?.username || '未知用户';
+                  return (
+                    <View
+                      key={req.id}
+                      style={[styles.requestRow, { borderBottomColor: palette.divider }]}
+                    >
+                      <ChatAvatar
+                        seed={req.sender_id || req.id || displayName}
+                        name={displayName}
+                        avatarUrl={
+                          (req.sender_profile as { avatar_url?: string | null } | undefined)
+                            ?.avatar_url ?? null
+                        }
+                        size={48}
+                        radius={14}
+                        dark={isDark}
+                      />
+                      <View style={styles.requestTextCol}>
+                        <Text
+                          numberOfLines={1}
+                          style={[chatType.rowTitle, font('500'), { color: palette.primaryText }]}
+                        >
+                          {displayName}
+                        </Text>
+                        <Text
+                          numberOfLines={1}
+                          style={[chatType.rowSubtitle, font('400'), { color: palette.secondaryText }]}
+                        >
+                          请求添加你为好友
+                        </Text>
+                      </View>
+                      <View style={styles.requestActions}>
+                        <Pressable
+                          style={({ pressed }) => [
+                            styles.acceptBtn,
+                            { backgroundColor: palette.bubbleOutBg },
+                            pressed && styles.pressed,
+                          ]}
+                          onPress={() => handleAcceptRequest(req)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`接受 ${displayName}`}
+                        >
+                          <Text style={[styles.acceptText, font('600')]}>接受</Text>
+                        </Pressable>
+                        <Pressable
+                          style={({ pressed }) => [styles.rejectBtn, pressed && styles.pressed]}
+                          onPress={() => handleRejectRequest(req)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`拒绝 ${displayName}`}
+                        >
+                          <Text style={[styles.rejectText, font('500'), { color: palette.primaryText }]}>
+                            拒绝
+                          </Text>
+                        </Pressable>
+                      </View>
                     </View>
-                    <Text style={[styles.requestName, { color: palette.textPrimary }]} numberOfLines={1}>
-                      {displayName}
-                    </Text>
-                    <View style={styles.requestActions}>
-                      <TouchableOpacity
-                        style={[styles.actionBtn, { backgroundColor: palette.separator }]}
-                        onPress={() => handleRejectRequest(req)}
-                        activeOpacity={0.6}
-                      >
-                        <Text style={[styles.actionText, { color: palette.textPrimary }]}>拒绝</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={[styles.actionBtn, { backgroundColor: palette.primary }]}
-                        onPress={() => handleAcceptRequest(req)}
-                        activeOpacity={0.6}
-                      >
-                        <Text style={[styles.actionText, styles.actionTextPrimary]}>同意</Text>
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-                );
-              })}
+                  );
+                })}
+              </View>
             </View>
           )}
 
-          <Text style={[styles.sectionHeader, { color: palette.textSecondary, marginTop: 8 }]}>
-            所有联系人
-          </Text>
-          {friends.length === 0 ? (
-            <Text style={[styles.emptyText, { color: palette.textSecondary }]}>暂无好友</Text>
-          ) : (
-            friends.map((item) => {
-              if (!item) return null;
-              const displayName = getDisplayName(item);
-              return (
-                <TouchableOpacity
-                  key={item.id}
-                  style={styles.contactRow}
-                  onPress={() => openContactProfile(item)}
-                  activeOpacity={0.6}
-                >
-                  <View style={styles.avatarAreaContact}>
-                    <View style={[styles.avatarContact, { backgroundColor: palette.iconBackground }]}>
-                      <Text style={styles.avatarTextContact}>
-                        {displayName!.substring(0, 2).toUpperCase()}
-                      </Text>
-                    </View>
-                  </View>
-                  <View style={[styles.contentAreaContact, { borderBottomColor: palette.separator }]}>
-                    <Text style={[styles.contactName, { color: palette.textPrimary }]} numberOfLines={1}>
-                      {displayName}
-                    </Text>
-                  </View>
-                </TouchableOpacity>
-              );
-            })
-          )}
-        </ScrollView>
+          <View style={styles.section}>
+            <Text style={[chatType.sectionTitle, font('700'), styles.sectionTitle, { color: palette.primaryText }]}>
+              我的好友
+            </Text>
+
+            {friends.length === 0 ? (
+              <View style={[styles.emptyCard, { backgroundColor: palette.cardBg }]}>
+                <Text style={[chatType.rowSubtitle, font('400'), { color: palette.secondaryText }]}>
+                  暂无好友，点击右上角「+」通过 Sync ID 添加好友
+                </Text>
+              </View>
+            ) : (
+              <View>
+                {friends.map((item, idx) => {
+                  if (!item) return null;
+                  const displayName = getDisplayName(item) || '好友';
+                  return (
+                    <Pressable
+                      key={item.id}
+                      onPress={() => openContactProfile(item)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`查看 ${displayName} 资料`}
+                      style={({ pressed }) => [styles.contactRow, pressed && styles.pressed]}
+                    >
+                      <View style={styles.avatarWrap}>
+                        <ChatAvatar
+                          seed={item.id}
+                          name={displayName}
+                          avatarUrl={(item as { avatar_url?: string | null }).avatar_url ?? null}
+                          size={48}
+                          radius={14}
+                          dark={isDark}
+                        />
+                      </View>
+                      <View
+                        style={[
+                          styles.contactContent,
+                          idx < friends.length - 1 && {
+                            borderBottomWidth: StyleSheet.hairlineWidth,
+                            borderBottomColor: palette.divider,
+                          },
+                        ]}
+                      >
+                        <Text
+                          numberOfLines={1}
+                          style={[chatType.rowTitle, font('500'), styles.contactName, { color: palette.primaryText }]}
+                        >
+                          {displayName}
+                        </Text>
+                        <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
+          </View>
+        </View>
       )}
-    </SettingsPage>
+    </ChatSubPageFrame>
   );
 }
 
 const styles = StyleSheet.create({
-  searchEntry: {
-    flexDirection: 'row',
+  addBtn: {
+    width: 44,
+    height: 44,
     alignItems: 'center',
-    paddingHorizontal: 12,
-    height: 42,
-    borderRadius: 8,
-    borderWidth: 1,
-    marginBottom: 24,
-  },
-  searchIcon: { marginRight: 8 },
-  searchPlaceholder: { flex: 1, fontSize: 15 },
-  center: { paddingTop: 60, alignItems: 'center' },
-  section: { marginBottom: 24 },
-  sectionHeader: { fontSize: 13, marginBottom: 8, fontWeight: '500', marginLeft: 4 },
-  requestCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 12,
-    borderRadius: 12,
-    marginBottom: 10,
-    borderWidth: 1,
-  },
-  avatarRound: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
     justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 12,
-    flexShrink: 0,
   },
-  avatarTextRound: { color: '#FFFFFF', fontSize: 15, fontWeight: 'bold' },
-  requestName: { fontSize: 16, fontWeight: '600', flex: 1, minWidth: 0, flexShrink: 1 },
-  requestActions: { flexDirection: 'row', gap: 8 },
-  actionBtn: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 8, flexShrink: 0 },
-  actionText: { fontSize: 14, fontWeight: '600' },
-  actionTextPrimary: { color: '#FFF' },
-  emptyText: { textAlign: 'center', marginTop: 20, fontSize: 14 },
-  contactRow: { flexDirection: 'row', alignItems: 'center' },
-  avatarAreaContact: { paddingVertical: 10, paddingRight: 14, justifyContent: 'center' },
-  avatarContact: {
-    width: 41,
-    height: 41,
-    borderRadius: 8,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  avatarTextContact: { color: '#FFFFFF', fontSize: 15, fontWeight: '600' },
-  contentAreaContact: {
-    flex: 1,
+  center: { paddingTop: 80, alignItems: 'center' },
+  body: { gap: 26 },
+  section: { gap: 10 },
+  sectionTitle: { marginBottom: 4 },
+  requestList: { gap: 8 },
+  requestRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 60,
+    gap: 12,
+    paddingVertical: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  contactName: { fontSize: 16, fontWeight: '500', flexShrink: 1 },
+  requestTextCol: { flex: 1, minWidth: 0, gap: 3 },
+  requestActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  acceptBtn: {
+    height: 34,
+    paddingHorizontal: 18,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  acceptText: { color: '#ffffff', fontSize: 14, lineHeight: 18 },
+  rejectBtn: {
+    height: 34,
+    paddingHorizontal: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rejectText: { fontSize: 14, lineHeight: 18 },
+  emptyCard: {
+    borderRadius: 18,
+    paddingVertical: 24,
+    paddingHorizontal: 18,
+    alignItems: 'center',
+  },
+  contactRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  avatarWrap: {
+    paddingVertical: 10,
+    paddingRight: 14,
+  },
+  contactContent: {
+    flex: 1,
+    minHeight: 68,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  contactName: { flex: 1, flexShrink: 1 },
+  pressed: { opacity: 0.68 },
 });
-// --- END OF FILE src/app/chat/contacts.tsx ---

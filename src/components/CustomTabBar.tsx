@@ -135,7 +135,10 @@ export default function CustomTabBar({ state, descriptors, navigation }: CustomT
     return { route, label: options.title ?? route.name, iconName, semanticIcon, isFocused, onPress, onOpenSpace };
   });
 
-  const useLiquidDock = currentRouteName === CINEMA_HOME_ROUTE || currentRouteName === 'index';
+  const useLiquidDock =
+    currentRouteName === CINEMA_HOME_ROUTE ||
+    currentRouteName === 'index' ||
+    currentRouteName === 'chat';
   if (useLiquidDock && !androidPhone) {
     return <CinemaHomeDock dark={isDark} blurTarget={cinemaHomeBlurTarget ?? undefined}
       phoneBottom={iPhone ? legacyDockBottom.ios : undefined} items={items.map((item) => ({

@@ -1,20 +1,23 @@
 // --- START OF FILE src/components/ChatInputBar.tsx ---
-import type { ComponentProps, ComponentRef } from 'react';
+import type { ComponentRef } from 'react';
 import type { AudioRecorder } from 'expo-audio';
 import type { ThemeColors } from '../types/settings';
-import React, { useState, useRef, useEffect, forwardRef, useImperativeHandle } from 'react';
+import React, { useState, useRef, useEffect, useCallback, forwardRef, useImperativeHandle } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, Animated, Keyboard, Platform,
-  StyleSheet, PanResponder, Dimensions, ScrollView, AppState, Pressable, ActivityIndicator,
-  Alert
+  StyleSheet, ScrollView, AppState, Pressable, ActivityIndicator,
+  Alert, useWindowDimensions, type GestureResponderEvent
 } from 'react-native';
-import { Ionicons, MaterialIcons } from '@expo/vector-icons';
+import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAudioRecorderState } from 'expo-audio';
 import { File } from 'expo-file-system';
 import { useAppTheme } from '../context/ThemeContext';
 import { supabase } from '../services/supabase';
+import GlassSurface from './ui/GlassSurface';
+import SemanticIcon from './ui/SemanticIcon';
+import { chatColors } from './chat/chatDesign';
 
 // 🔒 语音转写改由受鉴权的 Edge Function 代理：
 //    客户端不再持有 Groq API Key，也不再直连 api.groq.com。
@@ -116,14 +119,12 @@ const transcribeAudioToText = async (audioUri: string) => {
   }
 };
 
-const SCREEN_HEIGHT = Dimensions.get('window').height;
-const SCREEN_WIDTH = Dimensions.get('window').width;
-const PANEL_HEIGHT = 280; 
+const PANEL_HEIGHT = 280;
 const isIOS = Platform.OS === 'ios';
-const SEMI_CIRCLE_HEIGHT = isIOS ? 150 : 90; 
-const PILLS_BOTTOM_OFFSET = isIOS ? 150 : 120; 
-const BUBBLE_BOTTOM_OFFSET = isIOS ? 260 : 210; 
-const TRIGGER_DY_THRESHOLD = isIOS ? -140 : -126; 
+const SEMI_CIRCLE_HEIGHT = isIOS ? 150 : 90;
+const PILLS_BOTTOM_OFFSET = isIOS ? 150 : 120;
+const BUBBLE_BOTTOM_OFFSET = isIOS ? 260 : 210;
+const TRIGGER_DY_THRESHOLD = isIOS ? -140 : -126;
 
 /**
  * 单根波形柱（独立组件）
@@ -203,6 +204,12 @@ const VoiceWaveform = ({ recordState, palette, isDark, audioRecorder }: {
 
 const SYSTEM_EMOJIS = ['😀','😂','🥰','😎','😭','😡','🥺','🥳','🤔','🙌','👏','👍','🤝','❤️','🔥','✨','🎉','🎂','🎁','☕️','🍔','🍟','🍕','🚀','🌟','月','☀️','☁️','🌧','❄️','🐶','🐱','🐼','🐷','🙉','🌹','🍎','🍉','🚗','✈️','🏀','⚽️','🎮','🎧','📱','💡','💸','💣','💊','💯'];
 
+const ACTION_POPOVER_ITEMS = [
+  { id: 'photo', label: '照片与视频' },
+  { id: 'audioCall', label: '语音通话' },
+  { id: 'videoCall', label: '视频通话' },
+] as const;
+
 export interface ChatInputHandle { closePanels: () => void }
 
 interface ChatInputBarProps {
@@ -225,6 +232,8 @@ type GestureZone = { left: number; right: number; bottom: number };
 const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({ palette, isChatLoaded, onSendText, onStartRecord, onStopRecord, onCancelRecord, onPickMedia, onNudge, onStartCall, onPickLocation, audioRecorder, onPanelVisibilityChange }, ref) => {
   const insets = useSafeAreaInsets();
   const { isDark } = useAppTheme();
+  const chatTheme = isDark ? chatColors.dark : chatColors.light;
+  const { width: winWidth, height: winHeight } = useWindowDimensions();
   const restingPadding = insets.bottom > 0 ? insets.bottom + 8 : 16; 
   const activePadding = 12;
   
@@ -277,10 +286,10 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({ palette, 
   const [activePanel, setActivePanel] = useState<InputPanel>('none');
   const activePanelRef = useRef<InputPanel>('none');
   
-  const bottomPaddingAnim = useRef(new Animated.Value(restingPadding)).current;
-  const editKeyboardOffsetAnim = useRef(new Animated.Value(0)).current;
-  const cancelScaleAnim = useRef(new Animated.Value(1)).current;
-  const textScaleAnim = useRef(new Animated.Value(1)).current;
+  const [bottomPaddingAnim] = useState(() => new Animated.Value(restingPadding));
+  const [editKeyboardOffsetAnim] = useState(() => new Animated.Value(0));
+  const [cancelScaleAnim] = useState(() => new Animated.Value(1));
+  const [textScaleAnim] = useState(() => new Animated.Value(1));
 
   const callbacksRef = useRef({ onStartRecord, onStopRecord, onCancelRecord });
   useEffect(() => { callbacksRef.current = { onStartRecord, onStopRecord, onCancelRecord }; });
@@ -292,9 +301,17 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({ palette, 
     }, 100);
   };
 
+  const closeAll = () => {
+    activePanelRef.current = 'none';
+    setActivePanel('none');
+    Keyboard.dismiss();
+    if (onPanelVisibilityChange) onPanelVisibilityChange(false);
+    Animated.spring(bottomPaddingAnim, { toValue: restingPadding, damping: 26, stiffness: 260, mass: 1, overshootClamping: true, useNativeDriver: false }).start();
+  };
+
   useImperativeHandle(ref, () => ({ closePanels: () => { if (activePanelRef.current !== 'none') closeAll(); } }));
 
-  const updateRecordState = (newState: RecordPhase) => {
+  const updateRecordState = useCallback((newState: RecordPhase) => {
     if (recordStateRef.current !== newState) {
       recordStateRef.current = newState;
       setRecordState(newState);
@@ -312,7 +329,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({ palette, 
         Animated.spring(textScaleAnim, { toValue: 1, friction: 6, tension: 50, useNativeDriver: true }).start();
       }
     }
-  };
+  }, [cancelScaleAnim, textScaleAnim]);
 
   useEffect(() => { activePanelRef.current = activePanel; }, [activePanel]);
 
@@ -323,7 +340,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({ palette, 
       }
     });
     return () => subscription.remove();
-  }, [overlayVisible]);
+  }, [overlayVisible, updateRecordState]);
 
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
@@ -354,12 +371,6 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({ palette, 
     return () => { keyboardShowListener.remove(); keyboardHideListener.remove(); };
   }, [bottomPaddingAnim, restingPadding, insets.bottom, editKeyboardOffsetAnim, onPanelVisibilityChange]);
 
-  const closeAll = () => {
-    activePanelRef.current = 'none'; setActivePanel('none'); Keyboard.dismiss();
-    if(onPanelVisibilityChange) onPanelVisibilityChange(false);
-    Animated.spring(bottomPaddingAnim, { toValue: restingPadding, damping: 26, stiffness: 260, mass: 1, overshootClamping: true, useNativeDriver: false }).start();
-  };
-
   const togglePanel = (panelType: InputPanel) => {
     if (activePanel === panelType) { closeAll(); } else {
       activePanelRef.current = panelType; setActivePanel(panelType); Keyboard.dismiss();
@@ -372,141 +383,271 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({ palette, 
   const handleSendEditedText = () => { if (transcribedText.trim()) onSendText(transcribedText.trim()); setOverlayVisible(false); updateRecordState('normal'); };
   const handleCancelEditedText = () => { setOverlayVisible(false); updateRecordState('normal'); };
 
-  const panResponder = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
-      onPanResponderGrant: () => {
-        if (activePanelRef.current !== 'none') {
-          activePanelRef.current = 'none'; setActivePanel('none'); if(onPanelVisibilityChange) onPanelVisibilityChange(false);
-          Keyboard.dismiss(); Animated.spring(bottomPaddingAnim, { toValue: restingPadding, damping: 26, stiffness: 260, mass: 1, overshootClamping: true, useNativeDriver: false }).start();
-        }
-        setOverlayVisible(true); setIsRecording(true); updateRecordState('normal'); callbacksRef.current.onStartRecord();
-        // 🛡️ T6/B03：新一轮录音 → 作废所有在途转写结果
-        bumpTranscribeGen();
-        // 🛡️ T6/B03：录音时长上限，到点自动取消并提示
-        clearRecordTimer();
-        recordTimerRef.current = setTimeout(() => {
-          recordTimerRef.current = null;
-          setOverlayVisible(false);
-          setIsRecording(false);
-          updateRecordState('normal');
-          callbacksRef.current.onCancelRecord();
-          Alert.alert('录音时间过长', '单次语音最长约 2 分钟，请分段录制。');
-        }, MAX_RECORD_MS);
-      },
-      onPanResponderMove: (evt, gestureState) => {
-        const { moveX, moveY, dy } = gestureState;
-        const zones = uiZonesRef.current;
-        if (zones.cancel && zones.toText && moveY > 0) {
-          const hitThreshold = Math.max(zones.cancel.bottom, zones.toText.bottom);
-          if (moveY <= hitThreshold) {
-            if (moveX < zones.cancel.right + 30) updateRecordState('cancelling');
-            else if (moveX > zones.toText.left - 30) updateRecordState('toText');
-            else updateRecordState('normal');
-          } else { updateRecordState('normal'); }
-        } else {
-          if (dy < TRIGGER_DY_THRESHOLD) {
-            if (moveX < SCREEN_WIDTH * 0.45) updateRecordState('cancelling');
-            else if (moveX > SCREEN_WIDTH * 0.55) updateRecordState('toText');
-            else updateRecordState('normal');
-          } else { updateRecordState('normal'); }
-        }
-      },
-      onPanResponderRelease: () => {
-        setIsRecording(false);
-        clearRecordTimer();
-        const finalState = recordStateRef.current;
-        if (finalState === 'cancelling') {
-          bumpTranscribeGen();
-          setOverlayVisible(false); callbacksRef.current.onCancelRecord(); updateRecordState('normal');
-        } else if (finalState === 'toText') {
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-          try { audioRecorder.stop(); } catch {}
-          const audioUri = audioRecorder.uri;
-          updateRecordState('editingText'); setIsTranscribing(true); setTranscribedText('');
-          // 🛡️ T6/B03：快照本轮转写代际，结果回来时比对，过期则丢弃
-          const gen = bumpTranscribeGen();
-          if (audioUri) {
-            transcribeAudioToText(audioUri).then((text) => {
-              if (gen !== transcribeGenRef.current) return; // 已开始新一轮操作 → 丢弃
-              if (recordStateRef.current === 'editingText') { setTranscribedText(text); setIsTranscribing(false); Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium); }
-            }).catch(() => {
-              if (gen !== transcribeGenRef.current) return;
-              if (recordStateRef.current === 'editingText') { setTranscribedText('识别失败，请重试。'); setIsTranscribing(false); }
-            });
-          } else { setIsTranscribing(false); setTranscribedText('未获取到录音文件，请重试。'); }
-        } else {
-          bumpTranscribeGen();
-          setOverlayVisible(false); callbacksRef.current.onStopRecord(); updateRecordState('normal');
-        }
-      },
-      onPanResponderTerminate: () => { clearRecordTimer(); bumpTranscribeGen(); setIsRecording(false); setOverlayVisible(false); callbacksRef.current.onCancelRecord(); updateRecordState('normal'); }
-    })
-  ).current;
+  const voiceStartYRef = useRef(0);
 
-  // 🗑️ 「位置」入口已移除：地图卡片功能整体下线（定位页 /chat/location 保留但不再从聊天入口进入）。
-  const allActionItems: { id: string; icon: ComponentProps<typeof Ionicons>['name']; label: string; action: () => void }[] = [
-    { id: 'photo', icon: 'image', label: '媒体库', action: () => { onPickMedia(); closeAll(); } },
-    { id: 'videoCall', icon: 'videocam', label: '视频通话', action: () => { if(onStartCall) onStartCall('video'); closeAll(); } },
-    { id: 'audioCall', icon: 'call', label: '语音通话', action: () => { if(onStartCall) onStartCall('audio'); closeAll(); } },
-  ];
+  const handleVoiceGrant = (evt: GestureResponderEvent) => {
+    voiceStartYRef.current = evt.nativeEvent.pageY;
+    if (activePanelRef.current !== 'none') {
+      activePanelRef.current = 'none';
+      setActivePanel('none');
+      if (onPanelVisibilityChange) onPanelVisibilityChange(false);
+      Keyboard.dismiss();
+      Animated.spring(bottomPaddingAnim, { toValue: restingPadding, damping: 26, stiffness: 260, mass: 1, overshootClamping: true, useNativeDriver: false }).start();
+    }
+    setOverlayVisible(true);
+    setIsRecording(true);
+    updateRecordState('normal');
+    callbacksRef.current.onStartRecord();
+    bumpTranscribeGen();
+    clearRecordTimer();
+    recordTimerRef.current = setTimeout(() => {
+      recordTimerRef.current = null;
+      setOverlayVisible(false);
+      setIsRecording(false);
+      updateRecordState('normal');
+      callbacksRef.current.onCancelRecord();
+      Alert.alert('录音时间过长', '单次语音最长约 2 分钟，请分段录制。');
+    }, MAX_RECORD_MS);
+  };
+
+  const handleVoiceMove = (evt: GestureResponderEvent) => {
+    const moveX = evt.nativeEvent.pageX;
+    const moveY = evt.nativeEvent.pageY;
+    const dy = moveY - voiceStartYRef.current;
+    const zones = uiZonesRef.current;
+    if (zones.cancel && zones.toText && moveY > 0) {
+      const hitThreshold = Math.max(zones.cancel.bottom, zones.toText.bottom);
+      if (moveY <= hitThreshold) {
+        if (moveX < zones.cancel.right + 30) updateRecordState('cancelling');
+        else if (moveX > zones.toText.left - 30) updateRecordState('toText');
+        else updateRecordState('normal');
+      } else {
+        updateRecordState('normal');
+      }
+    } else {
+      if (dy < TRIGGER_DY_THRESHOLD) {
+        if (moveX < winWidth * 0.45) updateRecordState('cancelling');
+        else if (moveX > winWidth * 0.55) updateRecordState('toText');
+        else updateRecordState('normal');
+      } else {
+        updateRecordState('normal');
+      }
+    }
+  };
+
+  const handleVoiceRelease = () => {
+    setIsRecording(false);
+    clearRecordTimer();
+    const finalState = recordStateRef.current;
+    if (finalState === 'cancelling') {
+      bumpTranscribeGen();
+      setOverlayVisible(false);
+      callbacksRef.current.onCancelRecord();
+      updateRecordState('normal');
+    } else if (finalState === 'toText') {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      try { audioRecorder.stop(); } catch {}
+      const audioUri = audioRecorder.uri;
+      updateRecordState('editingText');
+      setIsTranscribing(true);
+      setTranscribedText('');
+      const gen = bumpTranscribeGen();
+      if (audioUri) {
+        transcribeAudioToText(audioUri).then((text) => {
+          if (gen !== transcribeGenRef.current) return;
+          if (recordStateRef.current === 'editingText') {
+            setTranscribedText(text);
+            setIsTranscribing(false);
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+          }
+        }).catch(() => {
+          if (gen !== transcribeGenRef.current) return;
+          if (recordStateRef.current === 'editingText') {
+            setTranscribedText('识别失败，请重试。');
+            setIsTranscribing(false);
+          }
+        });
+      } else {
+        setIsTranscribing(false);
+        setTranscribedText('未获取到录音文件，请重试。');
+      }
+    } else {
+      bumpTranscribeGen();
+      setOverlayVisible(false);
+      callbacksRef.current.onStopRecord();
+      updateRecordState('normal');
+    }
+  };
+
+  const handleVoiceTerminate = () => {
+    clearRecordTimer();
+    bumpTranscribeGen();
+    setIsRecording(false);
+    setOverlayVisible(false);
+    callbacksRef.current.onCancelRecord();
+    updateRecordState('normal');
+  };
+
+  const handleActionPopoverPress = (id: (typeof ACTION_POPOVER_ITEMS)[number]['id']) => {
+    if (id === 'photo') onPickMedia();
+    else if (id === 'audioCall' && onStartCall) onStartCall('audio');
+    else if (id === 'videoCall' && onStartCall) onStartCall('video');
+    closeAll();
+  };
+
+  const emojiCols = Math.max(6, Math.floor((winWidth - 32) / 48));
+  const emojiCellWidth = Math.floor((winWidth - 32) / emojiCols);
 
   return (
     <>
-      <Animated.View style={[styles.inputContainer, { backgroundColor: palette.background, borderTopColor: palette.chatBorder, paddingBottom: bottomPaddingAnim }]}>
-        <View style={styles.inputBarRow}>
-          <TouchableOpacity style={styles.iconButton} activeOpacity={0.6} onPress={() => { setInputMode(prev => prev === 'text' ? 'voice' : 'text'); if (inputMode === 'voice') Keyboard.dismiss(); }}>
-            {inputMode === 'text' ? (
-              <View style={[styles.wechatCustomCircle, { borderColor: palette.textPrimary }]}>
-                <MaterialIcons name="wifi" size={17} color={palette.textPrimary} style={styles.wechatVoiceIconCorrected} />
-              </View>
-            ) : (
-              <View style={[styles.wechatCustomCircle, { borderColor: palette.textPrimary }]}><Ionicons name="keypad" size={16} color={palette.textPrimary} /></View>
-            )}
-          </TouchableOpacity>
+      {activePanel === 'action' && (
+        <View style={[styles.actionPopoverWrap, { bottom: insets.bottom + 68 }]} pointerEvents="box-none">
+          <GlassSurface dark={isDark} radius={20} style={styles.actionPopoverCard}>
+            {ACTION_POPOVER_ITEMS.map((item, idx) => (
+              <Pressable
+                key={item.id}
+                onPress={() => handleActionPopoverPress(item.id)}
+                accessibilityRole="button"
+                accessibilityLabel={item.label}
+                style={({ pressed }) => [
+                  styles.actionPopoverRow,
+                  idx < ACTION_POPOVER_ITEMS.length - 1 && {
+                    borderBottomWidth: StyleSheet.hairlineWidth,
+                    borderBottomColor: chatTheme.divider,
+                  },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={[styles.actionPopoverText, { color: chatTheme.primaryText }]}>
+                  {item.label}
+                </Text>
+              </Pressable>
+            ))}
+          </GlassSurface>
+        </View>
+      )}
 
-          {inputMode === 'text' ? (
-            <TextInput style={[styles.wechatInput, { backgroundColor: palette.card, color: palette.textPrimary }]} placeholder="发送消息..." placeholderTextColor={palette.textSecondary} value={inputText} onChangeText={setInputText} multiline maxLength={500} onFocus={() => { activePanelRef.current = 'none'; setActivePanel('none'); if(onPanelVisibilityChange) onPanelVisibilityChange(false); }} />
-          ) : (
-            <View style={[styles.wechatInput, styles.voiceRecordButton, { backgroundColor: isRecording ? palette.separator : palette.card }]} {...panResponder.panHandlers}>
-              <Text style={[styles.voiceRecordText, { color: palette.textPrimary }]}>{isRecording ? '松开 发送' : '按住 说话'}</Text>
+      <Animated.View style={[styles.inputContainer, { backgroundColor: chatTheme.pageBg, paddingBottom: activePanel === 'action' ? restingPadding : bottomPaddingAnim }]}>
+        <View style={styles.inputBarRow}>
+          <Pressable
+            onPress={() => {
+              if (activePanel === 'action') closeAll();
+              else {
+                activePanelRef.current = 'action';
+                setActivePanel('action');
+                Keyboard.dismiss();
+                if (onPanelVisibilityChange) onPanelVisibilityChange(true);
+              }
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="更多功能"
+            style={({ pressed }) => [pressed && styles.pressed]}
+          >
+            <GlassSurface dark={isDark} radius={22} style={styles.plusCircleBtn}>
+              <SemanticIcon
+                name="add"
+                size={22}
+                color={activePanel === 'action' ? chatTheme.accent : chatTheme.primaryText}
+              />
+            </GlassSurface>
+          </Pressable>
+
+          <GlassSurface dark={isDark} radius={22} style={styles.inputPill}>
+            {inputMode === 'text' ? (
+              <TextInput
+                style={[styles.pillTextInput, { color: chatTheme.primaryText }]}
+                placeholder="输入消息"
+                placeholderTextColor={chatTheme.mutedText}
+                value={inputText}
+                onChangeText={setInputText}
+                multiline
+                maxLength={500}
+                onFocus={() => {
+                  activePanelRef.current = 'none';
+                  setActivePanel('none');
+                  if (onPanelVisibilityChange) onPanelVisibilityChange(false);
+                }}
+              />
+            ) : (
+              <View
+                style={[
+                  styles.pillVoiceHold,
+                  isRecording && { backgroundColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.06)' },
+                ]}
+                onStartShouldSetResponder={() => true}
+                onMoveShouldSetResponder={() => true}
+                onResponderGrant={handleVoiceGrant}
+                onResponderMove={handleVoiceMove}
+                onResponderRelease={handleVoiceRelease}
+                onResponderTerminate={handleVoiceTerminate}
+              >
+                <Text style={[styles.voiceRecordText, { color: chatTheme.primaryText }]}>
+                  {isRecording ? '松开 发送' : '按住 说话'}
+                </Text>
+              </View>
+            )}
+
+            <View style={styles.pillTrailing}>
+              <Pressable
+                style={({ pressed }) => [styles.inlineIconBtn, pressed && styles.pressed]}
+                onPress={() => {
+                  if (inputMode === 'voice') setInputMode('text');
+                  togglePanel('emoji');
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="表情"
+              >
+                <SemanticIcon
+                  name="emoji"
+                  size={21}
+                  color={activePanel === 'emoji' ? chatTheme.accent : chatTheme.primaryText}
+                />
+              </Pressable>
+
+              {inputText.trim() && inputMode === 'text' ? (
+                <Pressable
+                  style={({ pressed }) => [
+                    styles.sendButton,
+                    { backgroundColor: isChatLoaded ? chatTheme.bubbleOutBg : chatTheme.divider },
+                    pressed && styles.pressed,
+                  ]}
+                  onPress={handleSend}
+                  disabled={!isChatLoaded}
+                  accessibilityRole="button"
+                  accessibilityLabel="发送消息"
+                >
+                  <SemanticIcon name="send" size={16} color="#FFFFFF" />
+                </Pressable>
+              ) : (
+                <Pressable
+                  style={({ pressed }) => [styles.inlineIconBtn, pressed && styles.pressed]}
+                  onPress={() => {
+                    const nextMode = inputMode === 'text' ? 'voice' : 'text';
+                    setInputMode(nextMode);
+                    if (nextMode === 'voice') {
+                      closeAll();
+                    }
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={inputMode === 'text' ? '切换语音输入' : '切换键盘输入'}
+                >
+                  <SemanticIcon
+                    name={inputMode === 'text' ? 'mic' : 'keyboard'}
+                    size={20}
+                    color={chatTheme.primaryText}
+                  />
+                </Pressable>
+              )}
             </View>
-          )}
-          
-          {inputText.trim() && inputMode === 'text' ? (
-            <TouchableOpacity style={[styles.sendButton, { backgroundColor: isChatLoaded ? palette.primary : palette.separator }]} onPress={handleSend} disabled={!isChatLoaded} activeOpacity={0.7}>
-              <Ionicons name="arrow-up" size={18} color="#FFFFFF" />
-            </TouchableOpacity>
-          ) : (
-            <View style={styles.rightIconsGroup}>
-              <TouchableOpacity style={styles.iconButton} onPress={() => togglePanel('emoji')} activeOpacity={0.6}><Ionicons name={activePanel === 'emoji' ? "happy" : "happy-outline"} size={28} color={activePanel === 'emoji' ? palette.primary : palette.textPrimary} /></TouchableOpacity>
-              <TouchableOpacity style={[styles.iconButton, styles.plusIconSpacing]} onPress={() => togglePanel('action')} activeOpacity={0.6}><Ionicons name={activePanel === 'action' ? "add-circle" : "add-circle-outline"} size={28} color={activePanel === 'action' ? palette.primary : palette.textPrimary} /></TouchableOpacity>
-            </View>
-          )}
+          </GlassSurface>
         </View>
 
-        {activePanel === 'action' && (
-          <View style={[styles.panelContainer, { backgroundColor: palette.background, height: PANEL_HEIGHT + insets.bottom, bottom: -insets.bottom }]}>
-            <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}>
-              <View style={styles.actionPage}>
-                {allActionItems.map((item) => (
-                  <TouchableOpacity key={item.id} style={styles.actionItem} onPress={item.action} activeOpacity={0.7}>
-                    <View style={[styles.actionIconBox, { backgroundColor: palette.card }]}><Ionicons name={item.icon} size={30} color={palette.textPrimary} /></View>
-                    <Text style={[styles.actionText, { color: palette.textSecondary }]}>{item.label}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </ScrollView>
-          </View>
-        )}
-
         {activePanel === 'emoji' && (
-          <View style={[styles.panelContainer, { backgroundColor: palette.background, paddingTop: 0, height: PANEL_HEIGHT + insets.bottom, bottom: -insets.bottom }]}>
+          <View style={[styles.panelContainer, { backgroundColor: chatTheme.pageBg, paddingTop: 0, height: PANEL_HEIGHT + insets.bottom, bottom: -insets.bottom }]}>
             <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={[styles.verticalScrollContainer, { paddingBottom: insets.bottom + 20 }]}>
                <View style={styles.emojiVerticalGrid}>
                  {SYSTEM_EMOJIS.map((emoji, index) => (
-                   <TouchableOpacity key={index} style={styles.emojiItemVertical} onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setInputText(prev => prev + emoji); }} activeOpacity={0.5}><Text style={styles.emojiText}>{emoji}</Text></TouchableOpacity>
+                   <TouchableOpacity key={index} style={[styles.emojiItemVertical, { width: emojiCellWidth }]} onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setInputText(prev => prev + emoji); }} activeOpacity={0.5}><Text style={styles.emojiText}>{emoji}</Text></TouchableOpacity>
                  ))}
                </View>
             </ScrollView>
@@ -515,7 +656,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({ palette, 
       </Animated.View>
 
       {overlayVisible && (
-        <View style={[styles.overlayContainer, { backgroundColor: overlayBg, position: 'absolute', bottom: -insets.bottom, left: 0, right: 0, height: SCREEN_HEIGHT + insets.bottom, zIndex: 9999 }]}>
+        <View style={[styles.overlayContainer, { backgroundColor: overlayBg, position: 'absolute', bottom: -insets.bottom, left: 0, right: 0, height: winHeight + insets.bottom, zIndex: 9999 }]}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => { if(recordState==='editingText') Keyboard.dismiss(); }} />
 
           {recordState === 'editingText' ? (
@@ -570,12 +711,27 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({ palette, 
       )}
     </>
   );
-}); 
+});
+ChatInputBar.displayName = 'ChatInputBar';
 export default ChatInputBar;
 
 const styles = StyleSheet.create({
-  inputContainer: { paddingHorizontal: 12, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth }, 
-  inputBarRow: { flexDirection: 'row', alignItems: 'center' }, iconButton: { padding: 4, justifyContent: 'center', alignItems: 'center' }, wechatCustomCircle: { width: 28, height: 28, borderRadius: 14, borderWidth: 1.5, justifyContent: 'center', alignItems: 'center' }, wechatVoiceIconCorrected: { transform: [{ rotate: '90deg' }], marginLeft: -1, marginTop: 0 }, wechatInput: { flex: 1, borderRadius: 20, paddingHorizontal: 16, paddingTop: Platform.OS === 'ios' ? 10 : 8, paddingBottom: Platform.OS === 'ios' ? 10 : 8, marginHorizontal: 8, fontSize: 16, minHeight: 40, maxHeight: 120, textAlignVertical: 'center' }, voiceRecordButton: { justifyContent: 'center', alignItems: 'center', paddingTop: 0, paddingBottom: 0, height: 40 }, voiceRecordText: { fontSize: 15, fontWeight: '600' }, rightIconsGroup: { flexDirection: 'row', alignItems: 'center' }, plusIconSpacing: { marginLeft: 8 }, sendButton: { width: 30, height: 30, borderRadius: 15, justifyContent: 'center', alignItems: 'center', marginLeft: 4 }, panelContainer: { position: 'absolute', left: 0, right: 0, paddingTop: 16 }, actionPage: { width: SCREEN_WIDTH, flexDirection: 'row', flexWrap: 'wrap', alignContent: 'flex-start', paddingHorizontal: 8 }, actionItem: { width: (SCREEN_WIDTH - 16) / 4, alignItems: 'center', marginVertical: 12 }, actionIconBox: { width: 62, height: 62, borderRadius: 18, justifyContent: 'center', alignItems: 'center', marginBottom: 8 }, actionText: { fontSize: 12, fontWeight: '400' }, verticalScrollContainer: { paddingHorizontal: 16, paddingTop: 16 }, emojiVerticalGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-start' }, emojiItemVertical: { width: (SCREEN_WIDTH - 32) / 8, height: 45, justifyContent: 'center', alignItems: 'center', marginBottom: 12 }, emojiText: { fontSize: 32 }, 
+  inputContainer: { paddingHorizontal: 16, paddingTop: 8 },
+  inputBarRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 10 },
+  plusCircleBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  inputPill: { flex: 1, minHeight: 44, flexDirection: 'row', alignItems: 'center', paddingLeft: 16, paddingRight: 8, paddingVertical: 4 },
+  pillTextInput: { flex: 1, fontSize: 16, lineHeight: 20, maxHeight: 112, paddingTop: Platform.OS === 'ios' ? 6 : 4, paddingBottom: Platform.OS === 'ios' ? 6 : 4 },
+  pillVoiceHold: { flex: 1, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  voiceRecordText: { fontSize: 15, fontWeight: '600' },
+  pillTrailing: { flexDirection: 'row', alignItems: 'center', gap: 4, marginLeft: 4 },
+  inlineIconBtn: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  sendButton: { width: 32, height: 32, borderRadius: 16, justifyContent: 'center', alignItems: 'center' },
+  actionPopoverWrap: { position: 'absolute', left: 16, zIndex: 40 },
+  actionPopoverCard: { width: 208, paddingHorizontal: 18, paddingVertical: 4, shadowColor: '#000', shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.16, shadowRadius: 24, elevation: 10 },
+  actionPopoverRow: { height: 52, justifyContent: 'center' },
+  actionPopoverText: { fontSize: 16, fontWeight: '500' },
+  pressed: { opacity: 0.68 },
+  panelContainer: { position: 'absolute', left: 0, right: 0, paddingTop: 12 }, verticalScrollContainer: { paddingHorizontal: 16, paddingTop: 12 }, emojiVerticalGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-start' }, emojiItemVertical: { height: 45, justifyContent: 'center', alignItems: 'center', marginBottom: 12 }, emojiText: { fontSize: 30 }, 
   overlayContainer: { flex: 1 }, bubbleWrapper: { position: 'absolute', left: 0, right: 0, width: '100%', alignItems: 'center', justifyContent: 'center' }, recordBubble: { minWidth: 180, paddingHorizontal: 28, height: 72, borderRadius: 36, borderWidth: StyleSheet.hairlineWidth, justifyContent: 'center', alignItems: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.15, shadowRadius: 24, elevation: 10 }, bubbleFeedbackText: { fontSize: 17, fontWeight: '600', letterSpacing: 0.3, textAlign: 'center' }, waveformContainer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4.5, height: 40 }, waveBar: { width: 3.5, height: '100%', borderRadius: 2 }, actionPillsRow: { position: 'absolute', left: 0, right: 0, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 32 }, pillLeftWrapper: { flex: 0.46 }, pillRightWrapper: { flex: 0.46 }, actionPill: { flexDirection: 'row', height: 54, borderRadius: 27, borderWidth: StyleSheet.hairlineWidth, justifyContent: 'center', alignItems: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.12, shadowRadius: 16, elevation: 6 }, pillIcon: { marginRight: 6 }, pillText: { fontSize: 16, fontWeight: '600', letterSpacing: 0.2 }, bottomSemiCircle: { position: 'absolute', bottom: 0, width: '100%', alignItems: 'center', justifyContent: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: -4 }, shadowOpacity: 0.05, shadowRadius: 12, elevation: 5 }, arcText: { fontSize: 14, fontWeight: '500', letterSpacing: 1.2, textTransform: 'uppercase' }, editModeWrapper: { position: 'absolute', left: 0, right: 0, width: '100%', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 }, editTextBox: { width: '100%', minHeight: 120, maxHeight: 200, borderRadius: 24, borderWidth: StyleSheet.hairlineWidth, padding: 16, shadowColor: '#000', shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.2, shadowRadius: 24, elevation: 10, marginBottom: 20 }, editTextInput: { flex: 1, fontSize: 17, lineHeight: 24, textAlignVertical: 'top' }, editActionsRow: { flexDirection: 'row', justifyContent: 'center', width: '100%' }, editActionBtn: { flex: 1, height: 52, borderRadius: 26, justifyContent: 'center', alignItems: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 8, elevation: 5 }, transcribingCenter: { flex: 1, justifyContent: 'center', alignItems: 'center' }
 });
 // --- END OF FILE src/components/ChatInputBar.tsx ---

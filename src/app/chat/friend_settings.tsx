@@ -1,8 +1,6 @@
-// --- START OF FILE src/app/chat/friend_settings.tsx ---
 import type { FriendSettingsParams } from '../../types/navigation';
 import React, { useState } from 'react';
-import { Alert, Share, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { Alert, Pressable, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
 import * as Clipboard from 'expo-clipboard';
@@ -12,26 +10,30 @@ import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
 import { useChatPrefs } from '../../hooks/chat/useChatPrefs';
 import { useFriendActions } from '../../hooks/chat/useFriendActions';
-import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
-import SwitchRow from '../../components/settings/SwitchRow';
+import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
+import { chatColors, chatType } from '../../components/chat/chatDesign';
+import SemanticIcon from '../../components/ui/SemanticIcon';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
 
 // params: id, nickname, username, sync_id, remark
 // 朋友设置页（通讯录详细页右上角「3 个点」跳转目标）
 // 功能：设置朋友资料 / 朋友权限 / 推荐给朋友 / 添加到桌面 / 设为星标好友 /
 //       加入黑名单 / 投诉 / 删除好友
 export default function FriendSettingsScreen() {
-  const { colors: palette } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? chatColors.dark : chatColors.light;
+  const font = useSharedTypography();
   const router = useRouter();
   const { user } = useAuth()!; // The chat routes are mounted inside AuthProvider.
-  const { id, nickname, username, sync_id, remark } = useLocalSearchParams<{ [Key in keyof FriendSettingsParams]: FriendSettingsParams[Key] }>();
+  const { id, nickname, username, sync_id, remark } = useLocalSearchParams<{
+    [Key in keyof FriendSettingsParams]: FriendSettingsParams[Key];
+  }>();
 
   const prefs = useChatPrefs(user);
   const { deleteFriend, updateRemark } = useFriendActions(user);
 
-  // 🐞 修复 P04-BUG-01（备注修改后界面不刷新）：
-  //    `remark` 来自路由参数，是不可变快照；保存成功后若不更新本地状态，
-  //    页面仍显示旧备注，用户误以为「没生效」。这里用本地 state 承载
-  //    当前生效的备注，保存成功后立即更新，并同步刷新草稿。
+  // 修复 P04-BUG-01（备注修改后界面不刷新）：
+  // `remark` 来自路由参数，是不可变快照；保存成功后立即更新本地 state 并同步刷新草稿。
   const [currentRemark, setCurrentRemark] = useState(remark || '');
 
   const displayName = currentRemark || nickname || username || '未知用户';
@@ -46,14 +48,12 @@ export default function FriendSettingsScreen() {
     const res = await updateRemark(id, nextRemark);
     if (res.ok) {
       haptic.success();
-      // 立即更新页面显示，避免「保存成功但界面没变」
       setCurrentRemark(nextRemark);
       setRemarkDraft(nextRemark);
       setRemarkEditing(false);
       Alert.alert('已保存', '备注已更新。');
     } else {
       haptic.error();
-      // 失败时给出明确提示，绝不假装「已保存」
       Alert.alert('保存失败', res.error || '请稍后重试。');
     }
   };
@@ -82,7 +82,6 @@ export default function FriendSettingsScreen() {
   // ===== 4. 添加到桌面（生成深链，可复制或分享到桌面快捷方式）=====
   const handleAddToHome = () => {
     haptic.light();
-    // 生成可直达该好友会话的深链（scheme 由 app.json 的 scheme 决定）
     const deepLink = Linking.createURL('/chat_room', {
       queryParams: { targetId: id, targetName: displayName },
     });
@@ -115,7 +114,7 @@ export default function FriendSettingsScreen() {
             }
           },
         },
-      ]
+      ],
     );
   };
 
@@ -138,7 +137,7 @@ export default function FriendSettingsScreen() {
             haptic.success();
           },
         },
-      ]
+      ],
     );
   };
 
@@ -166,7 +165,6 @@ export default function FriendSettingsScreen() {
             const res = await deleteFriend(id);
             if (res.ok) {
               haptic.success();
-              // 回到通讯录列表（跳过详细页）
               if (router.canGoBack()) router.back();
               else router.replace('/chat/contacts');
             } else {
@@ -175,170 +173,244 @@ export default function FriendSettingsScreen() {
             }
           },
         },
-      ]
+      ],
     );
   };
 
   return (
-    <SettingsPage title="朋友设置">
+    <ChatSubPageFrame dark={isDark} title="朋友设置">
       {/* 1. 设置朋友资料 */}
-      <GroupTitle>资料</GroupTitle>
-      <Group>
+      <Text style={[chatType.sectionTitle, font('700'), styles.sectionHeadingFirst, { color: palette.primaryText }]}>
+        资料与权限
+      </Text>
+      <View style={[styles.groupCard, { backgroundColor: palette.cardBg }]}>
         {remarkEditing ? (
-          <View style={styles.editRow}>
+          <View style={[styles.editRow, { borderBottomColor: palette.rowSeparator }]}>
             <TextInput
-              style={[styles.input, { color: palette.textPrimary, borderColor: palette.cardBorder }]}
+              style={[
+                styles.input,
+                font('400'),
+                { color: palette.primaryText, borderBottomColor: palette.divider },
+              ]}
               value={remarkDraft}
               onChangeText={setRemarkDraft}
               placeholder="输入备注名"
-              placeholderTextColor={palette.textSecondary}
+              placeholderTextColor={palette.mutedText}
               autoFocus
               returnKeyType="done"
               onSubmitEditing={handleSaveRemark}
             />
-            <TouchableOpacity onPress={handleSaveRemark} activeOpacity={0.6} accessibilityRole="button" accessibilityLabel="保存备注">
-              <Text style={[styles.saveText, { color: palette.primary }]}>保存</Text>
-            </TouchableOpacity>
+            <Pressable
+              onPress={() => {
+                setRemarkEditing(false);
+                setRemarkDraft(currentRemark);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="取消编辑备注"
+              style={({ pressed }) => [pressed && styles.pressed]}
+            >
+              <Text style={[chatType.actionPill, font('500'), { color: palette.secondaryText }]}>取消</Text>
+            </Pressable>
+            <Pressable
+              onPress={handleSaveRemark}
+              accessibilityRole="button"
+              accessibilityLabel="保存备注"
+              style={({ pressed }) => [pressed && styles.pressed]}
+            >
+              <Text style={[chatType.actionPill, font('600'), { color: palette.accent }]}>保存</Text>
+            </Pressable>
           </View>
         ) : (
-          <TouchableOpacity
-            style={styles.row}
+          <Pressable
+            style={({ pressed }) => [
+              styles.row,
+              { borderBottomColor: palette.rowSeparator },
+              pressed && styles.pressed,
+            ]}
             onPress={() => {
               haptic.light();
               setRemarkDraft(currentRemark || '');
               setRemarkEditing(true);
             }}
-            activeOpacity={0.6}
             accessibilityRole="button"
             accessibilityLabel="设置朋友资料"
           >
-            <Text style={[styles.title, { color: palette.textPrimary }]}>设置朋友资料</Text>
-            <View style={styles.right}>
-              <Text style={[styles.value, { color: palette.textSecondary }]} numberOfLines={1}>
+            <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>设置朋友资料</Text>
+            <View style={styles.trailing}>
+              <Text
+                style={[chatType.rowSubtitle, font('400'), styles.valueText, { color: palette.secondaryText }]}
+                numberOfLines={1}
+              >
                 {currentRemark || '未设置备注'}
               </Text>
-              <Ionicons name="chevron-forward" size={18} color={palette.textSecondary} />
+              <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
             </View>
-          </TouchableOpacity>
+          </Pressable>
         )}
-      </Group>
 
-      {/* 2. 朋友权限 */}
-      <GroupTitle>权限</GroupTitle>
-      <Group>
-        <TouchableOpacity
-          style={styles.row}
+        <Pressable
+          style={({ pressed }) => [
+            styles.row,
+            { borderBottomColor: palette.rowSeparator },
+            pressed && styles.pressed,
+          ]}
           onPress={handlePermission}
-          activeOpacity={0.6}
           accessibilityRole="button"
           accessibilityLabel="朋友权限"
         >
-          <Text style={[styles.title, { color: palette.textPrimary }]}>朋友权限</Text>
-          <Ionicons name="chevron-forward" size={18} color={palette.textSecondary} />
-        </TouchableOpacity>
-      </Group>
+          <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>朋友权限</Text>
+          <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+        </Pressable>
 
-      {/* 5. 设为星标好友（开关样式） */}
-      <GroupTitle>星标</GroupTitle>
-      <Group>
-        <SwitchRow
-          title="设为星标好友"
-          desc="星标好友会排在通讯录最前"
-          value={prefs.isStarred(id)}
-          onValueChange={() => prefs.toggleStar(id)}
-          isFirst
-          isLast
-        />
-      </Group>
+        <View style={styles.switchRow}>
+          <View style={styles.switchTextCol}>
+            <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>
+              设为星标好友
+            </Text>
+            <Text style={[chatType.rowSubtitle, font('400'), { color: palette.secondaryText }]}>
+              星标好友会排在通讯录最前
+            </Text>
+          </View>
+          <Switch
+            value={prefs.isStarred(id)}
+            onValueChange={() => {
+              haptic.light();
+              prefs.toggleStar(id);
+            }}
+            trackColor={{ false: palette.divider, true: palette.success }}
+            thumbColor="#ffffff"
+          />
+        </View>
+      </View>
 
       {/* 3 + 4. 推荐给朋友 / 添加到桌面 */}
-      <GroupTitle>分享</GroupTitle>
-      <Group>
-        <TouchableOpacity
-          style={styles.row}
+      <Text style={[chatType.sectionTitle, font('700'), styles.sectionHeading, { color: palette.primaryText }]}>
+        分享
+      </Text>
+      <View style={[styles.groupCard, { backgroundColor: palette.cardBg }]}>
+        <Pressable
+          style={({ pressed }) => [
+            styles.row,
+            { borderBottomColor: palette.rowSeparator },
+            pressed && styles.pressed,
+          ]}
           onPress={handleRecommend}
-          activeOpacity={0.6}
           accessibilityRole="button"
           accessibilityLabel="把它推荐给朋友"
         >
-          <Text style={[styles.title, { color: palette.textPrimary }]}>把它推荐给朋友</Text>
-          <Ionicons name="chevron-forward" size={18} color={palette.textSecondary} />
-        </TouchableOpacity>
-        <View style={[styles.divider, { backgroundColor: palette.separator }]} />
-        <TouchableOpacity
-          style={styles.row}
+          <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>把它推荐给朋友</Text>
+          <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+        </Pressable>
+
+        <Pressable
+          style={({ pressed }) => [styles.rowLast, pressed && styles.pressed]}
           onPress={handleAddToHome}
-          activeOpacity={0.6}
           accessibilityRole="button"
           accessibilityLabel="添加到桌面"
         >
-          <Text style={[styles.title, { color: palette.textPrimary }]}>添加到桌面</Text>
-          <Ionicons name="chevron-forward" size={18} color={palette.textSecondary} />
-        </TouchableOpacity>
-      </Group>
+          <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>添加到桌面</Text>
+          <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+        </Pressable>
+      </View>
 
       {/* 6 + 7 + 8. 黑名单 / 投诉 / 删除好友 */}
-      <GroupTitle>安全</GroupTitle>
-      <Group>
-        <TouchableOpacity
-          style={styles.row}
+      <Text style={[chatType.sectionTitle, font('700'), styles.sectionHeading, { color: palette.primaryText }]}>
+        安全
+      </Text>
+      <View style={[styles.groupCard, { backgroundColor: palette.cardBg }]}>
+        <Pressable
+          style={({ pressed }) => [
+            styles.row,
+            { borderBottomColor: palette.rowSeparator },
+            pressed && styles.pressed,
+          ]}
           onPress={handleBlock}
-          activeOpacity={0.6}
           accessibilityRole="button"
           accessibilityLabel={prefs.isBlocked(id) ? '移出黑名单' : '加入黑名单'}
         >
-          <Text style={[styles.title, { color: palette.textPrimary }]}>
+          <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>
             {prefs.isBlocked(id) ? '移出黑名单' : '加入黑名单'}
           </Text>
-          <Ionicons name="chevron-forward" size={18} color={palette.textSecondary} />
-        </TouchableOpacity>
-        <View style={[styles.divider, { backgroundColor: palette.separator }]} />
-        <TouchableOpacity
-          style={styles.row}
+          <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+        </Pressable>
+
+        <Pressable
+          style={({ pressed }) => [
+            styles.row,
+            { borderBottomColor: palette.rowSeparator },
+            pressed && styles.pressed,
+          ]}
           onPress={handleComplaint}
-          activeOpacity={0.6}
           accessibilityRole="button"
           accessibilityLabel="投诉"
         >
-          <Text style={[styles.title, { color: palette.textPrimary }]}>投诉</Text>
-          <Ionicons name="chevron-forward" size={18} color={palette.textSecondary} />
-        </TouchableOpacity>
-        <View style={[styles.divider, { backgroundColor: palette.separator }]} />
-        <TouchableOpacity
-          style={styles.row}
+          <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>投诉</Text>
+          <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+        </Pressable>
+
+        <Pressable
+          style={({ pressed }) => [styles.rowLast, pressed && styles.pressed]}
           onPress={handleDeleteFriend}
-          activeOpacity={0.6}
           accessibilityRole="button"
           accessibilityLabel="删除好友"
         >
-          <Text style={[styles.title, styles.danger]}>删除好友</Text>
-        </TouchableOpacity>
-      </Group>
-    </SettingsPage>
+          <Text style={[chatType.rowTitle, font('500'), { color: palette.danger }]}>删除好友</Text>
+        </Pressable>
+      </View>
+    </ChatSubPageFrame>
   );
 }
 
 const styles = StyleSheet.create({
+  sectionHeadingFirst: {
+    marginTop: 4,
+    marginBottom: 10,
+  },
+  sectionHeading: {
+    marginTop: 20,
+    marginBottom: 10,
+  },
+  groupCard: {
+    borderRadius: 18,
+    paddingHorizontal: 16,
+  },
   row: {
+    minHeight: 56,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: 52,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 12,
   },
-  title: { fontSize: 16, flex: 1 },
-  danger: { color: '#FF3B30', fontWeight: '500' },
-  right: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 },
-  value: { fontSize: 15, maxWidth: 180 },
-  divider: { height: StyleSheet.hairlineWidth, marginLeft: 16 },
+  rowLast: {
+    minHeight: 56,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  switchRow: {
+    minHeight: 64,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  switchTextCol: { flex: 1, gap: 2 },
+  trailing: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexShrink: 1,
+  },
+  valueText: { maxWidth: 160 },
   editRow: {
+    minHeight: 56,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   input: {
     flex: 1,
@@ -346,6 +418,5 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     paddingVertical: 6,
   },
-  saveText: { fontSize: 16, fontWeight: '600' },
+  pressed: { opacity: 0.68 },
 });
-// --- END OF FILE src/app/chat/friend_settings.tsx ---

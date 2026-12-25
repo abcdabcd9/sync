@@ -10,6 +10,9 @@ import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
 import { useSignedMediaUrl, getMemoryCachedSignedUrl, buildPublicStorageUrl } from '../hooks/chat/useSignedMediaUrl';
 import { getMemoryLocalMedia, resolveLocalMedia, isLocalUri, normalizeFileUri } from '../services/mediaCache';
+import { useAppTheme } from '../context/ThemeContext';
+import SemanticIcon from './ui/SemanticIcon';
+import { chatColors } from './chat/chatDesign';
 
 const MEDIA_BUBBLE_WIDTH = 135;
 const MEDIA_BUBBLE_HEIGHT = 180;
@@ -32,6 +35,8 @@ interface MessageBubbleProps {
 export default React.memo(function MessageBubble({
   item, palette, onPreviewMedia, isPlaying, onToggleAudio, onLongPressMessage, onJoinCinema, onAcceptPartner, onRejectPartner, onResendMessage
 }: MessageBubbleProps) {
+  const { isDark } = useAppTheme();
+  const chatTheme = isDark ? chatColors.dark : chatColors.light;
   const isMe = item.isMe;
   let msgType = item.type || 'text';
   let displayText = item.text || '';
@@ -208,17 +213,35 @@ export default React.memo(function MessageBubble({
             accessibilityRole="button"
             accessibilityLabel="发送失败，点击重发"
           >
-            <Ionicons name="alert-circle" size={18} color="#FF3B30" />
+            <Ionicons name="alert-circle" size={18} color={chatTheme.danger} />
           </TouchableOpacity>
         )}
-        <View style={[styles.cinemaCard, { backgroundColor: palette.card, borderColor: isCinemaEnded ? palette.separator : palette.primary }]}>
-          <View style={styles.cinemaCardHeader}>
-            <Ionicons name="film" size={24} color={isCinemaEnded ? palette.textSecondary : palette.primary} />
-            <Text style={[styles.cinemaCardTitle, { color: isCinemaEnded ? palette.textSecondary : palette.textPrimary }]}>邀请同步观影</Text>
+        <View style={[styles.inviteCard, { backgroundColor: chatTheme.cardBg }]}>
+          <View style={styles.inviteHeader}>
+            <View style={[styles.inviteIconBox, { backgroundColor: isCinemaEnded ? chatTheme.divider : chatTheme.accentSoft }]}>
+              <SemanticIcon name="cinema" size={24} color={isCinemaEnded ? chatTheme.mutedText : chatTheme.accent} />
+            </View>
+            <View style={styles.inviteMeta}>
+              <Text style={[styles.inviteTitle, { color: isCinemaEnded ? chatTheme.mutedText : chatTheme.primaryText }]}>
+                一起看电影
+              </Text>
+              <Text style={[styles.inviteSub, { color: chatTheme.secondaryText }]}>
+                {isCinemaEnded ? '本次同步放映已结束' : '邀请你同步观影'}
+              </Text>
+            </View>
           </View>
-          <Text style={[styles.cinemaCardSub, { color: palette.textSecondary }]}>{isCinemaEnded ? '本次同步放映已结束' : '发起了一个专属私人放映室'}</Text>
-          <TouchableOpacity style={[styles.cinemaJoinBtn, { backgroundColor: isCinemaEnded ? palette.separator : palette.primary }]} onPress={() => onJoinCinema(displayText)} activeOpacity={isCinemaEnded ? 1 : 0.8} disabled={isCinemaEnded}>
-            <Text style={[styles.cinemaJoinText, { color: isCinemaEnded ? palette.textSecondary : '#FFFFFF' }]}>{isCinemaEnded ? '已失效' : '点击加入'}</Text>
+          <TouchableOpacity
+            style={[
+              styles.invitePrimaryBtn,
+              { backgroundColor: isCinemaEnded ? chatTheme.divider : chatTheme.bubbleOutBg },
+            ]}
+            onPress={() => onJoinCinema(displayText)}
+            activeOpacity={isCinemaEnded ? 1 : 0.8}
+            disabled={isCinemaEnded}
+          >
+            <Text style={[styles.invitePrimaryText, { color: isCinemaEnded ? chatTheme.mutedText : '#FFFFFF' }]}>
+              {isCinemaEnded ? '已失效' : '加入影院'}
+            </Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -239,19 +262,37 @@ export default React.memo(function MessageBubble({
             accessibilityRole="button"
             accessibilityLabel="发送失败，点击重发"
           >
-            <Ionicons name="alert-circle" size={18} color="#FF3B30" />
+            <Ionicons name="alert-circle" size={18} color={chatTheme.danger} />
           </TouchableOpacity>
         )}
-        <View style={[styles.cinemaCard, { backgroundColor: palette.card, borderColor: palette.primary }]}>
-          <View style={styles.cinemaCardHeader}>
-            <Ionicons name="heart" size={24} color={palette.primary} />
-            <Text style={[styles.cinemaCardTitle, { color: palette.textPrimary }]}>健康搭子邀请</Text>
+        <View style={[styles.inviteCard, { backgroundColor: chatTheme.cardBg }]}>
+          <View style={styles.inviteHeader}>
+            <View style={[styles.inviteIconBox, { backgroundColor: chatTheme.accentSoft }]}>
+              <SemanticIcon name="personCircle" size={24} color={chatTheme.accent} />
+            </View>
+            <View style={styles.inviteMeta}>
+              <Text style={[styles.inviteTitle, { color: chatTheme.primaryText }]}>搭子邀请</Text>
+              <Text style={[styles.inviteSub, { color: chatTheme.secondaryText }]}>
+                {isMe ? '已发送搭子邀请，等待对方回应' : '邀请你成为搭子，健康数据默认不共享'}
+              </Text>
+            </View>
           </View>
-          <Text style={[styles.cinemaCardSub, { color: palette.textSecondary }]}>{isMe ? '已发送健康守护伴侣邀请，等待对方同意' : '邀请你成为健康守护伴侣，互相监督打卡与喝水！'}</Text>
           {!isMe && (
-            <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
-              <TouchableOpacity style={[styles.actionBtn, { flex: 1, backgroundColor: palette.separator }]} onPress={() => onRejectPartner(item)}><Text style={{ color: palette.textPrimary, textAlign: 'center', fontWeight: 'bold' }}>拒绝</Text></TouchableOpacity>
-              <TouchableOpacity style={[styles.actionBtn, { flex: 1, backgroundColor: palette.primary }]} onPress={() => onAcceptPartner(item)}><Text style={{ color: '#FFF', textAlign: 'center', fontWeight: 'bold' }}>同意</Text></TouchableOpacity>
+            <View style={styles.inviteActionsRow}>
+              <TouchableOpacity
+                style={styles.inviteSecondaryBtn}
+                onPress={() => onRejectPartner(item)}
+                activeOpacity={0.7}
+              >
+                <Text style={[styles.inviteSecondaryText, { color: chatTheme.secondaryText }]}>拒绝</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.invitePrimaryBtn, styles.inviteAcceptBtn, { backgroundColor: chatTheme.bubbleOutBg }]}
+                onPress={() => onAcceptPartner(item)}
+                activeOpacity={0.8}
+              >
+                <Text style={[styles.invitePrimaryText, { color: '#FFFFFF' }]}>接受邀请</Text>
+              </TouchableOpacity>
             </View>
           )}
         </View>
@@ -287,9 +328,9 @@ export default React.memo(function MessageBubble({
               // 🚨 消除 40px 悬空留白：发送失败时去掉 marginLeft: 40，让感叹号紧贴气泡外壁
               (isMe && isFailed) && { marginLeft: 2 },
               { 
-                backgroundColor: isMedia ? 'transparent' : (isMe ? palette.primary : palette.card), 
+                backgroundColor: isMedia ? 'transparent' : (isMe ? chatTheme.bubbleOutBg : chatTheme.bubbleInBg), 
                 borderTopLeftRadius: isMedia ? 16 : 20, borderTopRightRadius: isMedia ? 16 : 20,
-                borderBottomRightRadius: isMedia ? 16 : (isMe ? 4 : 20), borderBottomLeftRadius: isMedia ? 16 : (isMe ? 20 : 4), 
+                borderBottomRightRadius: isMedia ? 16 : (isMe ? 6 : 20), borderBottomLeftRadius: isMedia ? 16 : (isMe ? 20 : 6), 
                 paddingHorizontal: isMedia ? 0 : 16, paddingVertical: isMedia ? 0 : 10,
                 opacity: (pressed && Platform.OS === 'ios') ? 0.8 : 1
               }
@@ -302,11 +343,11 @@ export default React.memo(function MessageBubble({
           }}
           onPress={() => { if (msgType === 'audio') handlePlayAudio(); if (msgType === 'image' || msgType === 'video') onPreviewMedia(item); }}
         >
-          {msgType === 'text' && <Text style={[styles.messageText, { color: isMe ? '#FFFFFF' : palette.textPrimary }]}>{displayText}</Text>}
+          {msgType === 'text' && <Text style={[styles.messageText, { color: isMe ? chatTheme.bubbleOutText : chatTheme.bubbleInText }]}>{displayText}</Text>}
           {msgType === 'audio' && (
             <View style={[styles.audioBubble, { flexDirection: isMe ? 'row-reverse' : 'row', width: Math.min(60 + (item.duration || 1) * 8, 220) }]}>
-              <Ionicons name={getAudioIcon()} size={22} color={isMe ? '#FFFFFF' : palette.textPrimary} style={isMe ? { transform: [{ rotate: '180deg' }] } : {}} />
-              <Text style={[styles.audioDurationText, { color: isMe ? '#FFFFFF' : palette.textPrimary }]}>{`${item.duration || 0}"`}</Text>
+              <Ionicons name={getAudioIcon()} size={22} color={isMe ? chatTheme.bubbleOutText : chatTheme.bubbleInText} style={isMe ? { transform: [{ rotate: '180deg' }] } : {}} />
+              <Text style={[styles.audioDurationText, { color: isMe ? chatTheme.bubbleOutText : chatTheme.bubbleInText }]}>{`${item.duration || 0}"`}</Text>
             </View>
           )}
           {(msgType === 'image' || msgType === 'video') && (
@@ -365,6 +406,17 @@ const styles = StyleSheet.create({
   messageText: { fontSize: 16, lineHeight: 22 }, audioBubble: { alignItems: 'center', justifyContent: 'space-between', minWidth: 60, height: 22 }, audioDurationText: { fontSize: 16, marginHorizontal: 8, fontWeight: '500' }, 
   bubbleMedia: { width: '100%', height: '100%' }, playIconOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.25)' },
   actionMessageContainer: { alignItems: 'center', marginVertical: 12 }, actionMessageText: { fontSize: 12, color: '#888888', backgroundColor: 'rgba(150,150,150,0.15)', paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12, overflow: 'hidden', fontWeight: '500' },
-  cinemaCard: { width: 240, padding: 16, borderRadius: 20, borderWidth: 1 }, cinemaCardHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 }, cinemaCardTitle: { fontSize: 16, fontWeight: 'bold', marginLeft: 8 }, cinemaCardSub: { fontSize: 13, marginBottom: 16 }, cinemaJoinBtn: { paddingVertical: 10, borderRadius: 12, alignItems: 'center' }, cinemaJoinText: { fontSize: 15, fontWeight: 'bold' }, actionBtn: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: 12 },
+  inviteCard: { width: 268, padding: 16, borderRadius: 22, shadowColor: '#000', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.08, shadowRadius: 16, elevation: 3 },
+  inviteHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 14 },
+  inviteIconBox: { width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  inviteMeta: { flex: 1, gap: 3 },
+  inviteTitle: { fontSize: 16, fontWeight: '600', lineHeight: 21 },
+  inviteSub: { fontSize: 12, lineHeight: 16 },
+  inviteActionsRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  inviteSecondaryBtn: { paddingHorizontal: 18, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
+  inviteSecondaryText: { fontSize: 14, fontWeight: '500' },
+  invitePrimaryBtn: { height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18 },
+  inviteAcceptBtn: { flex: 1 },
+  invitePrimaryText: { fontSize: 14, fontWeight: '600' },
 });
 // --- END OF FILE src/components/MessageBubble.tsx ---

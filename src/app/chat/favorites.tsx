@@ -1,19 +1,18 @@
-// --- START OF FILE src/app/chat/favorites.tsx ---
 import type { FavoriteItem } from '../../hooks/chat/useChatFavorites';
-import type { ComponentProps } from 'react';
 import React, { useCallback, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
 import { useChatFavorites } from '../../hooks/chat/useChatFavorites';
-import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
+import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
+import { chatColors, chatType } from '../../components/chat/chatDesign';
+import SemanticIcon from '../../components/ui/SemanticIcon';
+import type { SemanticIconName } from '../../components/ui/semanticIcons';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
 
-// params: 无
-// 我的收藏（L3 独立页）：展示所有被「收藏」的聊天消息，可跳回原会话
 const TYPE_LABEL: Partial<Record<string, string>> = {
   text: '文字',
   image: '图片',
@@ -21,11 +20,11 @@ const TYPE_LABEL: Partial<Record<string, string>> = {
   audio: '语音',
 };
 
-const TYPE_ICON: Partial<Record<string, ComponentProps<typeof Ionicons>['name']>> = {
-  text: 'chatbubble-outline',
-  image: 'image-outline',
-  video: 'videocam-outline',
-  audio: 'mic-outline',
+const TYPE_ICON: Partial<Record<string, SemanticIconName>> = {
+  text: 'messages',
+  image: 'photo',
+  video: 'videocam',
+  audio: 'mic',
 };
 
 const formatTime = (ts: number) => {
@@ -35,13 +34,18 @@ const formatTime = (ts: number) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 
+/**
+ * 消息收藏页（Figma `308:1563` / `320:1739` / `320:1802`）：
+ * 保留按账号隔离的收藏读取、点击回原会话、长按单项移除与清空收藏。
+ */
 export default function ChatFavoritesScreen() {
-  const { colors: palette } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? chatColors.dark : chatColors.light;
+  const font = useSharedTypography();
   const router = useRouter();
-  const { user } = useAuth()!; // The chat routes are mounted inside AuthProvider.
+  const { user } = useAuth()!;
   const favorites = useChatFavorites(user);
 
-  // 长按选中项（用于删除）
   const [activeId, setActiveId] = useState<string | null>(null);
 
   const handleOpenSource = useCallback(
@@ -53,7 +57,7 @@ export default function ChatFavoritesScreen() {
         params: { targetId: item.peerId, targetName: item.peerName || '好友' },
       });
     },
-    [router]
+    [router],
   );
 
   const handleRemove = useCallback(
@@ -72,7 +76,7 @@ export default function ChatFavoritesScreen() {
         },
       ]);
     },
-    [favorites]
+    [favorites],
   );
 
   const handleClearAll = useCallback(() => {
@@ -98,120 +102,151 @@ export default function ChatFavoritesScreen() {
   };
 
   return (
-    <SettingsPage title="我的收藏">
-      <GroupTitle>{favorites.count > 0 ? `共 ${favorites.count} 条` : '收藏'}</GroupTitle>
-      <Group>
+    <ChatSubPageFrame dark={isDark} title="消息收藏">
+      {favorites.count > 0 && (
+        <Text style={[chatType.rowSubtitle, font('400'), styles.countLabel, { color: palette.secondaryText }]}>
+          共 {favorites.count} 条
+        </Text>
+      )}
+
+      <View style={[styles.card, { backgroundColor: palette.cardBg }]}>
         {favorites.count === 0 ? (
           <View style={styles.empty}>
-            <Ionicons name="star-outline" size={40} color={palette.separator} />
-            <Text style={[styles.emptyText, { color: palette.textSecondary }]}>
+            <SemanticIcon name="starOutline" size={38} color={palette.mutedText} />
+            <Text style={[chatType.rowTitle, font('500'), { color: palette.primaryText }]}>
               还没有收藏任何消息
             </Text>
-            <Text style={[styles.emptyHint, { color: palette.textSecondary }]}>
+            <Text style={[chatType.rowSubtitle, font('400'), styles.emptyHint, { color: palette.secondaryText }]}>
               在聊天中长按消息，选择「收藏」即可保存到这里
             </Text>
           </View>
         ) : (
-          <ScrollView showsVerticalScrollIndicator={false}>
-            {favorites.items.map((item, index) => (
-              <TouchableOpacity
-                key={item.id}
-                style={[
-                  styles.row,
-                  index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.separator },
-                  activeId === item.id && { backgroundColor: palette.separator },
-                ]}
-                onPress={() => handleOpenSource(item)}
-                onLongPress={() => {
-                  haptic.medium();
-                  setActiveId(item.id);
-                }}
-                delayLongPress={250}
-                activeOpacity={0.6}
-                accessibilityRole="button"
-                accessibilityLabel={`收藏消息：${renderPreview(item)}`}
-                accessibilityHint="点击回到原会话，长按可移除"
-              >
-                <View style={[styles.iconBox, { backgroundColor: palette.iconBackground }]}>
-                  <Ionicons
-                    name={TYPE_ICON[item.type] || 'chatbubble-outline'}
-                    size={18}
-                    color={palette.primary}
-                  />
-                </View>
-                <View style={styles.textCol}>
-                  <Text style={[styles.preview, { color: palette.textPrimary }]} numberOfLines={2}>
-                    {renderPreview(item)}
-                  </Text>
-                  <Text style={[styles.meta, { color: palette.textSecondary }]} numberOfLines={1}>
-                    {item.peerName || '未知会话'} · {formatTime(item.savedAt)}
-                  </Text>
-                </View>
-                {activeId === item.id && (
-                  <TouchableOpacity
-                    style={styles.removeBtn}
-                    onPress={() => handleRemove(item)}
-                    activeOpacity={0.6}
-                    accessibilityRole="button"
-                    accessibilityLabel="移除收藏"
+          favorites.items.map((item, index) => (
+            <Pressable
+              key={item.id}
+              style={({ pressed }) => [
+                styles.row,
+                index > 0 && {
+                  borderTopWidth: StyleSheet.hairlineWidth,
+                  borderTopColor: palette.rowSeparator,
+                },
+                activeId === item.id && { backgroundColor: palette.selectedBg },
+                pressed && styles.pressed,
+              ]}
+              onPress={() => handleOpenSource(item)}
+              onLongPress={() => {
+                haptic.medium();
+                setActiveId(item.id);
+              }}
+              delayLongPress={250}
+              accessibilityRole="button"
+              accessibilityLabel={`收藏消息：${renderPreview(item)}`}
+              accessibilityHint="点击回到原会话，长按可移除"
+            >
+              <View style={[styles.iconBox, { backgroundColor: palette.accentSoft }]}>
+                <SemanticIcon
+                  name={TYPE_ICON[item.type] || 'messages'}
+                  size={18}
+                  color={palette.accent}
+                />
+              </View>
+              <View style={styles.textCol}>
+                <Text
+                  numberOfLines={2}
+                  style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}
+                >
+                  {renderPreview(item)}
+                </Text>
+                <View style={styles.metaRow}>
+                  <Text
+                    numberOfLines={1}
+                    style={[chatType.timestamp, font('400'), { color: palette.secondaryText }]}
                   >
-                    <Ionicons name="trash-outline" size={18} color="#FF3B30" />
-                  </TouchableOpacity>
-                )}
-              </TouchableOpacity>
-            ))}
-          </ScrollView>
+                    {item.peerName || '未知会话'}
+                  </Text>
+                  <Text
+                    numberOfLines={1}
+                    style={[chatType.timestamp, font('400'), { color: palette.mutedText }]}
+                  >
+                    {formatTime(item.savedAt)}
+                  </Text>
+                </View>
+              </View>
+              {activeId === item.id && (
+                <Pressable
+                  style={({ pressed }) => [styles.removeBtn, pressed && styles.pressed]}
+                  onPress={() => handleRemove(item)}
+                  accessibilityRole="button"
+                  accessibilityLabel="移除收藏"
+                >
+                  <SemanticIcon name="trash" size={18} color={palette.danger} />
+                </Pressable>
+              )}
+            </Pressable>
+          ))
         )}
-      </Group>
+      </View>
 
       {favorites.count > 0 && (
-        <View style={styles.footerWrap}>
-          <TouchableOpacity
-            style={styles.clearBtn}
-            onPress={handleClearAll}
-            activeOpacity={0.7}
-            accessibilityRole="button"
-            accessibilityLabel="清空收藏"
-          >
-            <Text style={styles.clearText}>清空收藏</Text>
-          </TouchableOpacity>
-        </View>
+        <Pressable
+          style={({ pressed }) => [
+            styles.clearBtn,
+            { backgroundColor: isDark ? 'rgba(255,69,58,0.16)' : 'rgba(255,59,48,0.1)' },
+            pressed && styles.pressed,
+          ]}
+          onPress={handleClearAll}
+          accessibilityRole="button"
+          accessibilityLabel="清空收藏"
+        >
+          <Text style={[styles.clearText, font('500'), { color: palette.danger }]}>清空收藏</Text>
+        </Pressable>
       )}
-    </SettingsPage>
+    </ChatSubPageFrame>
   );
 }
 
 const styles = StyleSheet.create({
+  countLabel: { marginTop: -8, marginBottom: 14 },
+  card: {
+    borderRadius: 18,
+    overflow: 'hidden',
+  },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
     paddingHorizontal: 16,
-    paddingVertical: 12,
-    minHeight: 64,
+    paddingVertical: 14,
+    minHeight: 68,
   },
   iconBox: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  textCol: { flex: 1 },
-  preview: { fontSize: 15, lineHeight: 20 },
-  meta: { fontSize: 11, marginTop: 4 },
-  removeBtn: { padding: 6 },
-  empty: { alignItems: 'center', paddingVertical: 48, paddingHorizontal: 24 },
-  emptyText: { fontSize: 15, fontWeight: '500', marginTop: 12 },
-  emptyHint: { fontSize: 12, marginTop: 8, textAlign: 'center', lineHeight: 18 },
-  footerWrap: { paddingHorizontal: 16, paddingTop: 20 },
-  clearBtn: {
-    height: 46,
+    width: 38,
+    height: 38,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255,59,48,0.10)',
   },
-  clearText: { fontSize: 16, fontWeight: '500', color: '#FF3B30' },
+  textCol: { flex: 1, minWidth: 0, gap: 5 },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  removeBtn: { padding: 8 },
+  empty: {
+    alignItems: 'center',
+    paddingVertical: 48,
+    paddingHorizontal: 24,
+    gap: 10,
+  },
+  emptyHint: { textAlign: 'center', lineHeight: 19 },
+  clearBtn: {
+    marginTop: 20,
+    height: 48,
+    borderRadius: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  clearText: { fontSize: 16, lineHeight: 21 },
+  pressed: { opacity: 0.68 },
 });
-// --- END OF FILE src/app/chat/favorites.tsx ---

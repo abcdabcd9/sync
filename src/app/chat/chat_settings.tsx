@@ -1,34 +1,44 @@
-// --- START OF FILE src/app/chat/chat_settings.tsx ---
 import type { ChatSettingsParams } from '../../types/navigation';
 import type { ProfilesRow } from '../../types/database';
 import React, { useEffect, useState } from 'react';
-import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
+import { useHealthData } from '../../hooks/useHealthData';
 import { supabase } from '../../services/supabase';
 import { haptic } from '../../constants/haptics';
 import { useChatPrefs } from '../../hooks/chat/useChatPrefs';
 import { CHAT_BACKGROUNDS, labelOf } from '../../constants/settings';
-import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
-import SwitchRow from '../../components/settings/SwitchRow';
+import ChatAvatar from '../../components/chat/ChatAvatar';
+import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
+import { chatColors, chatType } from '../../components/chat/chatDesign';
+import SemanticIcon from '../../components/ui/SemanticIcon';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
 
-// params: targetId, targetName
-// 聊天设置页（L2 聊天室右上角「3 个点」跳转目标）
-// 功能：联系人头像卡片 / 查找聊天记录 / 消息免打扰 + 置顶聊天提醒 / 聊天背景 / 清空聊天记录 / 投诉
+/**
+ * 单聊设置页（Figma `308:1395` / `338:3051`）：
+ * 完整保留单边软删 RPC `delete_conversation`、免打扰/置顶偏好、背景切换、记录搜索、收藏与投诉入口。
+ */
 export default function ChatSettingsScreen() {
-  const { colors: palette } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? chatColors.dark : chatColors.light;
+  const font = useSharedTypography();
   const router = useRouter();
-  const { user } = useAuth()!; // The chat routes are mounted inside AuthProvider.
-  const { targetId, targetName } = useLocalSearchParams<{ [Key in keyof ChatSettingsParams]: ChatSettingsParams[Key] }>();
+  const { user } = useAuth()!;
+  const health = useHealthData();
+  const { targetId, targetName } = useLocalSearchParams<{
+    [Key in keyof ChatSettingsParams]: ChatSettingsParams[Key];
+  }>();
 
   const prefs = useChatPrefs(user);
 
-  // 联系人资料（用于顶部头像卡片 + 跳转朋友设置时携带参数）
-  const [profile, setProfile] = useState<Pick<ProfilesRow, 'id' | 'nickname' | 'username' | 'sync_id'> | null>(null);
+  const [profile, setProfile] = useState<Pick<
+    ProfilesRow,
+    'id' | 'nickname' | 'username' | 'sync_id' | 'avatar_url'
+  > | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -37,7 +47,7 @@ export default function ChatSettingsScreen() {
       try {
         const { data } = await supabase!
           .from('profiles')
-          .select('id, nickname, username, sync_id')
+          .select('id, nickname, username, sync_id, avatar_url')
           .eq('id', targetId)
           .maybeSingle();
         if (!cancelled) setProfile(data || null);
@@ -50,11 +60,10 @@ export default function ChatSettingsScreen() {
 
   const displayName = profile?.nickname || profile?.username || targetName || '好友';
   const displayId = profile?.sync_id || profile?.username || '';
-
   const currentBgKey = prefs.getBackground(targetId);
   const currentBg = labelOf(CHAT_BACKGROUNDS, currentBgKey, '跟随主题');
+  const isBoundPartner = Boolean(targetId && health?.partnerId === targetId);
 
-  // ===== 0. 头像卡片 → 朋友设置页（与通讯录「3 个点」同一目标）=====
   const handleOpenFriendSettings = () => {
     if (!targetId) return;
     haptic.light();
@@ -70,45 +79,26 @@ export default function ChatSettingsScreen() {
     });
   };
 
-  // ===== 1. 查找聊天记录 → 独立页 =====
-  const handleOpenSearch = () => {
+  const handleOpenContactProfile = () => {
+    if (!targetId) return;
     haptic.light();
     router.push({
-      pathname: '/chat/chat_search',
-      params: { targetId, targetName: targetName || '' },
+      pathname: '/contact_profile',
+      params: {
+        id: targetId,
+        nickname: profile?.nickname || '',
+        username: profile?.username || '',
+        sync_id: profile?.sync_id || '',
+        remark: '',
+      },
     });
   };
 
-  // ===== 4. 设置当前聊天背景 → 独立页 =====
-  const handleOpenBackground = () => {
-    haptic.light();
-    router.push({
-      pathname: '/chat/chat_background',
-      params: { targetId, targetName: targetName || '' },
-    });
-  };
-
-  // ===== 5. 清空聊天记录 =====
-  //
-  // ⚠️ 语义（重要，勿改）：**单边删除**。
-  //    只清空「我」这边的聊天记录，对方手机上的记录完全不受影响。
-  //    好友关系保留。
-  //
-  // ⚠️ 历史教训：
-  //    最初用 `.from('messages').delete().or(...)`，被 RLS 的
-  //    `messages_delete_own: USING (auth.uid() = user_id)` 静默过滤，
-  //    只能删掉自己发的那一半，对方消息删不掉。
-  //    后来改用迁移 18 的物理双向 DELETE —— 又变成「我清空 → 对方也没了」，
-  //    同样是错误语义。
-  //    迁移 19 已改为软删除：只把 auth.uid() 追加进 messages.deleted_by，
-  //    物理行保留，对方照常可见。
-  //
-  // ✅ 当前实现：RPC delete_conversation（软删除）+ 本地缓存清理。
   const handleClearHistory = () => {
     haptic.warning();
     Alert.alert(
       '清空聊天记录',
-      `确定要清空与「${targetName || '该好友'}」的全部聊天记录吗？\n\n仅从你的设备上删除，对方仍可看到这些消息。此操作不可恢复。`,
+      `确定要清空与「${displayName}」的全部聊天记录吗？\n\n仅从你的设备上删除，对方仍可看到这些消息。此操作不可恢复。`,
       [
         { text: '取消', style: 'cancel' },
         {
@@ -122,7 +112,6 @@ export default function ChatSettingsScreen() {
               });
               if (error) throw error;
 
-              // 清理本地聊天记录缓存，避免离线时又从缓存里读回来
               await AsyncStorage.multiRemove([
                 `@chatMessages_${user.id}_${targetId}`,
                 `@deletedMsgIds_${user.id}_${targetId}`,
@@ -136,183 +125,242 @@ export default function ChatSettingsScreen() {
             }
           },
         },
-      ]
+      ],
     );
   };
 
-  // ===== 我的收藏 → 独立页 =====
-  const handleOpenFavorites = () => {
-    haptic.light();
-    router.push('/chat/favorites');
-  };
-
-  // ===== 6. 投诉 → 独立页 =====
-  const handleOpenComplaint = () => {
-    haptic.light();
-    router.push({
-      pathname: '/chat/complaint',
-      params: { targetId, targetName: targetName || '', scope: 'chat' },
-    });
-  };
-
   return (
-    <SettingsPage title={displayName}>
-      {/* 0. 联系人头像卡片 → 朋友设置页（放进 Group 内，宽度与下方各行完全一致） */}
-      <Group style={styles.profileGroup}>
-        <TouchableOpacity
-          style={styles.profileCard}
+    <ChatSubPageFrame dark={isDark} title="聊天设置">
+      {/* 联系人快捷卡 */}
+      <Pressable
+        onPress={handleOpenContactProfile}
+        accessibilityRole="button"
+        accessibilityLabel={`${displayName} 联系人详情`}
+        style={({ pressed }) => [
+          styles.profileCard,
+          { backgroundColor: palette.cardBg },
+          pressed && styles.pressed,
+        ]}
+      >
+        <ChatAvatar
+          seed={targetId || displayName}
+          name={displayName}
+          avatarUrl={profile?.avatar_url ?? null}
+          size={48}
+          radius={14}
+          dark={isDark}
+        />
+        <View style={styles.profileTextCol}>
+          <Text numberOfLines={1} style={[chatType.rowTitle, font('600'), { color: palette.primaryText }]}>
+            {displayName}
+          </Text>
+          {displayId !== '' && (
+            <Text numberOfLines={1} style={[chatType.rowSubtitle, font('400'), { color: palette.secondaryText }]}>
+              Sync ID {displayId}
+            </Text>
+          )}
+        </View>
+        <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+      </Pressable>
+
+      <Text style={[chatType.sectionTitle, font('700'), styles.sectionHeading, { color: palette.primaryText }]}>
+        聊天管理
+      </Text>
+      <View style={[styles.groupCard, { backgroundColor: palette.cardBg }]}>
+        <View style={[styles.row, { borderBottomColor: palette.rowSeparator }]}>
+          <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>置顶聊天</Text>
+          <Switch
+            value={prefs.isPinned(targetId)}
+            onValueChange={() => {
+              haptic.light();
+              prefs.togglePin(targetId);
+            }}
+            trackColor={{ false: palette.divider, true: palette.success }}
+            thumbColor="#ffffff"
+          />
+        </View>
+
+        <View style={[styles.row, { borderBottomColor: palette.rowSeparator }]}>
+          <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>消息免打扰</Text>
+          <Switch
+            value={prefs.isMuted(targetId)}
+            onValueChange={() => {
+              haptic.light();
+              prefs.toggleMute(targetId);
+            }}
+            trackColor={{ false: palette.divider, true: palette.success }}
+            thumbColor="#ffffff"
+          />
+        </View>
+
+        <Pressable
+          onPress={() => {
+            haptic.light();
+            router.push({
+              pathname: '/chat/chat_search',
+              params: { targetId, targetName: displayName },
+            });
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="搜索聊天记录"
+          style={({ pressed }) => [
+            styles.row,
+            { borderBottomColor: palette.rowSeparator },
+            pressed && styles.pressed,
+          ]}
+        >
+          <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>搜索聊天记录</Text>
+          <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+        </Pressable>
+
+        <Pressable
+          onPress={() => {
+            haptic.light();
+            router.push('/chat/favorites');
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="消息收藏"
+          style={({ pressed }) => [
+            styles.row,
+            { borderBottomColor: palette.rowSeparator },
+            pressed && styles.pressed,
+          ]}
+        >
+          <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>消息收藏</Text>
+          <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+        </Pressable>
+
+        <Pressable
+          onPress={() => {
+            haptic.light();
+            router.push({
+              pathname: '/chat/chat_background',
+              params: { targetId, targetName: displayName },
+            });
+          }}
+          accessibilityRole="button"
+          accessibilityLabel={`聊天背景，当前 ${currentBg}`}
+          style={({ pressed }) => [styles.rowLast, pressed && styles.pressed]}
+        >
+          <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>聊天背景</Text>
+          <View style={styles.trailing}>
+            <Text style={[chatType.rowSubtitle, font('400'), { color: palette.secondaryText }]}>
+              {currentBg}
+            </Text>
+            <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+          </View>
+        </Pressable>
+      </View>
+
+      <Text style={[chatType.sectionTitle, font('700'), styles.sectionHeading, { color: palette.primaryText }]}>
+        好友与记录
+      </Text>
+      <View style={[styles.groupCard, { backgroundColor: palette.cardBg }]}>
+        <Pressable
           onPress={handleOpenFriendSettings}
-          activeOpacity={0.7}
           accessibilityRole="button"
-          accessibilityLabel={`${displayName} 的朋友设置`}
-          accessibilityHint="打开朋友设置页面"
+          accessibilityLabel="朋友设置"
+          style={({ pressed }) => [
+            styles.row,
+            { borderBottomColor: palette.rowSeparator },
+            pressed && styles.pressed,
+          ]}
         >
-          <View style={[styles.profileAvatar, { backgroundColor: palette.primary }]}>
-            <Text style={styles.profileAvatarText}>
-              {displayName.substring(0, 2).toUpperCase()}
+          <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>朋友设置</Text>
+          <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+        </Pressable>
+
+        <Pressable
+          onPress={() => {
+            haptic.light();
+            router.push('/bind_partner');
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="搭子关系"
+          style={({ pressed }) => [
+            styles.row,
+            { borderBottomColor: palette.rowSeparator },
+            pressed && styles.pressed,
+          ]}
+        >
+          <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>搭子关系</Text>
+          <View style={styles.trailing}>
+            <Text style={[chatType.rowSubtitle, font('400'), { color: palette.secondaryText }]}>
+              {isBoundPartner ? '已绑定' : '未绑定'}
             </Text>
+            <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
           </View>
-          <View style={styles.profileTextCol}>
-            <Text style={[styles.profileName, { color: palette.textPrimary }]} numberOfLines={1}>
-              {displayName}
-            </Text>
-            {!!displayId && (
-              <Text style={[styles.profileId, { color: palette.textSecondary }]} numberOfLines={1}>
-                ID: {displayId}
-              </Text>
-            )}
-          </View>
-          <Ionicons name="chevron-forward" size={18} color={palette.textSecondary} />
-        </TouchableOpacity>
-      </Group>
+        </Pressable>
 
-      {/* 1. 查找聊天记录（跳转页） */}
-      <GroupTitle>聊天记录</GroupTitle>
-      <Group>
-        <TouchableOpacity
-          style={styles.row}
-          onPress={handleOpenSearch}
-          activeOpacity={0.6}
-          accessibilityRole="button"
-          accessibilityLabel="查找聊天记录"
-        >
-          <Text style={[styles.title, { color: palette.textPrimary }]}>查找聊天记录</Text>
-          <Ionicons name="chevron-forward" size={18} color={palette.textSecondary} />
-        </TouchableOpacity>
-      </Group>
-
-      {/* 2 + 3. 消息免打扰 / 置顶聊天提醒（同一按钮样式） */}
-      <GroupTitle>提醒</GroupTitle>
-      <Group>
-        <SwitchRow
-          title="消息免打扰"
-          desc="收到消息时不发出提示音与横幅"
-          value={prefs.isMuted(targetId)}
-          onValueChange={() => prefs.toggleMute(targetId)}
-          isFirst
-        />
-        <SwitchRow
-          title="置顶聊天提醒"
-          desc="置顶后仍按普通消息提醒"
-          value={prefs.isPinned(targetId)}
-          onValueChange={() => prefs.togglePin(targetId)}
-          isLast
-        />
-      </Group>
-
-      {/* 4. 聊天背景（跳转页） */}
-      <GroupTitle>外观</GroupTitle>
-      <Group>
-        <TouchableOpacity
-          style={styles.row}
-          onPress={handleOpenBackground}
-          activeOpacity={0.6}
-          accessibilityRole="button"
-          accessibilityLabel={`聊天背景，当前${currentBg}`}
-        >
-          <Text style={[styles.title, { color: palette.textPrimary }]}>设置当前聊天背景</Text>
-          <View style={styles.right}>
-            <Text style={[styles.value, { color: palette.textSecondary }]}>{currentBg}</Text>
-            <Ionicons name="chevron-forward" size={18} color={palette.textSecondary} />
-          </View>
-        </TouchableOpacity>
-      </Group>
-
-      {/* 5. 我的收藏 / 清空聊天记录 */}
-      <GroupTitle>数据</GroupTitle>
-      <Group>
-        <TouchableOpacity
-          style={[styles.row, { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.separator }]}
-          onPress={handleOpenFavorites}
-          activeOpacity={0.6}
-          accessibilityRole="button"
-          accessibilityLabel="我的收藏"
-        >
-          <Text style={[styles.title, { color: palette.textPrimary }]}>我的收藏</Text>
-          <Ionicons name="chevron-forward" size={18} color={palette.textSecondary} />
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.row}
-          onPress={handleClearHistory}
-          activeOpacity={0.6}
-          accessibilityRole="button"
-          accessibilityLabel="清空聊天记录"
-        >
-          <Text style={[styles.title, styles.danger, { color: '#FF3B30' }]}>清空聊天记录</Text>
-        </TouchableOpacity>
-      </Group>
-
-      {/* 6. 投诉（跳转页） */}
-      <GroupTitle>举报</GroupTitle>
-      <Group>
-        <TouchableOpacity
-          style={styles.row}
-          onPress={handleOpenComplaint}
-          activeOpacity={0.6}
+        <Pressable
+          onPress={() => {
+            haptic.light();
+            router.push({
+              pathname: '/chat/complaint',
+              params: { targetId, targetName: displayName, scope: 'chat' },
+            });
+          }}
           accessibilityRole="button"
           accessibilityLabel="投诉"
+          style={({ pressed }) => [
+            styles.row,
+            { borderBottomColor: palette.rowSeparator },
+            pressed && styles.pressed,
+          ]}
         >
-          <Text style={[styles.title, styles.danger, { color: '#FF3B30' }]}>投诉</Text>
-          <Ionicons name="chevron-forward" size={18} color={palette.textSecondary} />
-        </TouchableOpacity>
-      </Group>
-    </SettingsPage>
+          <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>投诉</Text>
+          <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+        </Pressable>
+
+        <Pressable
+          onPress={handleClearHistory}
+          accessibilityRole="button"
+          accessibilityLabel="清空聊天记录"
+          style={({ pressed }) => [styles.rowLast, pressed && styles.pressed]}
+        >
+          <Text style={[chatType.rowTitle, font('500'), { color: palette.danger }]}>清空聊天记录</Text>
+        </Pressable>
+      </View>
+    </ChatSubPageFrame>
   );
 }
 
 const styles = StyleSheet.create({
-  // 与 GroupTitle 的 marginTop: 24 对齐，让卡片和下方分组节奏一致
-  profileGroup: { marginTop: 24 },
   profileCard: {
+    borderRadius: 18,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
+    marginBottom: 8,
+  },
+  profileTextCol: { flex: 1, minWidth: 0, gap: 3 },
+  sectionHeading: {
+    marginTop: 20,
+    marginBottom: 10,
+  },
+  groupCard: {
+    borderRadius: 18,
     paddingHorizontal: 16,
-    paddingVertical: 14,
   },
-  profileAvatar: {
-    width: 52,
-    height: 52,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  profileAvatarText: { color: '#FFFFFF', fontSize: 18, fontWeight: '600' },
-  profileTextCol: { flex: 1 },
-  profileName: { fontSize: 17, fontWeight: '600' },
-  profileId: { fontSize: 12, marginTop: 4 },
   row: {
+    height: 56,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: 52,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    gap: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  title: { fontSize: 16, flex: 1 },
-  danger: { fontWeight: '500' },
-  right: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  value: { fontSize: 15 },
+  rowLast: {
+    height: 56,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  trailing: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  pressed: { opacity: 0.68 },
 });
-// --- END OF FILE src/app/chat/chat_settings.tsx ---

@@ -1,10 +1,21 @@
-// --- START OF FILE src/components/ChatContextMenu.tsx ---
 import type { LocalChatMessage } from '../hooks/chat/useChatMessages';
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Modal, Dimensions, Animated, Easing, DeviceEventEmitter } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
+import {
+  Animated,
+  DeviceEventEmitter,
+  Easing,
+  Modal,
+  Pressable,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useAppTheme } from '../context/ThemeContext';
+import GlassSurface from './ui/GlassSurface';
+import SemanticIcon from './ui/SemanticIcon';
+import { useSharedTypography } from './ui/sharedTypography';
+import { chatColors } from './chat/chatDesign';
 
 export type ChatActionMessage = LocalChatMessage & {
   layout: { pageX: number; pageY: number; width: number; height: number };
@@ -20,106 +31,229 @@ interface ChatContextMenuProps {
   onRecall: (id: string) => void;
 }
 
-export default function ChatContextMenu({ actionMessage, onClose, onCopy, onSave, onFavorite, onDelete, onRecall }: ChatContextMenuProps) {
-  const [visible, setVisible] = useState(false);
-  const scaleAnim = React.useRef(new Animated.Value(0.8)).current;
-  const opacityAnim = React.useRef(new Animated.Value(0)).current;
+/**
+ * 消息长按上下文菜单（Figma `304:1091` / `304:1147` 竖排 Liquid Glass 弹层）。
+ * 使用动态 `useWindowDimensions()`，手机与平板分屏下始终贴合目标气泡且不越界；
+ * 打开/关闭自动广播 `hideFloatingPlayer` 避免与悬浮播放器叠层冲突。
+ */
+export default function ChatContextMenu({
+  actionMessage,
+  onClose,
+  onCopy,
+  onSave,
+  onFavorite,
+  onDelete,
+  onRecall,
+}: ChatContextMenuProps) {
+  const { isDark } = useAppTheme();
+  const palette = isDark ? chatColors.dark : chatColors.light;
+  const font = useSharedTypography();
+  const insets = useSafeAreaInsets();
+  const { width: winWidth, height: winHeight } = useWindowDimensions();
+
+  const [renderedMsg, setRenderedMsg] = useState<ChatActionMessage | null>(null);
+  const [openedAt, setOpenedAt] = useState<number>(0);
+  const [scaleAnim] = useState(() => new Animated.Value(0.92));
+  const [opacityAnim] = useState(() => new Animated.Value(0));
 
   useEffect(() => {
-    if (actionMessage) {
-      setVisible(true);
-      // 🍎 核心修复：打开菜单时，全局隐藏悬浮播放器
+    if (!actionMessage) return;
+    const timer = setTimeout(() => {
+      setRenderedMsg(actionMessage);
+      setOpenedAt(Date.now());
       DeviceEventEmitter.emit('hideFloatingPlayer', true);
       Animated.parallel([
-        Animated.timing(scaleAnim, { toValue: 1, duration: 150, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
-        Animated.timing(opacityAnim, { toValue: 1, duration: 150, useNativeDriver: true })
+        Animated.timing(scaleAnim, {
+          toValue: 1,
+          duration: 150,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(opacityAnim, {
+          toValue: 1,
+          duration: 150,
+          useNativeDriver: true,
+        }),
       ]).start();
-    }
-  }, [actionMessage]);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [actionMessage, scaleAnim, opacityAnim]);
 
   const handleClose = () => {
     Animated.parallel([
-      Animated.timing(scaleAnim, { toValue: 0.8, duration: 100, useNativeDriver: true }),
-      Animated.timing(opacityAnim, { toValue: 0, duration: 100, useNativeDriver: true })
+      Animated.timing(scaleAnim, { toValue: 0.92, duration: 100, useNativeDriver: true }),
+      Animated.timing(opacityAnim, { toValue: 0, duration: 100, useNativeDriver: true }),
     ]).start(() => {
-      setVisible(false);
-      // 🍎 菜单关闭时，恢复悬浮播放器
+      setRenderedMsg(null);
       DeviceEventEmitter.emit('hideFloatingPlayer', false);
       onClose();
     });
   };
 
-  if (!actionMessage || !visible) return null;
+  const target = actionMessage ?? renderedMsg;
+  if (!target) return null;
 
-  const { pageX, pageY, width, height } = actionMessage.layout;
-  const isMedia = actionMessage.type === 'image' || actionMessage.type === 'video';
-  
-  const isRecallable = actionMessage.isMe && 
-                       actionMessage.type !== 'action' && 
-                       (Date.now() - actionMessage.timestamp <= 3 * 60 * 1000);
+  const { pageX, pageY, width, height } = target.layout;
+  const isMedia = target.type === 'image' || target.type === 'video';
+  const isRecallable =
+    target.isMe &&
+    target.type !== 'action' &&
+    openedAt > 0 &&
+    openedAt - target.timestamp <= 3 * 60 * 1000;
 
-  const menuWidth = isRecallable ? 280 : 240; 
-  const menuHeight = 56;
-  
-  let top = pageY - menuHeight - 12;
-  const isTopSpaceEnough = top > 50;
-  if (!isTopSpaceEnough) {
-    top = pageY + height + 12;
+  const itemCount = isRecallable ? 4 : 3;
+  const menuWidth = 192;
+  const menuHeight = itemCount * 48 + 10;
+
+  let top = pageY + height + 10;
+  if (top + menuHeight > winHeight - insets.bottom - 16) {
+    top = pageY - menuHeight - 10;
   }
+  if (top < insets.top + 12) top = insets.top + 12;
 
-  let left = pageX + (width / 2) - (menuWidth / 2);
+  let left = target.isMe ? pageX + width - menuWidth : pageX;
   if (left < 16) left = 16;
-  if (left + menuWidth > SCREEN_WIDTH - 16) left = SCREEN_WIDTH - menuWidth - 16;
+  if (left + menuWidth > winWidth - 16) left = winWidth - menuWidth - 16;
 
   return (
-    <Modal visible={visible} transparent={true} animationType="none" onRequestClose={handleClose}>
-      <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={handleClose}>
-        <Animated.View style={[styles.menuContainer, { top, left, width: menuWidth, opacity: opacityAnim, transform: [{ scale: scaleAnim }] }]}>
-          
-          {!isMedia ? (
-            <TouchableOpacity style={styles.menuItem} onPress={() => { onCopy(actionMessage.text); handleClose(); }}>
-              <Ionicons name="copy-outline" size={18} color="#FFFFFF" />
-              <Text style={styles.menuText}>复制</Text>
-            </TouchableOpacity>
-          ) : (
-            <TouchableOpacity style={styles.menuItem} onPress={() => { onSave(actionMessage.mediaUrl); handleClose(); }}>
-              <Ionicons name="download-outline" size={18} color="#FFFFFF" />
-              <Text style={styles.menuText}>保存</Text>
-            </TouchableOpacity>
-          )}
+    <Modal visible transparent animationType="none" onRequestClose={handleClose}>
+      <Pressable style={StyleSheet.absoluteFill} onPress={handleClose}>
+        <Animated.View
+          style={[
+            styles.anchor,
+            {
+              top,
+              left,
+              width: menuWidth,
+              opacity: opacityAnim,
+              transform: [{ scale: scaleAnim }],
+            },
+          ]}
+        >
+          <GlassSurface dark={isDark} radius={20} style={styles.card}>
+            {!isMedia ? (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.row,
+                  { borderBottomColor: palette.divider },
+                  pressed && styles.pressed,
+                ]}
+                onPress={() => {
+                  onCopy(target.text);
+                  handleClose();
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="复制"
+              >
+                <Text style={[styles.rowLabel, font('500'), { color: palette.primaryText }]}>
+                  复制
+                </Text>
+                <SemanticIcon name="copy" size={18} color={palette.primaryText} />
+              </Pressable>
+            ) : (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.row,
+                  { borderBottomColor: palette.divider },
+                  pressed && styles.pressed,
+                ]}
+                onPress={() => {
+                  onSave(target.mediaUrl);
+                  handleClose();
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="保存"
+              >
+                <Text style={[styles.rowLabel, font('500'), { color: palette.primaryText }]}>
+                  保存
+                </Text>
+                <SemanticIcon name="download" size={18} color={palette.primaryText} />
+              </Pressable>
+            )}
 
-          <View style={styles.divider} />
-          <TouchableOpacity style={styles.menuItem} onPress={() => { onFavorite(); handleClose(); }}>
-            <Ionicons name="star-outline" size={18} color="#FFFFFF" />
-            <Text style={styles.menuText}>收藏</Text>
-          </TouchableOpacity>
+            <Pressable
+              style={({ pressed }) => [
+                styles.row,
+                { borderBottomColor: palette.divider },
+                pressed && styles.pressed,
+              ]}
+              onPress={() => {
+                onFavorite();
+                handleClose();
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="收藏"
+            >
+              <Text style={[styles.rowLabel, font('500'), { color: palette.primaryText }]}>
+                收藏
+              </Text>
+              <SemanticIcon name="starOutline" size={18} color={palette.primaryText} />
+            </Pressable>
 
-          {isRecallable && (
-            <>
-              <View style={styles.divider} />
-              <TouchableOpacity style={styles.menuItem} onPress={() => { onRecall(actionMessage.id); handleClose(); }}>
-                <Ionicons name="arrow-undo-outline" size={18} color="#FFFFFF" />
-                <Text style={styles.menuText}>撤回</Text>
-              </TouchableOpacity>
-            </>
-          )}
+            {isRecallable && (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.row,
+                  { borderBottomColor: palette.divider },
+                  pressed && styles.pressed,
+                ]}
+                onPress={() => {
+                  onRecall(target.id);
+                  handleClose();
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="撤回"
+              >
+                <Text style={[styles.rowLabel, font('500'), { color: palette.primaryText }]}>
+                  撤回
+                </Text>
+                <SemanticIcon name="revoke" size={18} color={palette.primaryText} />
+              </Pressable>
+            )}
 
-          <View style={styles.divider} />
-          <TouchableOpacity style={styles.menuItem} onPress={() => { onDelete(actionMessage.id); handleClose(); }}>
-            <Ionicons name="trash-outline" size={18} color="#FF3B30" />
-            <Text style={[styles.menuText, { color: '#FF3B30' }]}>删除</Text>
-          </TouchableOpacity>
-
+            <Pressable
+              style={({ pressed }) => [styles.rowLast, pressed && styles.pressed]}
+              onPress={() => {
+                onDelete(target.id);
+                handleClose();
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="删除"
+            >
+              <Text style={[styles.rowLabel, font('500'), { color: palette.danger }]}>删除</Text>
+              <SemanticIcon name="trash" size={18} color={palette.danger} />
+            </Pressable>
+          </GlassSurface>
         </Animated.View>
-      </TouchableOpacity>
+      </Pressable>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  menuContainer: { position: 'absolute', flexDirection: 'row', backgroundColor: '#4C4C4C', borderRadius: 12, paddingHorizontal: 8, paddingVertical: 6, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.25, shadowRadius: 12, elevation: 10, justifyContent: 'space-around', alignItems: 'center' },
-  menuItem: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 6 },
-  menuText: { color: '#FFFFFF', fontSize: 11, marginTop: 4, fontWeight: '500' },
-  divider: { width: StyleSheet.hairlineWidth, height: 24, backgroundColor: 'rgba(255,255,255,0.2)' }
+  anchor: { position: 'absolute', zIndex: 100 },
+  card: {
+    paddingHorizontal: 16,
+    paddingVertical: 4,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 12 },
+    shadowOpacity: 0.2,
+    shadowRadius: 24,
+    elevation: 12,
+  },
+  row: {
+    height: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  rowLast: {
+    height: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  rowLabel: { fontSize: 16, lineHeight: 21 },
+  pressed: { opacity: 0.68 },
 });
-// --- END OF FILE src/components/ChatContextMenu.tsx ---

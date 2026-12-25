@@ -1,29 +1,37 @@
-// --- START OF FILE src/app/contact_profile.tsx ---
 import type { ContactProfileParams } from '../types/navigation';
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Platform, ScrollView, Alert } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
-import { useRouter, useLocalSearchParams } from 'expo-router';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { useAppTheme } from '../context/ThemeContext';
+import { useHealthData } from '../hooks/useHealthData';
 import { haptic } from '../constants/haptics';
+import ChatAvatar from '../components/chat/ChatAvatar';
+import ChatSubPageFrame from '../components/chat/ChatSubPageFrame';
+import { chatColors, chatType } from '../components/chat/chatDesign';
+import GlassSurface from '../components/ui/GlassSurface';
+import SemanticIcon from '../components/ui/SemanticIcon';
+import { useSharedTypography } from '../components/ui/sharedTypography';
 
+/**
+ * 联系人详情页（Figma `308:1339` / `338:3023`）：
+ * 居中 96×96 方圆头像 + 26/700 姓名 + 两条 Liquid Glass 主操作胶囊（「发送消息」「语音 / 视频通话」）
+ * + 分组圆角卡片（聊天设置、好友动态、搭子关系、朋友设置）。
+ */
 export default function ContactProfileScreen() {
-  const { colors: palette } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? chatColors.dark : chatColors.light;
+  const font = useSharedTypography();
   const router = useRouter();
+  const health = useHealthData();
 
-  const { id, nickname, sync_id, username, remark } = useLocalSearchParams<Partial<ContactProfileParams>>();
+  const { id, nickname, sync_id, username, remark } =
+    useLocalSearchParams<Partial<ContactProfileParams>>();
 
   const displayName = remark || nickname || username || '未知用户';
-  const displayId = sync_id || username || '暂无 ID';
+  const displayId = sync_id || username || '';
+  const isBoundPartner = Boolean(id && health?.partnerId === id);
 
-  const handleBack = () => {
-    haptic.light();
-    router.back();
-  };
-
-  // 右上角「3 个点」：直接跳转朋友设置页（不再弹窗）
   const handleOpenFriendSettings = () => {
     if (!id) return;
     haptic.light();
@@ -39,7 +47,17 @@ export default function ContactProfileScreen() {
     });
   };
 
+  const handleOpenChatSettings = () => {
+    if (!id) return;
+    haptic.light();
+    router.push({
+      pathname: '/chat/chat_settings',
+      params: { targetId: id, targetName: displayName },
+    });
+  };
+
   const handleSendMessage = () => {
+    if (!id) return;
     haptic.medium();
     router.push({ pathname: '/chat_room', params: { targetId: id, targetName: displayName } });
   };
@@ -47,114 +65,207 @@ export default function ContactProfileScreen() {
   const handleCall = () => {
     haptic.warning();
     Alert.alert(
-      '音视频通话',
-      '加密音视频通话功能即将开放，敬请期待！\n\n当前可先通过「发消息」与好友保持联系。'
+      '语音 / 视频通话',
+      '请直接使用微信与好友拨打电话，Sync 电影与音频混音系统已全面支持通话共存。',
     );
   };
 
-  // 好友动态：进入 TA 的动态列表（L3 页）
   const handleOpenMoments = () => {
     if (!id) return;
     haptic.light();
     router.push({ pathname: '/chat/moments', params: { id, nickname: displayName } });
   };
 
+  const handleOpenPartner = () => {
+    haptic.light();
+    router.push('/bind_partner');
+  };
+
   return (
-    <View style={[styles.container, { backgroundColor: palette.background }]}>
-      <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-        
-        <View style={styles.navBar}>
-          <TouchableOpacity onPress={handleBack} style={styles.backBtn} activeOpacity={0.6}>
-            <Ionicons name="chevron-back" size={28} color={palette.textPrimary} />
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={handleOpenFriendSettings}
-            activeOpacity={0.6}
-            accessibilityRole="button"
-            accessibilityLabel="朋友设置"
-            accessibilityHint="打开朋友设置页面"
-          >
-            <Ionicons name="ellipsis-horizontal" size={24} color={palette.textPrimary} style={{ marginRight: 16 }} />
-          </TouchableOpacity>
-        </View>
+    <ChatSubPageFrame
+      dark={isDark}
+      rightSlot={
+        <Pressable
+          onPress={handleOpenFriendSettings}
+          accessibilityRole="button"
+          accessibilityLabel="朋友设置"
+          style={({ pressed }) => [pressed && styles.pressed]}
+        >
+          <GlassSurface dark={isDark} radius={22} style={styles.circleBtn}>
+            <SemanticIcon name="ellipsis" size={20} color={palette.primaryText} />
+          </GlassSurface>
+        </Pressable>
+      }
+    >
+      <View style={styles.profileHeader}>
+        <ChatAvatar
+          seed={id || displayName}
+          name={displayName}
+          size={96}
+          radius={24}
+          dark={isDark}
+        />
+        <Text
+          numberOfLines={1}
+          style={[styles.nameText, font('700'), { color: palette.primaryText }]}
+        >
+          {displayName}
+        </Text>
+        {displayId !== '' && (
+          <Text style={[chatType.rowSubtitle, font('400'), { color: palette.secondaryText }]}>
+            Sync ID {displayId}
+          </Text>
+        )}
+        {remark ? (
+          <Text style={[chatType.timestamp, font('400'), { color: palette.mutedText }]}>
+            原昵称 {nickname || username}
+          </Text>
+        ) : null}
+      </View>
 
-        <ScrollView contentContainerStyle={{ flexGrow: 1 }} showsVerticalScrollIndicator={false}>
-          
-          {/* 🍎 极简居中排版的个人资料 */}
-          <View style={styles.profileHeader}>
-            <View style={[styles.avatar, { backgroundColor: palette.primary }]}>
-              <Text style={styles.avatarText}>{displayName.substring(0, 2).toUpperCase()}</Text>
-            </View>
-            <Text style={[styles.nameText, { color: palette.textPrimary }]} numberOfLines={1}>{displayName}</Text>
-            <Text style={[styles.idText, { color: palette.textSecondary }]}>ID: {displayId}</Text>
-            {remark && <Text style={[styles.subText, { color: palette.textSecondary }]}>昵称: {nickname || username}</Text>}
+      <View style={styles.actionStack}>
+        <Pressable
+          onPress={handleSendMessage}
+          accessibilityRole="button"
+          accessibilityLabel="发送消息"
+          style={({ pressed }) => [pressed && styles.pressed]}
+        >
+          <GlassSurface dark={isDark} radius={22} style={styles.actionPill}>
+            <Text style={[styles.actionPillText, font('500'), { color: palette.accent }]}>
+              发送消息
+            </Text>
+          </GlassSurface>
+        </Pressable>
+
+        <Pressable
+          onPress={handleCall}
+          accessibilityRole="button"
+          accessibilityLabel="语音或视频通话"
+          style={({ pressed }) => [pressed && styles.pressed]}
+        >
+          <GlassSurface dark={isDark} radius={22} style={styles.actionPill}>
+            <Text style={[styles.actionPillText, font('500'), { color: palette.accent }]}>
+              语音 / 视频通话
+            </Text>
+          </GlassSurface>
+        </Pressable>
+      </View>
+
+      <View style={[styles.card, { backgroundColor: palette.cardBg }]}>
+        <Pressable
+          onPress={handleOpenChatSettings}
+          accessibilityRole="button"
+          accessibilityLabel="聊天设置"
+          style={({ pressed }) => [
+            styles.row,
+            { borderBottomColor: palette.rowSeparator },
+            pressed && styles.pressed,
+          ]}
+        >
+          <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>聊天设置</Text>
+          <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+        </Pressable>
+
+        <Pressable
+          onPress={handleOpenPartner}
+          accessibilityRole="button"
+          accessibilityLabel="搭子关系"
+          style={({ pressed }) => [
+            styles.row,
+            { borderBottomColor: palette.rowSeparator },
+            pressed && styles.pressed,
+          ]}
+        >
+          <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>搭子关系</Text>
+          <View style={styles.trailing}>
+            <Text style={[chatType.rowSubtitle, font('400'), { color: palette.secondaryText }]}>
+              {isBoundPartner ? '已绑定' : '未绑定'}
+            </Text>
+            <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
           </View>
+        </Pressable>
 
-          <TouchableOpacity
-            style={[styles.momentsEntry, { backgroundColor: palette.card, borderColor: palette.cardBorder }]}
-            onPress={handleOpenMoments}
-            activeOpacity={0.7}
-            accessibilityRole="button"
-            accessibilityLabel="查看好友动态"
-            accessibilityHint="打开 TA 的动态列表"
-          >
-            <View style={[styles.momentsIconBox, { backgroundColor: palette.iconBackground }]}>
-              <Ionicons name="images-outline" size={22} color={palette.primary} />
-            </View>
-            <View style={styles.momentsTextCol}>
-              <Text style={[styles.momentsTitle, { color: palette.textPrimary }]}>好友动态</Text>
-              <Text style={[styles.momentsSub, { color: palette.textSecondary }]} numberOfLines={1}>
-                查看 {displayName} 发布的动态
-              </Text>
-            </View>
-            <Ionicons name="chevron-forward" size={18} color={palette.textSecondary} />
-          </TouchableOpacity>
-          
-        </ScrollView>
+        <Pressable
+          onPress={handleOpenMoments}
+          accessibilityRole="button"
+          accessibilityLabel="好友动态"
+          style={({ pressed }) => [
+            styles.row,
+            { borderBottomColor: palette.rowSeparator },
+            pressed && styles.pressed,
+          ]}
+        >
+          <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>好友动态</Text>
+          <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+        </Pressable>
 
-        {/* 🍎 修复：去除傻大黑粗的设定，采用极其收敛的高级上下层级结构 */}
-        <View style={styles.actionContainer}>
-          <TouchableOpacity style={[styles.actionBtnPrimary, { backgroundColor: palette.primary }]} onPress={handleSendMessage} activeOpacity={0.8}>
-            <Ionicons name="chatbubble" size={18} color="#FFFFFF" />
-            <Text style={[styles.actionTextPrimary, { color: '#FFFFFF' }]}>发消息</Text>
-          </TouchableOpacity>
-          
-          <TouchableOpacity style={[styles.actionBtnSecondary, { backgroundColor: palette.card, borderColor: palette.cardBorder, borderWidth: 1 }]} onPress={handleCall} activeOpacity={0.7}>
-            <Ionicons name="videocam-outline" size={20} color={palette.textPrimary} />
-            <Text style={[styles.actionTextSecondary, { color: palette.textPrimary }]}>音视频通话</Text>
-          </TouchableOpacity>
-        </View>
-
-      </SafeAreaView>
-    </View>
+        <Pressable
+          onPress={handleOpenFriendSettings}
+          accessibilityRole="button"
+          accessibilityLabel="朋友设置与删除好友"
+          style={({ pressed }) => [styles.rowLast, pressed && styles.pressed]}
+        >
+          <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>朋友设置</Text>
+          <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+        </Pressable>
+      </View>
+    </ChatSubPageFrame>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  safe: { flex: 1 },
-  navBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 12, paddingVertical: 8 },
-  backBtn: { padding: 4 },
-  
-  // 🍎 头部布局改为完全居中
-  profileHeader: { alignItems: 'center', paddingTop: 20, paddingBottom: 40 },
-  avatar: { width: 80, height: 80, borderRadius: 40, justifyContent: 'center', alignItems: 'center', marginBottom: 16 },
-  avatarText: { color: '#FFF', fontSize: 26, fontWeight: 'bold' },
-  nameText: { fontSize: 22, fontWeight: '700', marginBottom: 6, paddingHorizontal: 20, textAlign: 'center' },
-  idText: { fontSize: 13, fontWeight: '500', marginBottom: 4, letterSpacing: 0.5 },
-  subText: { fontSize: 12, fontWeight: '400' },
-  
-  momentsEntry: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 20, marginBottom: 24, paddingHorizontal: 16, paddingVertical: 14, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth },
-  momentsIconBox: { width: 38, height: 38, borderRadius: 10, justifyContent: 'center', alignItems: 'center', marginRight: 12 },
-  momentsTextCol: { flex: 1 },
-  momentsTitle: { fontSize: 15, fontWeight: '600', marginBottom: 2 },
-  momentsSub: { fontSize: 12 },
-  
-  // 🍎 优雅的上下分级按钮布局
-  actionContainer: { paddingHorizontal: 32, paddingBottom: Platform.OS === 'ios' ? 24 : 32, gap: 14 },
-  actionBtnPrimary: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', height: 48, borderRadius: 24, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 10, elevation: 8 },
-  actionTextPrimary: { fontSize: 16, fontWeight: '600', marginLeft: 8 },
-  actionBtnSecondary: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', height: 48, borderRadius: 24 },
-  actionTextSecondary: { fontSize: 15, fontWeight: '500', marginLeft: 8 },
+  circleBtn: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  profileHeader: {
+    alignItems: 'center',
+    paddingTop: 18,
+    paddingBottom: 24,
+    gap: 8,
+  },
+  nameText: {
+    fontSize: 26,
+    lineHeight: 33,
+    marginTop: 6,
+    textAlign: 'center',
+  },
+  actionStack: {
+    gap: 10,
+    marginBottom: 24,
+  },
+  actionPill: {
+    height: 46,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  actionPillText: {
+    fontSize: 16,
+    lineHeight: 21,
+  },
+  card: {
+    borderRadius: 18,
+    paddingHorizontal: 16,
+  },
+  row: {
+    height: 56,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  rowLast: {
+    height: 56,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  trailing: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  pressed: { opacity: 0.68 },
 });
-// --- END OF FILE src/app/contact_profile.tsx ---

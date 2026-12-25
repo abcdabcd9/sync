@@ -1,15 +1,16 @@
-// --- START OF FILE src/app/chat/moments.tsx ---
 import type { MomentsParams } from '../../types/navigation';
 import type { MomentsRow } from '../../types/database';
-import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import React, { useCallback, useEffect, useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { supabase } from '../../services/supabase';
 import { haptic } from '../../constants/haptics';
-import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
+import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
+import { chatColors, chatType } from '../../components/chat/chatDesign';
+import SemanticIcon from '../../components/ui/SemanticIcon';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
 
 // params: id, nickname
 // 好友动态（L3 独立页）：读取该好友公开发布的动态
@@ -30,61 +31,57 @@ const formatTime = (iso: string | null) => {
 };
 
 export default function FriendMomentsScreen() {
-  const { colors: palette } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? chatColors.dark : chatColors.light;
+  const font = useSharedTypography();
   const router = useRouter();
   const { id, nickname } = useLocalSearchParams<Partial<MomentsParams>>();
 
-  const [items, setItems] = useState<Pick<MomentsRow, 'id' | 'content' | 'images' | 'created_at' | 'visibility'>[]>([]);
-  // 没有好友 id 时无需加载 → 初始值直接为 false，避免在 effect 内同步 setState
+  const [items, setItems] = useState<
+    Pick<MomentsRow, 'id' | 'content' | 'images' | 'created_at' | 'visibility'>[]
+  >([]);
   const [loading, setLoading] = useState(Boolean(id));
   const [unavailable, setUnavailable] = useState(false);
 
-  // 读取该好友的动态（异步 IIFE，setState 全部在 await 之后）
-  // 抽成独立函数，供首次加载与实时刷新共用
-  // ⚠️ 空 id 分支不在这里 setState（会在 effect 内同步 setState 触发 lint 报错），
-  //    改由下面的 effect 统一处理。
-  const loadMoments = React.useCallback(async (isCancelled?: () => boolean) => {
-    if (!id) return;
-    try {
-      // 🔒 只读该好友本人的动态，且仅公开可见（visibility = 'all' | 'friends'）
-      const { data, error } = await supabase!
-        .from('moments')
-        .select('id, content, images, created_at, visibility')
-        .eq('author_id', id)
-        .in('visibility', ['all', 'friends'])
-        .order('created_at', { ascending: false })
-        .limit(50);
-      if (isCancelled?.()) return;
-      if (error) throw error;
-      setItems(data || []);
-      setUnavailable(false);
-    } catch {
-      // 表不存在或网络异常：降级为空态
-      if (isCancelled?.()) return;
-      setItems([]);
-      setUnavailable(true);
-    } finally {
-      if (!isCancelled?.()) setLoading(false);
-    }
-  }, [id]);
+  const loadMoments = useCallback(
+    async (isCancelled?: () => boolean) => {
+      if (!id) return;
+      try {
+        // 只读该好友本人的动态，且仅公开可见（visibility = 'all' | 'friends'）
+        const { data, error } = await supabase!
+          .from('moments')
+          .select('id, content, images, created_at, visibility')
+          .eq('author_id', id)
+          .in('visibility', ['all', 'friends'])
+          .order('created_at', { ascending: false })
+          .limit(50);
+        if (isCancelled?.()) return;
+        if (error) throw error;
+        setItems(data || []);
+        setUnavailable(false);
+      } catch {
+        if (isCancelled?.()) return;
+        setItems([]);
+        setUnavailable(true);
+      } finally {
+        if (!isCancelled?.()) setLoading(false);
+      }
+    },
+    [id],
+  );
 
   useEffect(() => {
-    // 没有好友 id → 无需加载（loading 初始值已为 false，这里不再 setState）
     if (!id) return undefined;
     let cancelled = false;
-    // 用 async IIFE 包裹：所有 setState 都发生在 await 之后，
-    // 避免 lint 把同步调用 loadMoments() 判定为「effect 内同步 setState」
     (async () => {
       await loadMoments(() => cancelled);
     })();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [id, loadMoments]);
 
-  // =========================================================================
   // 朋友圈实时刷新：该好友发布 / 删除 / 修改动态时，本页立刻更新
-  // =========================================================================
-  // ⚠️ 用 filter author_id=eq.${id} 做服务端过滤，只收该好友的变更，
-  //    避免全表广播带来的性能浪费（RLS 仍会逐行校验，不会泄露他人动态）。
   useEffect(() => {
     if (!id) return undefined;
 
@@ -95,7 +92,6 @@ export default function FriendMomentsScreen() {
       .filter((ch) => ch.topic === `realtime:${channelName}`)
       .forEach((ch) => supabase!.removeChannel(ch));
 
-    // 防抖：合并短时间内的多次变更
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     const scheduleReload = () => {
       if (debounceTimer) clearTimeout(debounceTimer);
@@ -110,7 +106,7 @@ export default function FriendMomentsScreen() {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'moments', filter: `author_id=eq.${id}` },
-        scheduleReload
+        scheduleReload,
       )
       .subscribe();
 
@@ -129,92 +125,129 @@ export default function FriendMomentsScreen() {
   const displayName = nickname || '好友';
 
   return (
-    <SettingsPage title={`${displayName} 的动态`}>
-      <GroupTitle>{items.length > 0 ? `共 ${items.length} 条动态` : '动态'}</GroupTitle>
-      <Group>
+    <ChatSubPageFrame dark={isDark} title={`${displayName} 的动态`} onBack={handleBack}>
+      <Text style={[chatType.sectionTitle, font('700'), styles.sectionHeading, { color: palette.primaryText }]}>
+        {items.length > 0 ? `共 ${items.length} 条动态` : '动态'}
+      </Text>
+
+      <View style={[styles.groupCard, { backgroundColor: palette.cardBg }]}>
         {loading ? (
           <View style={styles.center}>
-            <ActivityIndicator color={palette.textSecondary} />
+            <ActivityIndicator color={palette.secondaryText} />
           </View>
         ) : items.length === 0 ? (
           <View style={styles.empty}>
-            <Ionicons name="images-outline" size={40} color={palette.separator} />
-            <Text style={[styles.emptyText, { color: palette.textSecondary }]}>
+            <SemanticIcon name="photo" size={34} color={palette.mutedText} />
+            <Text style={[chatType.rowTitle, font('500'), styles.emptyText, { color: palette.primaryText }]}>
               {unavailable ? '暂无可见动态' : 'TA 还没有发布动态'}
             </Text>
-            <Text style={[styles.emptyHint, { color: palette.textSecondary }]}>
+            <Text style={[chatType.rowSubtitle, font('400'), styles.emptyHint, { color: palette.secondaryText }]}>
               仅展示对方设置为「公开」或「仅好友」的动态
             </Text>
           </View>
         ) : (
-          <ScrollView showsVerticalScrollIndicator={false}>
-            {items.map((m, index) => {
-              const images = Array.isArray(m.images) ? m.images : [];
-              return (
-                <View
-                  key={m.id}
-                  style={[
-                    styles.card,
-                    index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.separator },
-                  ]}
-                >
-                  <Text style={[styles.content, { color: palette.textPrimary }]}>
-                    {m.content || '（无文字内容）'}
-                  </Text>
-                  {images.length > 0 && (
-                    <View style={styles.imageRow}>
-                      {images.slice(0, 3).map((src, i) => (
-                        <View
-                          key={`${m.id}_${i}`}
-                          style={[styles.imageBox, { backgroundColor: palette.iconBackground }]}
-                        >
-                          <Ionicons name="image" size={18} color={palette.textSecondary} />
-                        </View>
-                      ))}
-                      {images.length > 3 && (
-                        <Text style={[styles.moreText, { color: palette.textSecondary }]}>
-                          +{images.length - 3}
-                        </Text>
-                      )}
-                    </View>
-                  )}
-                  <Text style={[styles.time, { color: palette.textSecondary }]}>
-                    {formatTime(m.created_at)}
-                  </Text>
-                </View>
-              );
-            })}
-          </ScrollView>
+          items.map((m, index) => {
+            const images = Array.isArray(m.images) ? m.images : [];
+            const isLast = index === items.length - 1;
+            return (
+              <View
+                key={m.id}
+                style={[
+                  styles.card,
+                  !isLast && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.rowSeparator },
+                ]}
+              >
+                <Text style={[chatType.bubble, font('400'), { color: palette.primaryText }]}>
+                  {m.content || '（无文字内容）'}
+                </Text>
+                {images.length > 0 && (
+                  <View style={styles.imageRow}>
+                    {images.slice(0, 3).map((_, i) => (
+                      <View
+                        key={`${m.id}_${i}`}
+                        style={[styles.imageBox, { backgroundColor: palette.pageBg }]}
+                      >
+                        <SemanticIcon name="photo" size={18} color={palette.secondaryText} />
+                      </View>
+                    ))}
+                    {images.length > 3 && (
+                      <Text style={[chatType.rowSubtitle, font('500'), { color: palette.secondaryText }]}>
+                        +{images.length - 3}
+                      </Text>
+                    )}
+                  </View>
+                )}
+                <Text style={[chatType.timestamp, font('400'), styles.time, { color: palette.mutedText }]}>
+                  {formatTime(m.created_at)}
+                </Text>
+              </View>
+            );
+          })
         )}
-      </Group>
-
-      <View style={styles.footer}>
-        <TouchableOpacity onPress={handleBack} activeOpacity={0.6} accessibilityRole="button" accessibilityLabel="返回">
-          <Text style={[styles.footerText, { color: palette.textSecondary }]}>返回联系人资料</Text>
-        </TouchableOpacity>
       </View>
-    </SettingsPage>
+
+      <Pressable
+        onPress={handleBack}
+        accessibilityRole="button"
+        accessibilityLabel="返回联系人资料"
+        style={({ pressed }) => [styles.footerBtn, pressed && styles.pressed]}
+      >
+        <Text style={[chatType.actionPill, font('500'), { color: palette.accent }]}>
+          返回联系人资料
+        </Text>
+      </Pressable>
+    </ChatSubPageFrame>
   );
 }
 
 const styles = StyleSheet.create({
-  center: { paddingVertical: 40, alignItems: 'center' },
-  empty: { alignItems: 'center', paddingVertical: 48, paddingHorizontal: 24 },
-  emptyText: { fontSize: 15, fontWeight: '500', marginTop: 12 },
-  emptyHint: { fontSize: 12, marginTop: 8, textAlign: 'center', lineHeight: 18 },
-  card: { paddingHorizontal: 16, paddingVertical: 14 },
-  content: { fontSize: 15, lineHeight: 22 },
-  imageRow: { flexDirection: 'row', gap: 8, marginTop: 10, alignItems: 'center' },
+  sectionHeading: {
+    marginTop: 4,
+    marginBottom: 10,
+  },
+  groupCard: {
+    borderRadius: 18,
+    paddingHorizontal: 16,
+  },
+  center: {
+    paddingVertical: 44,
+    alignItems: 'center',
+  },
+  empty: {
+    alignItems: 'center',
+    paddingVertical: 48,
+    paddingHorizontal: 16,
+  },
+  emptyText: {
+    marginTop: 12,
+  },
+  emptyHint: {
+    marginTop: 6,
+    textAlign: 'center',
+    lineHeight: 19,
+  },
+  card: {
+    paddingVertical: 14,
+  },
+  imageRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 10,
+    alignItems: 'center',
+  },
   imageBox: {
     width: 64,
     height: 64,
-    borderRadius: 10,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  moreText: { fontSize: 13, fontWeight: '500' },
-  time: { fontSize: 11, marginTop: 10 },
-  footer: { alignItems: 'center', paddingTop: 20 },
-  footerText: { fontSize: 14 },
+  time: {
+    marginTop: 10,
+  },
+  footerBtn: {
+    alignItems: 'center',
+    paddingVertical: 20,
+  },
+  pressed: { opacity: 0.68 },
 });
-// --- END OF FILE src/app/chat/moments.tsx ---

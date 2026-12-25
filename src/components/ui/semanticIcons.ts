@@ -64,6 +64,23 @@ export const iconRegistry = {
   bookmark: { ios: 'sf:bookmark', android: 'bookmark-outline' },
   add: { ios: 'sf:plus', android: 'add' },
   fastForward: { ios: 'sf:forward.fill', android: 'play-forward' },
+  // 聊天与联系人（Figma Page 07）所需语义图标
+  mic: { ios: 'sf:mic', android: 'mic-outline' },
+  emoji: { ios: 'sf:face.smiling', android: 'happy-outline' },
+  keyboard: { ios: 'sf:keyboard', android: 'keypad-outline' },
+  photo: { ios: 'sf:photo.on.rectangle', android: 'images-outline' },
+  phone: { ios: 'sf:phone', android: 'call-outline' },
+  videocam: { ios: 'sf:video', android: 'videocam-outline' },
+  copy: { ios: 'sf:doc.on.doc', android: 'copy-outline' },
+  star: { ios: 'sf:star.fill', android: 'star' },
+  starOutline: { ios: 'sf:star', android: 'star-outline' },
+  revoke: { ios: 'sf:arrow.uturn.backward', android: 'arrow-undo-outline' },
+  bellOff: { ios: 'sf:bell.slash', android: 'notifications-off-outline' },
+  check: { ios: 'sf:checkmark', android: 'checkmark' },
+  warning: { ios: 'sf:exclamationmark.circle.fill', android: 'alert-circle' },
+  download: { ios: 'sf:arrow.down.circle', android: 'download-outline' },
+  personCircle: { ios: 'sf:person.circle', android: 'person-circle-outline' },
+  chatBubbles: { ios: 'sf:bubble.left.and.bubble.right', android: 'chatbubbles-outline' },
 } as const satisfies Record<string, IconDefinition>;
 
 export type SemanticIconName = keyof typeof iconRegistry;
