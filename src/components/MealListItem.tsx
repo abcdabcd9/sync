@@ -1,13 +1,25 @@
 import React, { useState } from 'react';
-import { Animated, View, Text, StyleSheet, TouchableHighlight } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from '../context/ThemeContext';
 import { DURATION, SCALE } from '../constants/motion';
 import { haptic } from '../constants/haptics';
+import SemanticIcon from './ui/SemanticIcon';
+import { useSharedTypography } from './ui/sharedTypography';
+import { healthColors } from './health/healthDesign';
 
 // 动画走 RN 内置 Animated + useNativeDriver，不依赖 Reanimated
-export default function MealListItem({ meal, checked, onPress }: { meal: string; checked?: boolean; onPress?: () => void }) {
-  const { isDark, colors: palette } = useAppTheme();
+export default function MealListItem({
+  meal,
+  checked,
+  onPress,
+}: {
+  meal: string;
+  checked?: boolean;
+  onPress?: () => void;
+}) {
+  const { isDark } = useAppTheme();
+  const palette = isDark ? healthColors.dark : healthColors.light;
+  const font = useSharedTypography();
   const [scale] = useState(() => new Animated.Value(1));
 
   const animateTo = (to: number) => {
@@ -25,27 +37,42 @@ export default function MealListItem({ meal, checked, onPress }: { meal: string;
   };
 
   return (
-    <TouchableHighlight
-      underlayColor={isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.05)'}
+    <Pressable
       onPress={handlePress}
       onPressIn={() => animateTo(SCALE.pressIn)}
       onPressOut={() => animateTo(SCALE.pressOut)}
+      accessibilityRole="button"
+      accessibilityLabel={`${meal}，${checked ? '已打卡' : '未打卡'}`}
+      style={({ pressed }) => [pressed && styles.pressed]}
     >
       <Animated.View style={[styles.container, { transform: [{ scale }] }]}>
         <View style={styles.leftContent}>
-          <View style={[
-            styles.iconBox, 
-            checked 
-              ? { backgroundColor: palette.checkBg, borderWidth: 0 } 
-              : { backgroundColor: 'transparent', borderColor: palette.checkRing, borderWidth: 1.5 }
-          ]}>
-            {checked && <Ionicons name="checkmark" size={18} color="#FFFFFF" />}
+          <View
+            style={[
+              styles.iconBox,
+              checked
+                ? { backgroundColor: palette.diet, borderWidth: 0 }
+                : { backgroundColor: 'transparent', borderColor: palette.mutedText, borderWidth: 1.5 },
+            ]}
+          >
+            {checked ? <SemanticIcon name="check" size={14} color="#ffffff" /> : null}
           </View>
-          <Text style={[styles.title, { color: palette.textPrimary }]}>{meal}</Text>
+          <Text style={[styles.title, font('500'), { color: palette.primaryText }]}>{meal}</Text>
         </View>
-        <Ionicons name="chevron-forward" size={18} color={palette.textSecondary} />
+        <View style={styles.rightContent}>
+          <Text
+            style={[
+              styles.statusText,
+              font('400'),
+              { color: checked ? palette.diet : palette.secondaryText },
+            ]}
+          >
+            {checked ? '已记录' : '未记录'}
+          </Text>
+          <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+        </View>
       </Animated.View>
-    </TouchableHighlight>
+    </Pressable>
   );
 }
 
@@ -54,25 +81,34 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 12, 
+    paddingVertical: 14,
     paddingHorizontal: 16,
-    minHeight: 52, 
+    minHeight: 56,
   },
-  leftContent: { 
-    flexDirection: 'row', 
-    alignItems: 'center', 
-    gap: 14 
+  leftContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
   },
-  iconBox: { 
-    width: 28, 
-    height: 28, 
-    borderRadius: 14, 
-    justifyContent: 'center', 
-    alignItems: 'center' 
+  rightContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
-  title: { 
-    fontSize: 17, 
-    fontWeight: '500', 
-    letterSpacing: -0.41 
+  iconBox: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
+  title: {
+    fontSize: 16,
+    lineHeight: 22,
+  },
+  statusText: {
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  pressed: { opacity: 0.72 },
 });

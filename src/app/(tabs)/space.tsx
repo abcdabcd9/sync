@@ -1,28 +1,51 @@
-// --- START OF FILE src/app/(tabs)/space.tsx ---
 import React from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
 
 import { useAppTheme } from '../../context/ThemeContext';
-import { SIZES, TYPOGRAPHY } from '../../constants/theme';
 import PrivateSpaceCard from '../../components/space/PrivateSpaceCard';
 import MomentsCard from '../../components/space/MomentsCard';
 import CinemaCard from '../../components/space/CinemaCard';
 import BrowserCard from '../../components/space/BrowserCard';
+import { getDeviceLayout } from '../../components/ui/adaptiveLayout';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
+import { profileColors, profileType } from '../../components/profile/profileDesign';
 
-// params: 无（tab 页）
-// 空间页：4 个入口卡，具体页面在 L3（/private、/moments、/cinema、/browser）
+// 空间页：4 个入口卡（/private、/moments、/cinema、/browser）
 export default function SpaceScreen() {
-  const { colors: palette } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
+  const font = useSharedTypography();
+  const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const layout = getDeviceLayout(width, height);
+  const tablet = layout !== 'compact';
 
   return (
-    <View style={[styles.container, { backgroundColor: palette.background }]}>
-      <SafeAreaView style={styles.safe} edges={['top']}>
-        <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+    <View style={[styles.container, { backgroundColor: palette.pageBg }]}>
+      <StatusBar style={isDark ? 'light' : 'dark'} />
+      <ScrollView
+        contentContainerStyle={{
+          paddingTop: Math.max(insets.top + (tablet ? 68 : 16), 24),
+          paddingBottom: Math.max(insets.bottom + 120, 140),
+        }}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={[styles.wrapper, tablet && styles.wrapperTablet]}>
           <View style={styles.header}>
-            <Text style={[styles.largeTitle, { color: palette.textPrimary }]}>空间</Text>
-            <Text style={[styles.subtitle, { color: palette.textSecondary }]}>
-              私密记录 · 好友分享 · 同步观影 · 媒体嗅探
+            <Text style={[profileType.subPageTitle, font('700'), { color: palette.primaryText }]}>
+              空间
+            </Text>
+            <Text
+              style={[
+                profileType.body,
+                font('400'),
+                styles.subtitle,
+                { color: palette.secondaryText },
+              ]}
+            >
+              私密记录、好友分享、同步观影与内置浏览器
             </Text>
           </View>
 
@@ -30,21 +53,16 @@ export default function SpaceScreen() {
           <MomentsCard />
           <CinemaCard />
           <BrowserCard />
-
-          <View style={styles.bottomSpacer} />
-        </ScrollView>
-      </SafeAreaView>
+        </View>
+      </ScrollView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  safe: { flex: 1 },
-  scroll: { paddingBottom: 140 },
-  header: { paddingHorizontal: SIZES.padding, paddingTop: 24, paddingBottom: 20 },
-  largeTitle: TYPOGRAPHY.largeTitle,
-  subtitle: { fontSize: 15, fontWeight: '500', marginTop: 6 },
-  bottomSpacer: { height: 100 },
+  wrapper: { width: '100%' },
+  wrapperTablet: { maxWidth: 680, alignSelf: 'center' },
+  header: { paddingHorizontal: 20, paddingBottom: 16 },
+  subtitle: { marginTop: 6 },
 });
-// --- END OF FILE src/app/(tabs)/space.tsx ---

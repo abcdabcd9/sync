@@ -1,24 +1,28 @@
-// --- START OF FILE src/app/private/index.tsx ---
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import SettingsPage from '../../components/settings/SettingsPage';
+import SemanticIcon from '../../components/ui/SemanticIcon';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
+import { profileColors, profileType } from '../../components/profile/profileDesign';
 
-// params: 无
-// 私密空间：阶段 6 实现相册 / 笔记，当前为占位页
+// 私密空间：阶段 6 实现相册 / 笔记，当前为统一 Figma 风格占位页
 export default function PrivateSpaceScreen() {
-  const { colors } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
+  const font = useSharedTypography();
 
   return (
-    <SettingsPage title="私密空间">
-      <View style={styles.empty}>
-        <View style={[styles.iconBox, { backgroundColor: colors.iconBackground }]}>
-          <Ionicons name="lock-closed" size={28} color="#FFFFFF" />
+    <SettingsPage title="私密空间" pageBgOverride={palette.pageBg}>
+      <View style={[styles.emptyCard, { backgroundColor: palette.cardBg }]}>
+        <View style={[styles.iconBox, { backgroundColor: palette.accentSoft }]}>
+          <SemanticIcon name="settings" size={26} color={palette.accent} />
         </View>
-        <Text style={[styles.title, { color: colors.textPrimary }]}>私密空间即将上线</Text>
-        <Text style={[styles.desc, { color: colors.textSecondary }]}>
+        <Text style={[profileType.tileTitle, font('600'), styles.title, { color: palette.primaryText }]}>
+          私密空间即将上线
+        </Text>
+        <Text style={[profileType.caption, font('400'), styles.desc, { color: palette.secondaryText }]}>
           这里将存放只属于你的相册与笔记，内容仅本机可见，不会同步给任何好友。
         </Text>
       </View>
@@ -27,16 +31,20 @@ export default function PrivateSpaceScreen() {
 }
 
 const styles = StyleSheet.create({
-  empty: { alignItems: 'center', paddingTop: 80, paddingHorizontal: 24 },
-  iconBox: {
-    width: 64,
-    height: 64,
+  emptyCard: {
     borderRadius: 20,
     alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 20,
+    paddingVertical: 48,
+    paddingHorizontal: 24,
   },
-  title: { fontSize: 17, fontWeight: '600', marginBottom: 8 },
-  desc: { fontSize: 13, lineHeight: 21, textAlign: 'center' },
+  iconBox: {
+    width: 60,
+    height: 60,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+  title: { marginBottom: 8 },
+  desc: { textAlign: 'center', lineHeight: 20 },
 });
-// --- END OF FILE src/app/private/index.tsx ---

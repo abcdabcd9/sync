@@ -1,14 +1,30 @@
-// --- START OF FILE src/app/auth.tsx ---
 import type { AuthErrorLike } from '../types/auth';
 import React, { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, KeyboardAvoidingView, Platform, ActivityIndicator, Animated, Alert } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
+import {
+  ActivityIndicator,
+  Alert,
+  Animated,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  useWindowDimensions,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
 import * as Haptics from 'expo-haptics';
+
 import { useAppTheme } from '../context/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import { useAccountSwitcher } from '../hooks/useAccountSwitcher';
+import GlassSurface from '../components/ui/GlassSurface';
+import SemanticIcon from '../components/ui/SemanticIcon';
+import { useSharedTypography } from '../components/ui/sharedTypography';
+import { profileColors, profileType } from '../components/profile/profileDesign';
 
 // 🔒 安全审计 #12：将 Supabase 原始错误映射为友好文案，避免泄露表名/约束名/SQL 细节
 const mapAuthError = (error: AuthErrorLike | null, isLoginMode: boolean) => {
@@ -37,13 +53,15 @@ const mapAuthError = (error: AuthErrorLike | null, isLoginMode: boolean) => {
 };
 
 export default function AuthScreen() {
-  const { colors: palette } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
+  const font = useSharedTypography();
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
   const router = useRouter();
-  const { signIn, signUp } = useAuth()!; // The login route is below AuthProvider.
+  const { signIn, signUp } = useAuth()!;
   const { rememberAccount } = useAccountSwitcher();
 
-  // 🔒 L-4：切换账号不再携带明文邮箱参数（本机档案已脱敏），
-  //    保留 params 读取仅为兼容旧链接，且仅接受看起来合法的邮箱串。
   const params = useLocalSearchParams();
   const presetEmail =
     typeof params.email === 'string' && params.email.includes('@') ? params.email : '';
@@ -54,8 +72,6 @@ export default function AuthScreen() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // ⚠️ 必须用 useState 惰性初始化：useRef(new Animated.Value()).current 会在渲染期读 ref，
-  //    违反 react-hooks/refs 规则（React 19）
   const [shakeAnim] = useState(() => new Animated.Value(0));
 
   const triggerErrorShake = (msg: string) => {
@@ -66,7 +82,7 @@ export default function AuthScreen() {
       Animated.timing(shakeAnim, { toValue: 10, duration: 50, useNativeDriver: true }),
       Animated.timing(shakeAnim, { toValue: -10, duration: 50, useNativeDriver: true }),
       Animated.timing(shakeAnim, { toValue: 10, duration: 50, useNativeDriver: true }),
-      Animated.timing(shakeAnim, { toValue: 0, duration: 50, useNativeDriver: true })
+      Animated.timing(shakeAnim, { toValue: 0, duration: 50, useNativeDriver: true }),
     ]).start();
   };
 
@@ -79,13 +95,18 @@ export default function AuthScreen() {
     return null;
   };
 
+  const toggleMode = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setIsLoginMode((prev) => !prev);
+    setErrorMsg('');
+  };
+
   const handleAuth = async () => {
     if (!email.includes('@')) {
       triggerErrorShake('请输入有效的邮箱地址');
       return;
     }
 
-    // 🔒 安全审计 #11：注册时强制 8 位以上强密码；登录时仅做非空校验（老账号兼容）
     if (!isLoginMode) {
       const pwdError = validatePassword(password);
       if (pwdError) {
@@ -102,29 +123,23 @@ export default function AuthScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
     try {
-      const { data, error } = isLoginMode 
-        ? await signIn(email, password) 
+      const { data, error } = isLoginMode
+        ? await signIn(email, password)
         : await signUp(email, password);
 
       if (error) {
-        // 🔒 安全审计 #12：不再透传 error.message，统一映射为友好文案
         triggerErrorShake(mapAuthError(error, isLoginMode));
       } else if (!data?.user?.id) {
-        // 🍎 安全校验：拦截服务端假阳性返回，阻断权限穿透隐患
         triggerErrorShake('服务器未返回有效用户信息，请重试');
       } else {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
-        // 🔀 记录到本机账号档案，供 /settings/accounts 快速切换
-        // 🔒 L-4：email 从「当前 session 动态获取」，且只用于即时计算
-        //    掩码（emailMasked）与指纹（emailHash），明文不会落盘。
-        //    绝不存密码或 token。
         if (data?.session) {
           await rememberAccount({
             id: data.user.id,
             email: data.user.email || email,
-            nickname: data.user.user_metadata?.nickname as string || '',
-            syncId: data.user.user_metadata?.sync_id as string || '',
+            nickname: (data.user.user_metadata?.nickname as string) || '',
+            syncId: (data.user.user_metadata?.sync_id as string) || '',
           });
         }
 
@@ -132,7 +147,6 @@ export default function AuthScreen() {
           Alert.alert('注册成功', '请前往邮箱点击验证链接激活账号。');
           toggleMode();
         } else {
-          // 登录成功后由根布局守卫接管跳转，此处仅关闭登录弹层
           if (router.canGoBack()) router.back();
           else router.replace('/');
         }
@@ -144,113 +158,196 @@ export default function AuthScreen() {
     }
   };
 
-  const toggleMode = () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setIsLoginMode(!isLoginMode);
-    setErrorMsg('');
-  };
+  const horizontalInset = Math.max(20, insets.left + 12, insets.right + 12);
+  const canDismiss = router.canGoBack();
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: palette.background }]} edges={['top', 'bottom']}>
-      
-      <View style={styles.navBar}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.closeBtn}>
-          <Ionicons name="close" size={28} color={palette.textPrimary} />
-        </TouchableOpacity>
+    <View style={[styles.container, { backgroundColor: palette.pageBg }]}>
+      <StatusBar style={isDark ? 'light' : 'dark'} />
+
+      <View
+        style={[
+          styles.topBar,
+          {
+            paddingTop: Math.max(insets.top + 8, 16),
+            paddingHorizontal: horizontalInset,
+          },
+        ]}
+      >
+        {canDismiss ? (
+          <Pressable
+            onPress={() => router.back()}
+            accessibilityRole="button"
+            accessibilityLabel="关闭"
+            style={({ pressed }) => [pressed && styles.pressed]}
+          >
+            <GlassSurface dark={isDark} radius={22} style={styles.closeCircle}>
+              <SemanticIcon name="close" size={18} color={palette.primaryText} />
+            </GlassSurface>
+          </Pressable>
+        ) : (
+          <View style={styles.closePlaceholder} />
+        )}
       </View>
 
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.content}>
-        <Animated.View style={[styles.formCard, { transform: [{ translateX: shakeAnim }] }]}>
-          
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={[styles.content, { paddingHorizontal: horizontalInset }]}
+      >
+        <Animated.View
+          style={[
+            styles.formCard,
+            width >= 600 && styles.formCardTablet,
+            { transform: [{ translateX: shakeAnim }] },
+          ]}
+        >
           <View style={styles.headerBox}>
-            <Ionicons name="planet" size={56} color={palette.primary} />
-            <Text style={[styles.title, { color: palette.textPrimary }]}>
-              {isLoginMode ? '连接Sync' : '创建账号'}
+            <View style={[styles.brandBadge, { backgroundColor: palette.avatarBg }]}>
+              <Text style={[styles.brandLetter, font('700'), { color: palette.avatarText }]}>
+                S
+              </Text>
+            </View>
+            <Text style={[profileType.subPageTitle, font('700'), styles.title, { color: palette.primaryText }]}>
+              {isLoginMode ? '连接 Sync' : '创建账号'}
             </Text>
-            <Text style={[styles.subtitle, { color: palette.textSecondary }]}>
-              {isLoginMode ? '欢迎回来，请输入账号/密码' : '邮箱注册'}
+            <Text style={[profileType.body, font('400'), { color: palette.secondaryText }]}>
+              {isLoginMode ? '使用云端账号同步健康、影院与聊天' : '输入邮箱与密码完成注册'}
             </Text>
           </View>
 
-          <View style={styles.inputGroup}>
-            <View style={[styles.inputWrapper, { backgroundColor: palette.card, borderColor: palette.cardBorder }]}>
-              <Ionicons name="mail" size={20} color={palette.textSecondary} style={styles.inputIcon} />
+          <View style={[styles.inputGroupCard, { backgroundColor: palette.cardBg }]}>
+            <View style={[styles.inputRow, { borderBottomColor: palette.separator }]}>
               <TextInput
-                style={[styles.input, { color: palette.textPrimary }]}
-                placeholder="邮箱"
-                placeholderTextColor={palette.textSecondary}
+                style={[styles.input, font('400'), { color: palette.primaryText }]}
+                placeholder="邮箱地址"
+                placeholderTextColor={palette.mutedText}
                 keyboardType="email-address"
                 autoCapitalize="none"
+                autoCorrect={false}
                 value={email}
                 onChangeText={setEmail}
               />
             </View>
 
-            <View style={[styles.inputWrapper, { backgroundColor: palette.card, borderColor: palette.cardBorder }]}>
-              <Ionicons name="lock-closed" size={20} color={palette.textSecondary} style={styles.inputIcon} />
+            <View style={styles.inputRowLast}>
               <TextInput
-                style={[styles.input, { color: palette.textPrimary }]}
+                style={[styles.input, font('400'), { color: palette.primaryText }]}
                 placeholder={isLoginMode ? '密码' : '密码（至少 8 位，含字母与数字）'}
-                placeholderTextColor={palette.textSecondary}
+                placeholderTextColor={palette.mutedText}
                 secureTextEntry
                 value={password}
                 onChangeText={setPassword}
+                returnKeyType="done"
+                onSubmitEditing={handleAuth}
               />
             </View>
-
-            {/* 🔒 安全审计 #11：注册态实时密码强度提示 */}
-            {!isLoginMode && password.length > 0 && (
-              <Text style={[styles.hintText, { color: validatePassword(password) ? '#FF3B30' : '#34C759' }]}>
-                {validatePassword(password) || '✓ 密码强度符合要求'}
-              </Text>
-            )}
           </View>
 
-          {errorMsg ? <Text style={styles.errorText}>{errorMsg}</Text> : null}
+          {!isLoginMode && password.length > 0 && (
+            <Text
+              style={[
+                styles.hintText,
+                font('500'),
+                { color: validatePassword(password) ? palette.danger : palette.success },
+              ]}
+            >
+              {validatePassword(password) || '密码强度符合要求'}
+            </Text>
+          )}
 
-          <TouchableOpacity 
-            style={[styles.mainBtn, { backgroundColor: palette.primary }]} 
+          {errorMsg ? (
+            <Text style={[styles.errorText, font('500'), { color: palette.danger }]}>
+              {errorMsg}
+            </Text>
+          ) : null}
+
+          <Pressable
+            style={({ pressed }) => [
+              styles.mainBtn,
+              { backgroundColor: palette.accent, opacity: loading ? 0.65 : pressed ? 0.85 : 1 },
+            ]}
             onPress={handleAuth}
             disabled={loading}
-            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel={isLoginMode ? '登录' : '注册'}
           >
             {loading ? (
-              <ActivityIndicator color="#FFFFFF" />
+              <ActivityIndicator color="#ffffff" />
             ) : (
-              <Text style={styles.mainBtnText}>{isLoginMode ? '进 入' : '注 册'}</Text>
+              <Text style={[styles.mainBtnText, font('600')]}>
+                {isLoginMode ? '登录' : '注册'}
+              </Text>
             )}
-          </TouchableOpacity>
+          </Pressable>
 
-          <TouchableOpacity style={styles.switchBtn} onPress={toggleMode} activeOpacity={0.6}>
-            <Text style={[styles.switchBtnText, { color: palette.textSecondary }]}>
+          <Pressable
+            style={({ pressed }) => [styles.switchBtn, pressed && styles.pressed]}
+            onPress={toggleMode}
+            accessibilityRole="button"
+          >
+            <Text style={[profileType.body, font('500'), { color: palette.accent }]}>
               {isLoginMode ? '尚未拥有账号？点此创建' : '已有账号？点此登录'}
             </Text>
-          </TouchableOpacity>
-
+          </Pressable>
         </Animated.View>
       </KeyboardAvoidingView>
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  navBar: { paddingHorizontal: 16, paddingTop: 16, alignItems: 'flex-start' },
-  closeBtn: { padding: 8, marginLeft: -8 },
-  content: { flex: 1, justifyContent: 'center', paddingHorizontal: 24 },
-  formCard: { paddingBottom: 100 },
-  headerBox: { alignItems: 'center', marginBottom: 40 },
-  title: { fontSize: 26, fontWeight: '700', marginTop: 16, marginBottom: 8, letterSpacing: 0.5 },
-  subtitle: { fontSize: 15, fontWeight: '400' },
-  inputGroup: { gap: 16, marginBottom: 24 },
-  inputWrapper: { flexDirection: 'row', alignItems: 'center', height: 56, borderRadius: 16, paddingHorizontal: 16, borderWidth: 1 },
-  inputIcon: { marginRight: 12 },
-  input: { flex: 1, fontSize: 16, height: '100%' },
-  hintText: { fontSize: 12, fontWeight: '500', marginTop: -8, marginBottom: 8, paddingHorizontal: 4 },
-  errorText: { color: '#FF3B30', fontSize: 13, textAlign: 'center', marginBottom: 20, fontWeight: '500' },
-  mainBtn: { height: 56, borderRadius: 28, justifyContent: 'center', alignItems: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.2, shadowRadius: 12, elevation: 8, marginBottom: 24 },
-  mainBtnText: { color: '#FFFFFF', fontSize: 18, fontWeight: '600', letterSpacing: 2 },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  closeCircle: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  closePlaceholder: { width: 44, height: 44 },
+  content: { flex: 1, justifyContent: 'center' },
+  formCard: { width: '100%', paddingBottom: 60 },
+  formCardTablet: { maxWidth: 440, alignSelf: 'center' },
+  headerBox: { alignItems: 'center', marginBottom: 32 },
+  brandBadge: {
+    width: 68,
+    height: 68,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+  brandLetter: { fontSize: 30, lineHeight: 34 },
+  title: { marginBottom: 8 },
+  inputGroupCard: {
+    borderRadius: 18,
+    paddingHorizontal: 16,
+    marginBottom: 14,
+  },
+  inputRow: {
+    height: 56,
+    justifyContent: 'center',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  inputRowLast: {
+    height: 56,
+    justifyContent: 'center',
+  },
+  input: { fontSize: 16, height: '100%' },
+  hintText: { fontSize: 12, marginBottom: 12, paddingHorizontal: 8 },
+  errorText: { fontSize: 13, textAlign: 'center', marginBottom: 14 },
+  mainBtn: {
+    height: 52,
+    borderRadius: 26,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginTop: 8,
+    marginBottom: 18,
+  },
+  mainBtnText: { color: '#ffffff', fontSize: 16 },
   switchBtn: { alignSelf: 'center', padding: 8 },
-  switchBtnText: { fontSize: 14, fontWeight: '500' }
+  pressed: { opacity: 0.7 },
 });
-// --- END OF FILE src/app/auth.tsx ---
