@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
-import { router, usePathname } from 'expo-router';
-import { StatusBar } from 'expo-status-bar';
+import { router } from 'expo-router';
 import SyncHomeView from '../../components/home/SyncHomeView';
 import { selectCinemaHomeHistory } from '../../components/cinema/cinemaHomeHistory';
 import { haptic } from '../../constants/haptics';
@@ -17,7 +16,6 @@ type PartnerProfileSummary = Pick<ProfilesRow, 'id' | 'nickname' | 'username' | 
 
 export default function HomeScreen() {
   const { isDark } = useAppTheme();
-  const pathname = usePathname();
   const { user, authEpoch } = useAuth()!;
   const { ownerKey, isOwnerKeyCurrent } = useOwnerKey();
   const {
@@ -127,9 +125,6 @@ export default function HomeScreen() {
 
   return (
     <View style={styles.root}>
-      {(pathname === '/' || pathname === '/index') && (
-        <StatusBar style={isDark ? 'light' : 'dark'} />
-      )}
       <SyncHomeView
         dark={isDark}
         subtitle={motto?.trim() || '与你的搭子，共享日常'}

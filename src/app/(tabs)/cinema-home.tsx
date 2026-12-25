@@ -1,8 +1,7 @@
 import { useCallback, useContext } from 'react';
 import { Alert, Platform, StyleSheet, View } from 'react-native';
-import { router, useFocusEffect, usePathname } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import * as Device from 'expo-device';
-import { StatusBar } from 'expo-status-bar';
 import CinemaHomeView from '../../components/cinema/CinemaHomeView';
 import { CinemaHomeBlurContext } from '../../components/cinema/CinemaHomeBlurContext';
 import { claimCinemaOrientation } from '../../components/cinema/cinemaOrientation';
@@ -68,9 +67,7 @@ function CinemaHomeContent({ userId, authEpoch }: { userId: string | null; authE
 export default function CinemaHomeScreen() {
   const { user, authEpoch } = useAuth()!;
   const { ownerKey } = useOwnerKey();
-  const { isDark } = useAppTheme();
   const blurTarget = useContext(CinemaHomeBlurContext);
-  const pathname = usePathname();
 
   useFocusEffect(useCallback(() => {
     const tablet = Platform.OS === 'ios' ? Platform.isPad : Device.deviceType === Device.DeviceType.TABLET;
@@ -80,7 +77,6 @@ export default function CinemaHomeScreen() {
 
   return (
     <View ref={blurTarget ?? undefined} style={styles.root}>
-      {pathname === '/cinema-home' && <StatusBar style={isDark ? 'light' : 'dark'} />}
       <CinemaHomeContent key={ownerKey} userId={user?.id ?? null} authEpoch={authEpoch} />
     </View>
   );

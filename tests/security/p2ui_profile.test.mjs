@@ -64,10 +64,17 @@ test('p2ui profile: Profile main screen wires live profile, health, friends, wat
   const src = read('src/app/(tabs)/profile.tsx');
   assert.match(src, /useProfileCache/);
   assert.match(src, /useHealthData/);
-  assert.match(src, /useChatList/);
+  assert.match(src, /from\('friends'\)/);
   assert.match(src, /useChatFavorites/);
   assert.match(src, /useWatchHistory/);
   assert.match(src, /useOwnerKey/);
+});
+
+test('p2ui profile: Tablet Settings renders selected detail screen inline in right pane', () => {
+  const settings = read('src/app/settings.tsx');
+  assert.match(settings, /SettingsSplitContext\.Provider/);
+  assert.match(settings, /DETAIL_SCREEN_MAP/);
+  assert.match(settings, /setSelectedRoute\(item\.route\)/);
 });
 
 test('p2ui profile: Account Info, Bind Partner, and Settings preserve all security & validation guards', () => {

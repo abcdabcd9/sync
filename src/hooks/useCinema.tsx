@@ -1,6 +1,6 @@
 import { resolveEpisodeLabel } from './browser/watchHistoryLogic';
 // --- START OF FILE src/hooks/useCinema.tsx ---
-import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { Platform, AppState } from 'react-native';
 import { useVideoPlayer } from 'expo-video';
@@ -987,7 +987,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
 
   const currentEpisodeLabel = resolveEpisodeLabel(episodeList, currentEpisodeIndex);
 
-  const value: CinemaContextValue = {
+  const value = useMemo<CinemaContextValue>(() => ({
     player, currentUrl, customTitle, isLocalMedia, isMinimized, setIsMinimized, partnerStatus, emitCommand,
     loadUrl, retryPlayback, closePlayer, isPlaying, togglePlay, cinemaRoomId, setCinemaRoomId,
     danmakuList, emitDanmaku,
@@ -1003,7 +1003,16 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     registerPreSniffedEpisode, getPreSniffedEpisode,
     mediaPageUrl, currentEpisodeLabel, localLoad, isLocalLoadCurrent,
     applyEpisodeList, requestEpisode, playPrevEpisode, playNextEpisode, clearEpisodes,
-  };
+  }), [
+    player, currentUrl, customTitle, isLocalMedia, isMinimized, partnerStatus, emitCommand,
+    loadUrl, retryPlayback, closePlayer, isPlaying, togglePlay, cinemaRoomId, setCinemaRoomId,
+    danmakuList, emitDanmaku, dataOwnerKey, setScrubbing,
+    episodeList, episodePageUrl, currentEpisodeIndex, episodeSwitchRequest,
+    episodeListRequested, episodeListRequest,
+    isSwitchingEpisode, registerPreSniffedEpisode, getPreSniffedEpisode,
+    mediaPageUrl, currentEpisodeLabel, localLoad, isLocalLoadCurrent,
+    applyEpisodeList, requestEpisode, playPrevEpisode, playNextEpisode, clearEpisodes,
+  ]);
   return <CinemaContext.Provider value={value}>{children}</CinemaContext.Provider>;
 }
 export function useCinema(): CinemaContextValue | undefined { return useContext(CinemaContext); }

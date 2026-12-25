@@ -27,7 +27,7 @@ import {
   normalizeProfile,
   type ProfileCacheRecord,
 } from '../hooks/profile/useProfileCache';
-import SettingsPage, { Group } from '../components/settings/SettingsPage';
+import SettingsPage, { Group, useSettingsSplit } from '../components/settings/SettingsPage';
 import SemanticIcon from '../components/ui/SemanticIcon';
 import { useSharedTypography } from '../components/ui/sharedTypography';
 import { getInitialChar, profileColors, profileType } from '../components/profile/profileDesign';
@@ -63,6 +63,7 @@ export default function AccountInfoScreen() {
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const router = useRouter();
+  const settingsSplit = useSettingsSplit();
   const { user } = useAuth()!;
   const health = useHealthData();
 
@@ -466,7 +467,13 @@ export default function AccountInfoScreen() {
 
             <Pressable
               style={({ pressed }) => [styles.rowLast, pressed && styles.pressed]}
-              onPress={() => router.push('/settings/health')}
+              onPress={() => {
+                if (settingsSplit.embedded && settingsSplit.selectRoute) {
+                  settingsSplit.selectRoute('/settings/health');
+                } else {
+                  router.push('/settings/health');
+                }
+              }}
               accessibilityRole="button"
               accessibilityLabel={`个人签名，${bioText}`}
             >

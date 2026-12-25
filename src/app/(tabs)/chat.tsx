@@ -15,8 +15,7 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { usePathname, useRouter } from 'expo-router';
-import { StatusBar } from 'expo-status-bar';
+import { useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
@@ -44,7 +43,6 @@ export default function ChatMainScreen() {
   const palette = isDark ? chatColors.dark : chatColors.light;
   const font = useSharedTypography();
   const router = useRouter();
-  const pathname = usePathname();
   const insets = useSafeAreaInsets();
   const { user, isAuthLoading } = useAuth()!;
 
@@ -347,7 +345,6 @@ export default function ChatMainScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: palette.pageBg }]}>
-      {pathname === '/chat' && <StatusBar style={isDark ? 'light' : 'dark'} />}
 
       {isTabletSplit ? (
         <View style={styles.tabletRow}>

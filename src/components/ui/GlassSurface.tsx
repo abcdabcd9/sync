@@ -32,50 +32,93 @@ const NativeGlassView = nativeGlass?.isLiquidGlassAvailable && nativeGlass.isGla
   ? requireNativeView<GlassViewProps>('ExpoGlassEffect', 'GlassView')
   : null;
 
-export function useReduceMotionPreference() {
-  const [reduced, setReduced] = useState(true);
-  useEffect(() => {
-    let current = true;
-    const subscription = AccessibilityInfo.addEventListener('reduceMotionChanged', (value) => {
-      current = false;
-      setReduced(value);
+// 模块级单例无障碍偏好缓存：整个 App 生命周期只注册一次原生监听、发起一次桥接查询，
+// 避免页面上每个 GlassSurface 挂载时并发触发数十次 AccessibilityInfo 原生桥接调用。
+type BoolListener = (value: boolean) => void;
+
+let cachedReduceMotion = true;
+let reduceMotionInitialized = false;
+const reduceMotionListeners = new Set<BoolListener>();
+
+function ensureReduceMotionSubscription() {
+  if (reduceMotionInitialized) return;
+  reduceMotionInitialized = true;
+  if (!AccessibilityInfo?.addEventListener) return;
+  AccessibilityInfo.addEventListener('reduceMotionChanged', (value) => {
+    cachedReduceMotion = value;
+    reduceMotionListeners.forEach((fn) => fn(value));
+  });
+  AccessibilityInfo.isReduceMotionEnabled()
+    .then((value) => {
+      if (cachedReduceMotion !== value) {
+        cachedReduceMotion = value;
+        reduceMotionListeners.forEach((fn) => fn(value));
+      }
+    })
+    .catch(() => {});
+}
+
+let cachedOpaqueGlass = false;
+let opaqueGlassInitialized = false;
+const opaqueGlassListeners = new Set<BoolListener>();
+
+function ensureOpaqueGlassSubscription() {
+  if (opaqueGlassInitialized) return;
+  opaqueGlassInitialized = true;
+  if (!AccessibilityInfo?.addEventListener) return;
+  if (Platform.OS === 'android') {
+    AccessibilityInfo.addEventListener('highTextContrastChanged', (value) => {
+      cachedOpaqueGlass = value;
+      opaqueGlassListeners.forEach((fn) => fn(value));
     });
-    AccessibilityInfo.isReduceMotionEnabled().then((value) => {
-      if (current) setReduced(value);
-    }).catch(() => {});
-    return () => { current = false; subscription.remove(); };
+    AccessibilityInfo.isHighTextContrastEnabled()
+      .then((value) => {
+        if (cachedOpaqueGlass !== value) {
+          cachedOpaqueGlass = value;
+          opaqueGlassListeners.forEach((fn) => fn(value));
+        }
+      })
+      .catch(() => {});
+    return;
+  }
+  if (Platform.OS === 'ios') {
+    AccessibilityInfo.addEventListener('reduceTransparencyChanged', (value) => {
+      cachedOpaqueGlass = value;
+      opaqueGlassListeners.forEach((fn) => fn(value));
+    });
+    AccessibilityInfo.isReduceTransparencyEnabled()
+      .then((value) => {
+        if (cachedOpaqueGlass !== value) {
+          cachedOpaqueGlass = value;
+          opaqueGlassListeners.forEach((fn) => fn(value));
+        }
+      })
+      .catch(() => {});
+  }
+}
+
+export function useReduceMotionPreference() {
+  const [reduced, setReduced] = useState(cachedReduceMotion);
+  useEffect(() => {
+    reduceMotionListeners.add(setReduced);
+    ensureReduceMotionSubscription();
+    return () => {
+      reduceMotionListeners.delete(setReduced);
+    };
   }, []);
   return reduced;
 }
 
 export default function GlassSurface({ children, dark, style, radius = 40, blurTarget, androidBlur }: SurfaceProps) {
-  // 🧊 §11：初始值必须为 false —— 旧实现 iOS 初始为 true，首帧会先渲染「不透明兜底」，
-  //    随后异步读到 reduceTransparency=false 才切到原生 Liquid Glass，
-  //    造成玻璃控件首帧闪白/闪灰（真机上表现为「玻璃基本不透明」）。
-  //    现在首帧即按真实能力渲染，异步结果只用于「用户确实开启降低透明度」时降级。
-  const [reduceTransparency, setReduceTransparency] = useState(false);
-  const [highContrast, setHighContrast] = useState(false);
+  // 🧊 §11：初始值必须为 false —— 首帧即按真实能力渲染，仅当用户开启降低透明度/高对比度时降级。
+  //    通过模块级单例共享无障碍状态，零重复原生桥接开销。
+  const [opaque, setOpaque] = useState(cachedOpaqueGlass);
   useEffect(() => {
-    let current = true;
-    if (Platform.OS === 'android') {
-      const contrast = AccessibilityInfo.addEventListener('highTextContrastChanged', (value) => {
-        current = false;
-        setHighContrast(value);
-      });
-      AccessibilityInfo.isHighTextContrastEnabled().then((value) => {
-        if (current) setHighContrast(value);
-      }).catch(() => {});
-      return () => { current = false; contrast.remove(); };
-    }
-    if (Platform.OS !== 'ios') return;
-    const transparency = AccessibilityInfo.addEventListener('reduceTransparencyChanged', (value) => {
-      current = false;
-      setReduceTransparency(value);
-    });
-    AccessibilityInfo.isReduceTransparencyEnabled().then((value) => {
-      if (current) setReduceTransparency(value);
-    }).catch(() => {});
-    return () => { current = false; transparency.remove(); };
+    opaqueGlassListeners.add(setOpaque);
+    ensureOpaqueGlassSubscription();
+    return () => {
+      opaqueGlassListeners.delete(setOpaque);
+    };
   }, []);
 
   const shell = [{ borderRadius: radius }, style];
@@ -91,7 +134,6 @@ export default function GlassSurface({ children, dark, style, radius = 40, blurT
     borderBottomStartRadius, borderBottomEndRadius, borderStartStartRadius,
     borderStartEndRadius, borderEndStartRadius, borderEndEndRadius, borderCurve,
   };
-  const opaque = reduceTransparency || highContrast;
   if (NativeGlassView && !opaque) {
     return (
       <NativeGlassView style={shell} isInteractive

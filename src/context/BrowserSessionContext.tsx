@@ -6,6 +6,7 @@ import React, {
   useRef,
   useCallback,
   useEffect,
+  useMemo,
   type ReactNode,
 } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -398,7 +399,7 @@ export function BrowserSessionProvider({
     [userId, authEpoch, lastUrl]
   );
 
-  const value: BrowserSessionContextValue = {
+  const value = useMemo<BrowserSessionContextValue>(() => ({
     pendingUrl,
     pendingSeq,
     setPendingUrl,
@@ -410,8 +411,19 @@ export function BrowserSessionProvider({
     consumePendingResume,
     lastUrl,
     rememberUrl,
-  };
-  const settingsValue: BrowserSettingsContextValue = {
+  }), [
+    pendingUrl,
+    pendingSeq,
+    setPendingUrl,
+    consumePendingUrl,
+    pendingResume,
+    setPendingResume,
+    updatePendingResumeStatus,
+    consumePendingResume,
+    lastUrl,
+    rememberUrl,
+  ]);
+  const settingsValue = useMemo<BrowserSettingsContextValue>(() => ({
     pendingSettings,
     pendingSettingsSeq,
     setPendingSettings,
@@ -419,7 +431,15 @@ export function BrowserSessionProvider({
     currentAdBlockEnabled,
     currentDesktopMode,
     reportBrowserSettings,
-  };
+  }), [
+    pendingSettings,
+    pendingSettingsSeq,
+    setPendingSettings,
+    consumePendingSettings,
+    currentAdBlockEnabled,
+    currentDesktopMode,
+    reportBrowserSettings,
+  ]);
 
   return (
     <BrowserSessionContext.Provider value={value}>

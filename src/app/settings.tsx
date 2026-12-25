@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Keyboard,
@@ -10,18 +10,50 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 
 import { useAppTheme } from '../context/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
-import SettingsPage, { Group, GroupTitle } from '../components/settings/SettingsPage';
+import { haptic } from '../constants/haptics';
+import SettingsPage, {
+  Group,
+  GroupTitle,
+  SettingsSplitContext,
+  type SettingsDetailRoute,
+} from '../components/settings/SettingsPage';
 import GlassSurface from '../components/ui/GlassSurface';
 import SemanticIcon from '../components/ui/SemanticIcon';
 import { getDeviceLayout } from '../components/ui/adaptiveLayout';
 import { useSharedTypography } from '../components/ui/sharedTypography';
 import { profileColors, profileType } from '../components/profile/profileDesign';
+import AccountInfoScreen from './account_info';
+import SecuritySettingsScreen from './settings/security';
+import AccountsSettingsScreen from './settings/accounts';
+import AppearanceSettingsScreen from './settings/appearance';
+import NotificationsSettingsScreen from './settings/notifications';
+import StorageSettingsScreen from './settings/storage';
+import DownloadSettingsScreen from './settings/download';
+import ChatSettingsScreen from './settings/chat';
+import HealthSettingsScreen from './settings/health';
+import PrivacySettingsScreen from './settings/privacy';
+import PrivacyPolicyScreen from './settings/privacy-policy';
+import MoreSettingsScreen from './settings/more';
+
+const DETAIL_SCREEN_MAP: Record<SettingsDetailRoute, React.ComponentType> = {
+  '/account_info': AccountInfoScreen,
+  '/settings/security': SecuritySettingsScreen,
+  '/settings/accounts': AccountsSettingsScreen,
+  '/settings/appearance': AppearanceSettingsScreen,
+  '/settings/notifications': NotificationsSettingsScreen,
+  '/settings/storage': StorageSettingsScreen,
+  '/settings/download': DownloadSettingsScreen,
+  '/settings/chat': ChatSettingsScreen,
+  '/settings/health': HealthSettingsScreen,
+  '/settings/privacy': PrivacySettingsScreen,
+  '/settings/privacy-policy': PrivacyPolicyScreen,
+  '/settings/more': MoreSettingsScreen,
+};
 
 const THEME_LABELS: Record<string, string> = {
   system: '跟随系统',
@@ -52,7 +84,7 @@ function SettingRow({ title, value, onPress, isLast = false, dark }: SettingRowP
           pressed && styles.pressed,
         ]}
         onPress={() => {
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          haptic.light();
           onPress?.();
         }}
         accessibilityRole="button"
@@ -91,6 +123,11 @@ export default function SettingsScreen() {
 
   const router = useRouter();
   const { signOut, isIdentityTransitioning } = useAuth()!;
+  const [selectedRoute, setSelectedRoute] = useState<SettingsDetailRoute | null>(null);
+  const splitContextValue = useMemo(
+    () => ({ embedded: true, selectRoute: setSelectedRoute }),
+    [],
+  );
 
   const isGoingBack = useRef(false);
 
@@ -113,10 +150,10 @@ export default function SettingsScreen() {
         text: '退出',
         style: 'destructive',
         onPress: async () => {
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          haptic.success();
           const { error } = await signOut();
           if (error) {
-            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+            haptic.error();
             Alert.alert(
               '退出登录失败',
               `未能安全断开云端连接（${error.code || 'UNKNOWN'}）。\n请检查网络或设备安全存储后重试。`,
@@ -140,19 +177,7 @@ export default function SettingsScreen() {
     items: {
       title: string;
       value?: string;
-      route:
-        | '/account_info'
-        | '/settings/security'
-        | '/settings/accounts'
-        | '/settings/appearance'
-        | '/settings/notifications'
-        | '/settings/storage'
-        | '/settings/download'
-        | '/settings/chat'
-        | '/settings/health'
-        | '/settings/privacy'
-        | '/settings/privacy-policy'
-        | '/settings/more';
+      route: SettingsDetailRoute;
     }[];
   }[] = [
     {
@@ -189,11 +214,13 @@ export default function SettingsScreen() {
     },
   ];
 
-  // 平板双栏布局（完全还原 Figma `421:6891` / `421:7025`）
+  // 平板双栏布局（完全还原 Figma `421:6891` / `421:7025`，右侧同页嵌入具体设置详情）
   if (isTabletSplit) {
     const sidebarWidth = layout === 'tablet-landscape' ? 364 : 318;
     const topInset = Math.max(insets.top + 12, 24);
     const leftInset = Math.max(24, insets.left + 16);
+    const ActiveDetailScreen = selectedRoute ? DETAIL_SCREEN_MAP[selectedRoute] : null;
+    const activeRowBg = isDark ? 'rgba(64,156,255,0.18)' : 'rgba(0,122,255,0.12)';
 
     return (
       <View style={[styles.tabletRoot, { backgroundColor: palette.settingsBg }]}>
@@ -249,27 +276,47 @@ export default function SettingsScreen() {
                 >
                   {sec.title}
                 </Text>
-                {sec.items.map((item) => (
-                  <Pressable
-                    key={item.title}
-                    onPress={() => {
-                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                      router.push(item.route);
-                    }}
-                    accessibilityRole="button"
-                    accessibilityLabel={item.value ? `${item.title}，${item.value}` : item.title}
-                    style={({ pressed }) => [styles.tabletItemRow, pressed && styles.pressed]}
-                  >
-                    <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
-                      {item.title}
-                    </Text>
-                    {item.value ? (
-                      <Text style={[profileType.rowValue, font('400'), { color: palette.secondaryText }]}>
-                        {item.value}
+                {sec.items.map((item) => {
+                  const isSelected = selectedRoute === item.route;
+                  return (
+                    <Pressable
+                      key={item.title}
+                      onPress={() => {
+                        haptic.light();
+                        setSelectedRoute(item.route);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: isSelected }}
+                      accessibilityLabel={item.value ? `${item.title}，${item.value}` : item.title}
+                      style={({ pressed }) => [
+                        styles.tabletItemRow,
+                        isSelected && { backgroundColor: activeRowBg },
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          profileType.rowTitle,
+                          font(isSelected ? '600' : '400'),
+                          { color: isSelected ? palette.accent : palette.primaryText },
+                        ]}
+                      >
+                        {item.title}
                       </Text>
-                    ) : null}
-                  </Pressable>
-                ))}
+                      {item.value ? (
+                        <Text
+                          style={[
+                            profileType.rowValue,
+                            font('400'),
+                            { color: isSelected ? palette.accent : palette.secondaryText },
+                          ]}
+                        >
+                          {item.value}
+                        </Text>
+                      ) : null}
+                    </Pressable>
+                  );
+                })}
               </View>
             ))}
 
@@ -291,10 +338,18 @@ export default function SettingsScreen() {
           </ScrollView>
         </View>
 
-        <View style={styles.tabletDetailPane}>
-          <Text style={[styles.tabletEmptyHint, font('500'), { color: palette.secondaryText }]}>
-            选择一项设置
-          </Text>
+        <View style={styles.tabletDetailHost}>
+          {ActiveDetailScreen ? (
+            <SettingsSplitContext.Provider value={splitContextValue}>
+              <ActiveDetailScreen key={selectedRoute} />
+            </SettingsSplitContext.Provider>
+          ) : (
+            <View style={styles.tabletDetailPane}>
+              <Text style={[styles.tabletEmptyHint, font('500'), { color: palette.secondaryText }]}>
+                选择一项设置
+              </Text>
+            </View>
+          )}
         </View>
       </View>
     );
@@ -393,17 +448,22 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   tabletItemRow: {
-    height: 40,
+    height: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 4,
+    paddingHorizontal: 12,
+    marginHorizontal: -8,
+    borderRadius: 12,
   },
   tabletLogoutRow: {
     height: 44,
     justifyContent: 'center',
     paddingHorizontal: 4,
     marginTop: 8,
+  },
+  tabletDetailHost: {
+    flex: 1,
   },
   tabletDetailPane: {
     flex: 1,

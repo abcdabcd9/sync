@@ -1,15 +1,25 @@
 // --- START OF FILE src/app/(tabs)/_layout.tsx ---
-import React, { useRef, type ComponentRef } from 'react';
+import React, { type ComponentProps, useRef, type ComponentRef } from 'react';
 import type { View } from 'react-native';
 import { Tabs } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
 import CustomTabBar from '../../components/CustomTabBar';
 import { CinemaHomeBlurContext } from '../../components/cinema/CinemaHomeBlurContext';
+import { useAppTheme } from '../../context/ThemeContext';
+
+type ExpoTabBarProps = Parameters<NonNullable<ComponentProps<typeof Tabs>['tabBar']>>[0];
+
+const renderTabBar = (props: ExpoTabBarProps) => <CustomTabBar {...props} />;
+
+const TAB_SCREEN_OPTIONS = { headerShown: false } as const;
 
 export default function TabsLayout() {
   const blurTarget = useRef<ComponentRef<typeof View> | null>(null);
+  const { isDark } = useAppTheme();
   return (
     <CinemaHomeBlurContext.Provider value={blurTarget}>
-      <Tabs tabBar={(props) => <CustomTabBar {...props} />} screenOptions={{ headerShown: false }}>
+      <StatusBar style={isDark ? 'light' : 'dark'} />
+      <Tabs tabBar={renderTabBar} screenOptions={TAB_SCREEN_OPTIONS}>
         <Tabs.Screen name="index" options={{ title: '首页' }} />
         <Tabs.Screen name="cinema-home" options={{ title: '影院' }} />
         <Tabs.Screen name="chat" options={{ title: '聊天' }} />

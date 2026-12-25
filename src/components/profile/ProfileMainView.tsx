@@ -10,7 +10,6 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { StatusBar } from 'expo-status-bar';
 
 import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
@@ -425,7 +424,6 @@ export default function ProfileMainView({
 
   return (
     <View style={[styles.root, { backgroundColor: palette.pageBg }]}>
-      <StatusBar style={dark ? 'light' : 'dark'} />
       <ScrollView
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{

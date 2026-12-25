@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { StyleProp, TextStyle, ViewStyle } from 'react-native';
-import React from 'react';
+import React, { createContext, useContext } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -25,11 +25,39 @@ import {
   profileType,
 } from '../profile/profileDesign';
 
+export type SettingsDetailRoute =
+  | '/account_info'
+  | '/settings/security'
+  | '/settings/accounts'
+  | '/settings/appearance'
+  | '/settings/notifications'
+  | '/settings/storage'
+  | '/settings/download'
+  | '/settings/chat'
+  | '/settings/health'
+  | '/settings/privacy'
+  | '/settings/privacy-policy'
+  | '/settings/more';
+
+export interface SettingsSplitContextValue {
+  embedded: boolean;
+  selectRoute?: (route: SettingsDetailRoute) => void;
+}
+
+export const SettingsSplitContext = createContext<SettingsSplitContextValue>({
+  embedded: false,
+});
+
+export function useSettingsSplit(): SettingsSplitContextValue {
+  return useContext(SettingsSplitContext);
+}
+
 /**
  * 设置与个人中心子页通用壳层（Figma `08 · 个人中心` P2.7–P2.11）：
  * - 顶部左上 Liquid Glass 返回圆钮 + 可选右侧槽位；
  * - 34/700 大标题或居中标题；
- * - 圆角 18 实色分组卡片，自动适配 Phone / iPad Portrait / iPad Landscape 与 SafeArea。
+ * - 圆角 18 实色分组卡片，自动适配 Phone / iPad Portrait / iPad Landscape 与 SafeArea；
+ * - 平板双栏嵌入模式（`SettingsSplitContext.embedded = true`）下隐藏重复返回按钮，直接贴合右侧详情栏。
  */
 interface SettingsPageProps {
   title: string;
@@ -55,10 +83,13 @@ export default function SettingsPage({
   const font = useSharedTypography();
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
+  const { embedded } = useSettingsSplit();
   const layout = getDeviceLayout(width, height);
   const geo = getProfileLayoutGeometry(layout, width);
-  const horizontalInset = Math.max(geo.tablet ? 28 : 20, insets.left + 12, insets.right + 12);
-  const bg = pageBgOverride ?? palette.settingsBg;
+  const horizontalInset = embedded
+    ? Math.max(28, insets.right + 20)
+    : Math.max(geo.tablet ? 28 : 20, insets.left + 12, insets.right + 12);
+  const bg = embedded ? palette.settingsBg : (pageBgOverride ?? palette.settingsBg);
 
   const handleBack = () => {
     haptic.light();
@@ -72,45 +103,49 @@ export default function SettingsPage({
 
   return (
     <View style={[styles.container, { backgroundColor: bg }]}>
-      <StatusBar style={isDark ? 'light' : 'dark'} />
-      <View
-        style={[
-          styles.topBar,
-          {
-            paddingTop: Math.max(insets.top + 8, 16),
-            paddingHorizontal: horizontalInset,
-          },
-        ]}
-      >
-        <Pressable
-          onPress={handleBack}
-          accessibilityRole="button"
-          accessibilityLabel="返回"
-          style={({ pressed }) => [pressed && styles.pressed]}
+      {!embedded ? <StatusBar style={isDark ? 'light' : 'dark'} /> : null}
+
+      {!embedded ? (
+        <View
+          style={[
+            styles.topBar,
+            {
+              paddingTop: Math.max(insets.top + 8, 16),
+              paddingHorizontal: horizontalInset,
+            },
+          ]}
         >
-          <GlassSurface dark={isDark} radius={22} style={styles.circleBtn}>
-            <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
-          </GlassSurface>
-        </Pressable>
-
-        {centeredNavTitle ? (
-          <Text
-            numberOfLines={1}
-            style={[profileType.navTitle, font('700'), styles.centeredTitle, { color: palette.primaryText }]}
+          <Pressable
+            onPress={handleBack}
+            accessibilityRole="button"
+            accessibilityLabel="返回"
+            style={({ pressed }) => [pressed && styles.pressed]}
           >
-            {title}
-          </Text>
-        ) : (
-          <View style={styles.flexSpacer} />
-        )}
+            <GlassSurface dark={isDark} radius={22} style={styles.circleBtn}>
+              <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
+            </GlassSurface>
+          </Pressable>
 
-        <View style={styles.rightWrap}>{rightSlot}</View>
-      </View>
+          {centeredNavTitle ? (
+            <Text
+              numberOfLines={1}
+              style={[profileType.navTitle, font('700'), styles.centeredTitle, { color: palette.primaryText }]}
+            >
+              {title}
+            </Text>
+          ) : (
+            <View style={styles.flexSpacer} />
+          )}
+
+          <View style={styles.rightWrap}>{rightSlot}</View>
+        </View>
+      ) : null}
 
       <ScrollView
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{
+          paddingTop: embedded ? Math.max(insets.top + 28, 36) : 0,
           paddingBottom: Math.max(insets.bottom + 36, 48),
         }}
       >
@@ -125,7 +160,21 @@ export default function SettingsPage({
             { paddingHorizontal: horizontalInset },
           ]}
         >
-          {!centeredNavTitle ? (
+          {embedded ? (
+            <View style={styles.embeddedHeaderRow}>
+              <Text
+                style={[
+                  profileType.subPageTitle,
+                  font('700'),
+                  styles.embeddedTitle,
+                  { color: palette.primaryText },
+                ]}
+              >
+                {title}
+              </Text>
+              {rightSlot ? <View style={styles.rightWrap}>{rightSlot}</View> : null}
+            </View>
+          ) : !centeredNavTitle ? (
             <Text
               style={[
                 profileType.subPageTitle,
@@ -224,6 +273,15 @@ const styles = StyleSheet.create({
   largeTitle: {
     marginTop: 6,
     marginBottom: 18,
+  },
+  embeddedHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 20,
+  },
+  embeddedTitle: {
+    flex: 1,
   },
   group: {
     borderRadius: 18,

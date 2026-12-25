@@ -29,14 +29,6 @@ import { useSharedTypography } from './ui/sharedTypography';
  * - 完整保留 CLIENT-02 身份切换防护、hideFloatingPlayer 广播隐藏与路由实例复用。
  */
 export default function FloatingPlayer() {
-  const { isDark } = useAppTheme();
-  const palette = isDark ? glassControlColors.dark : glassControlColors.light;
-  const type = useSharedTypography();
-  const router = useRouter();
-  const pathname = usePathname();
-  const insets = useSafeAreaInsets();
-  const { width: winWidth } = useWindowDimensions();
-
   const {
     currentUrl,
     closePlayer,
@@ -50,12 +42,53 @@ export default function FloatingPlayer() {
 
   const { ownerKey: currentOwnerKey } = useOwnerKey();
   const isOwnerMismatch = cinemaOwnerKey !== currentOwnerKey;
+
   useEffect(() => {
     if (!isOwnerMismatch) return;
     try {
       player?.pause?.();
     } catch {}
   }, [isOwnerMismatch, player]);
+
+  // 未播放或身份切换期间不挂载路由/窗口/手势/动画监听，避免日常每次切页触发无谓重渲染
+  if (isOwnerMismatch || !currentUrl) return null;
+
+  return (
+    <FloatingPlayerContent
+      currentUrl={currentUrl}
+      closePlayer={closePlayer}
+      isPlaying={isPlaying}
+      togglePlay={togglePlay}
+      isMinimized={isMinimized}
+      setIsMinimized={setIsMinimized}
+    />
+  );
+}
+
+interface FloatingPlayerContentProps {
+  currentUrl: string;
+  closePlayer: () => void;
+  isPlaying: boolean;
+  togglePlay: () => void;
+  isMinimized: boolean;
+  setIsMinimized: (v: boolean) => void;
+}
+
+function FloatingPlayerContent({
+  currentUrl,
+  closePlayer,
+  isPlaying,
+  togglePlay,
+  isMinimized,
+  setIsMinimized,
+}: FloatingPlayerContentProps) {
+  const { isDark } = useAppTheme();
+  const palette = isDark ? glassControlColors.dark : glassControlColors.light;
+  const type = useSharedTypography();
+  const router = useRouter();
+  const pathname = usePathname();
+  const insets = useSafeAreaInsets();
+  const { width: winWidth } = useWindowDimensions();
 
   const cardWidth = Math.min(362, Math.max(240, winWidth - 32));
   const dockOffset = winWidth / 2 - 24;
@@ -175,8 +208,6 @@ export default function FloatingPlayer() {
       router.push('/cinema');
     }
   };
-
-  if (isOwnerMismatch || !currentUrl) return null;
 
   const safeBottom = Math.max(insets.bottom, Platform.OS === 'ios' ? 34 : 24);
   const dynamicBottom = safeBottom + 64 + 16;
