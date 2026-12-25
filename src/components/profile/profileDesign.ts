@@ -41,8 +41,8 @@ export const profileColors = {
     partnerMeText: '#a1d5b0',
     partnerOtherBg: '#394652',
     partnerOtherText: '#a8c8f2',
-    coverGradient: ['#5b6c82', '#3d4f66', '#263447'] as const,
-    coverFallback: '#3d4f66',
+    coverGradient: ['#a6b6cc', '#758aa4', '#44576d'] as const,
+    coverFallback: '#758aa4',
   },
 } as const;
 

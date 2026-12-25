@@ -240,7 +240,10 @@ export default function HealthDetailScreen() {
                 accessibilityState={{ selected: active }}
                 style={[
                   styles.segmentBtn,
-                  active && { backgroundColor: palette.segmentActiveBg },
+                  active && [
+                    styles.segmentBtnActive,
+                    { backgroundColor: palette.segmentActiveBg },
+                  ],
                 ]}
               >
                 <Text
@@ -851,6 +854,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 14,
+  },
+  segmentBtnActive: {
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 6,
+    elevation: 2,
   },
   segmentText: { fontSize: 14, lineHeight: 18 },
   contentWrapper: { width: '100%' },

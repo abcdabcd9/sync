@@ -48,7 +48,7 @@ export const healthType = {
   pageTitle: { fontSize: 34, lineHeight: 41, fontWeight: '700' },
   sectionTitle: { fontSize: 20, lineHeight: 26, fontWeight: '700' },
   metricLabel: { fontSize: 16, lineHeight: 22, fontWeight: '500' },
-  metricValue: { fontSize: 30, lineHeight: 36, fontWeight: '700' },
+  metricValue: { fontSize: 32, lineHeight: 38, fontWeight: '700' },
   metricUnit: { fontSize: 13, lineHeight: 18, fontWeight: '400' },
   body: { fontSize: 15, lineHeight: 21, fontWeight: '400' },
   caption: { fontSize: 13, lineHeight: 18, fontWeight: '400' },

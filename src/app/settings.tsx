@@ -1,12 +1,25 @@
 import React, { useRef } from 'react';
-import { Alert, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  Alert,
+  Keyboard,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
 
 import { useAppTheme } from '../context/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import SettingsPage, { Group, GroupTitle } from '../components/settings/SettingsPage';
+import GlassSurface from '../components/ui/GlassSurface';
 import SemanticIcon from '../components/ui/SemanticIcon';
+import { getDeviceLayout } from '../components/ui/adaptiveLayout';
 import { useSharedTypography } from '../components/ui/sharedTypography';
 import { profileColors, profileType } from '../components/profile/profileDesign';
 
@@ -62,14 +75,20 @@ function SettingRow({ title, value, onPress, isLast = false, dark }: SettingRowP
 }
 
 /**
- * 全部设置页（Figma `407:1070` / `416:5904`）：
- * 分组：账户 / 应用 / 功能 / 其他 + 底部独立「退出登录」卡片。
- * 完整保留 TASK-P0.3 / B1-A 登出失败安全提示与重试逻辑。
+ * 全部设置页（Figma `407:1070` / `416:5904` Phone + `421:6891` / `421:7025` Tablet 双栏）：
+ * - Phone：4 组圆角 18 卡片（账户 / 应用 / 功能 / 其他）+ 底部独立「退出登录」卡片；
+ * - Tablet：左侧 364dp 紧凑侧栏 + 竖分隔线 + 右侧详情提示区，点击任意设置直达对应页面；
+ * - 完整保留 TASK-P0.3 / B1-A 登出失败安全提示与重试逻辑。
  */
 export default function SettingsScreen() {
   const { isDark, themeMode } = useAppTheme();
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
+  const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const layout = getDeviceLayout(width, height);
+  const isTabletSplit = layout !== 'compact' && width >= 768;
+
   const router = useRouter();
   const { signOut, isIdentityTransitioning } = useAuth()!;
 
@@ -116,44 +135,192 @@ export default function SettingsScreen() {
 
   const currentThemeLabel = THEME_LABELS[themeMode] || '跟随系统';
 
+  const sections: {
+    title: string;
+    items: {
+      title: string;
+      value?: string;
+      route:
+        | '/account_info'
+        | '/settings/security'
+        | '/settings/accounts'
+        | '/settings/appearance'
+        | '/settings/notifications'
+        | '/settings/storage'
+        | '/settings/download'
+        | '/settings/chat'
+        | '/settings/health'
+        | '/settings/privacy'
+        | '/settings/privacy-policy'
+        | '/settings/more';
+    }[];
+  }[] = [
+    {
+      title: '账户',
+      items: [
+        { title: '个人资料', route: '/account_info' as const },
+        { title: '账户与安全', route: '/settings/security' as const },
+        { title: '切换账号', route: '/settings/accounts' as const },
+      ],
+    },
+    {
+      title: '应用',
+      items: [
+        { title: '外观', value: currentThemeLabel, route: '/settings/appearance' as const },
+        { title: '通知', route: '/settings/notifications' as const },
+        { title: '存储空间', route: '/settings/storage' as const },
+        { title: '自动下载', route: '/settings/download' as const },
+      ],
+    },
+    {
+      title: '功能',
+      items: [
+        { title: '聊天设置', route: '/settings/chat' as const },
+        { title: '健康设置', route: '/settings/health' as const },
+        { title: '朋友权限', route: '/settings/privacy' as const },
+      ],
+    },
+    {
+      title: '其他',
+      items: [
+        { title: '隐私政策与数据使用', route: '/settings/privacy-policy' as const },
+        { title: '更多', route: '/settings/more' as const },
+      ],
+    },
+  ];
+
+  // 平板双栏布局（完全还原 Figma `421:6891` / `421:7025`）
+  if (isTabletSplit) {
+    const sidebarWidth = layout === 'tablet-landscape' ? 364 : 318;
+    const topInset = Math.max(insets.top + 12, 24);
+    const leftInset = Math.max(24, insets.left + 16);
+
+    return (
+      <View style={[styles.tabletRoot, { backgroundColor: palette.settingsBg }]}>
+        <StatusBar style={isDark ? 'light' : 'dark'} />
+        <View
+          style={[
+            styles.tabletSidebar,
+            {
+              width: sidebarWidth,
+              borderRightColor: palette.separator,
+            },
+          ]}
+        >
+          <View style={[styles.tabletTopBar, { paddingTop: topInset, paddingLeft: leftInset }]}>
+            <Pressable
+              onPress={handleBack}
+              accessibilityRole="button"
+              accessibilityLabel="返回"
+              style={({ pressed }) => [pressed && styles.pressed]}
+            >
+              <GlassSurface dark={isDark} radius={22} style={styles.backCircle}>
+                <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
+              </GlassSurface>
+            </Pressable>
+          </View>
+
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={{
+              paddingHorizontal: leftInset,
+              paddingBottom: Math.max(insets.bottom + 28, 36),
+            }}
+          >
+            <Text
+              style={[
+                profileType.subPageTitle,
+                font('700'),
+                styles.tabletTitle,
+                { color: palette.primaryText },
+              ]}
+            >
+              全部设置
+            </Text>
+
+            {sections.map((sec) => (
+              <View key={sec.title} style={styles.tabletGroup}>
+                <Text
+                  style={[
+                    styles.tabletSectionLabel,
+                    font('500'),
+                    { color: palette.secondaryText },
+                  ]}
+                >
+                  {sec.title}
+                </Text>
+                {sec.items.map((item) => (
+                  <Pressable
+                    key={item.title}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      router.push(item.route);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={item.value ? `${item.title}，${item.value}` : item.title}
+                    style={({ pressed }) => [styles.tabletItemRow, pressed && styles.pressed]}
+                  >
+                    <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
+                      {item.title}
+                    </Text>
+                    {item.value ? (
+                      <Text style={[profileType.rowValue, font('400'), { color: palette.secondaryText }]}>
+                        {item.value}
+                      </Text>
+                    ) : null}
+                  </Pressable>
+                ))}
+              </View>
+            ))}
+
+            <Pressable
+              style={({ pressed }) => [
+                styles.tabletLogoutRow,
+                isIdentityTransitioning && styles.disabled,
+                pressed && styles.pressed,
+              ]}
+              disabled={isIdentityTransitioning}
+              onPress={isIdentityTransitioning ? undefined : handleSignOut}
+              accessibilityRole="button"
+              accessibilityLabel={isIdentityTransitioning ? '正在退出' : '退出登录'}
+            >
+              <Text style={[profileType.rowTitle, font('400'), { color: palette.danger }]}>
+                {isIdentityTransitioning ? '正在退出…' : '退出登录'}
+              </Text>
+            </Pressable>
+          </ScrollView>
+        </View>
+
+        <View style={styles.tabletDetailPane}>
+          <Text style={[styles.tabletEmptyHint, font('500'), { color: palette.secondaryText }]}>
+            选择一项设置
+          </Text>
+        </View>
+      </View>
+    );
+  }
+
   return (
     <SettingsPage title="全部设置" onBack={handleBack}>
-      <GroupTitle style={styles.firstSectionTitle}>账户</GroupTitle>
-      <Group>
-        <SettingRow title="个人资料" onPress={() => router.push('/account_info')} dark={isDark} />
-        <SettingRow title="账户与安全" onPress={() => router.push('/settings/security')} dark={isDark} />
-        <SettingRow title="切换账号" onPress={() => router.push('/settings/accounts')} isLast dark={isDark} />
-      </Group>
-
-      <GroupTitle>应用</GroupTitle>
-      <Group>
-        <SettingRow
-          title="外观"
-          value={currentThemeLabel}
-          onPress={() => router.push('/settings/appearance')}
-          dark={isDark}
-        />
-        <SettingRow title="通知" onPress={() => router.push('/settings/notifications')} dark={isDark} />
-        <SettingRow title="存储空间" onPress={() => router.push('/settings/storage')} dark={isDark} />
-        <SettingRow title="自动下载" onPress={() => router.push('/settings/download')} isLast dark={isDark} />
-      </Group>
-
-      <GroupTitle>功能</GroupTitle>
-      <Group>
-        <SettingRow title="聊天设置" onPress={() => router.push('/settings/chat')} dark={isDark} />
-        <SettingRow title="健康设置" onPress={() => router.push('/settings/health')} dark={isDark} />
-        <SettingRow title="朋友权限" onPress={() => router.push('/settings/privacy')} isLast dark={isDark} />
-      </Group>
-
-      <GroupTitle>其他</GroupTitle>
-      <Group>
-        <SettingRow
-          title="隐私政策与数据使用"
-          onPress={() => router.push('/settings/privacy-policy')}
-          dark={isDark}
-        />
-        <SettingRow title="更多" onPress={() => router.push('/settings/more')} isLast dark={isDark} />
-      </Group>
+      {sections.map((sec, secIdx) => (
+        <React.Fragment key={sec.title}>
+          <GroupTitle style={secIdx === 0 ? styles.firstSectionTitle : undefined}>
+            {sec.title}
+          </GroupTitle>
+          <Group>
+            {sec.items.map((item, idx) => (
+              <SettingRow
+                key={item.title}
+                title={item.title}
+                value={item.value}
+                onPress={() => router.push(item.route)}
+                isLast={idx === sec.items.length - 1}
+                dark={isDark}
+              />
+            ))}
+          </Group>
+        </React.Fragment>
+      ))}
 
       <Group style={styles.logoutGroup}>
         <Pressable
@@ -197,6 +364,56 @@ const styles = StyleSheet.create({
     height: 56,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  tabletRoot: {
+    flex: 1,
+    flexDirection: 'row',
+  },
+  tabletSidebar: {
+    borderRightWidth: StyleSheet.hairlineWidth,
+  },
+  tabletTopBar: {
+    paddingBottom: 14,
+  },
+  backCircle: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tabletTitle: {
+    marginBottom: 16,
+  },
+  tabletGroup: {
+    marginBottom: 16,
+  },
+  tabletSectionLabel: {
+    fontSize: 13,
+    lineHeight: 20,
+    marginBottom: 4,
+  },
+  tabletItemRow: {
+    height: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 4,
+  },
+  tabletLogoutRow: {
+    height: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+    marginTop: 8,
+  },
+  tabletDetailPane: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 32,
+  },
+  tabletEmptyHint: {
+    fontSize: 20,
+    lineHeight: 28,
   },
   disabled: { opacity: 0.5 },
   pressed: { opacity: 0.68 },

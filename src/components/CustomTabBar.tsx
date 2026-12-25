@@ -140,9 +140,10 @@ export default function CustomTabBar({ state, descriptors, navigation }: CustomT
     currentRouteName === 'index' ||
     currentRouteName === 'chat' ||
     currentRouteName === 'profile';
-  if (useLiquidDock && !androidPhone) {
+  if (useLiquidDock) {
     return <CinemaHomeDock dark={isDark} blurTarget={cinemaHomeBlurTarget ?? undefined}
-      phoneBottom={iPhone ? legacyDockBottom.ios : undefined} items={items.map((item) => ({
+      phoneBottom={iPhone ? legacyDockBottom.ios : androidPhone ? legacyDockBottom.android : undefined}
+      items={items.map((item) => ({
         key: item.route.key, label: item.label,
         icon: item.semanticIcon,
         selected: item.isFocused, unread: item.route.name === 'chat' ? displayUnread : undefined,
