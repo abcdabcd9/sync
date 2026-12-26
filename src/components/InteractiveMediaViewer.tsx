@@ -3,8 +3,9 @@ import type { ComponentProps, ComponentRef, Dispatch, SetStateAction } from 'rea
 import type { BubbleMessage } from './MessageBubble';
 import React, { useRef, useState, useEffect, useMemo } from 'react';
 import { 
-  View, StyleSheet, Dimensions, Animated, PanResponder, ScrollView, 
-  TouchableWithoutFeedback, Image, FlatList, TouchableOpacity, Platform, Text, Pressable, StatusBar 
+  View, StyleSheet, Animated, PanResponder, ScrollView, 
+  TouchableWithoutFeedback, Image, FlatList, TouchableOpacity, Platform, Text, Pressable, StatusBar,
+  useWindowDimensions,
 } from 'react-native';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { Ionicons } from '@expo/vector-icons';
@@ -13,8 +14,6 @@ import { File, Paths } from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
 import { useSignedMediaUrl, getMemoryCachedSignedUrl, buildPublicStorageUrl } from '../hooks/chat/useSignedMediaUrl';
 import { getMemoryLocalMedia, resolveLocalMedia, isLocalUri, normalizeFileUri, downloadToSandbox } from '../services/mediaCache';
-
-const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 /**
  * 🔒 安全审计 #14：从签名 URL 中推断真实文件扩展名
@@ -99,6 +98,7 @@ const CustomVideoPlayer = ({ url, posterUrl, isActive, showToast, onSeekingChang
 };
 
 const VideoPlayerCore = ({ url, posterUrl, isActive, showToast, onSeekingChange }: VideoMediaProps) => {
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   // 🔧 双端路径兜底清洗：视频源同样必须收敛为单重 file:///（Android 重复前缀会直接黑屏）。
   const safeVideoUrl = normalizeFileUri(url) || url;
   const safePosterUrl = normalizeFileUri(posterUrl) || posterUrl;
@@ -265,11 +265,11 @@ const VideoPlayerCore = ({ url, posterUrl, isActive, showToast, onSeekingChange 
   }, [player]);
 
   return (
-    <View style={styles.mediaContainer}>
+    <View style={[styles.mediaContainer, { width: screenWidth, height: screenHeight }]}>
       <TouchableWithoutFeedback onPress={toggleControls}>
         <View style={StyleSheet.absoluteFill}>
           <VideoView
-            style={styles.fullScreenMedia}
+            style={{ width: screenWidth, height: screenHeight }}
             player={player}
             {...{ allowsFullscreen: false }}
             nativeControls={false}
@@ -279,7 +279,7 @@ const VideoPlayerCore = ({ url, posterUrl, isActive, showToast, onSeekingChange 
           {posterVisible && safePosterUrl && (
             <Image
               source={{ uri: safePosterUrl }}
-              style={[StyleSheet.absoluteFill, styles.fullScreenMedia]}
+              style={[StyleSheet.absoluteFill, { width: screenWidth, height: screenHeight }]}
               resizeMode="contain"
               {...{ contentFit: 'contain', transition: 0, cachePolicy: 'memory-disk' }}
             />
@@ -293,7 +293,7 @@ const VideoPlayerCore = ({ url, posterUrl, isActive, showToast, onSeekingChange 
       </TouchableWithoutFeedback>
       
       {showControls && (
-        <Animated.View style={[styles.bottomControlBar, { opacity: controlsOpacity }]}>
+        <Animated.View style={[styles.bottomControlBar, { width: screenWidth - 32, opacity: controlsOpacity }]}>
           <Pressable style={styles.controlBarInner} onPress={(e) => e.stopPropagation()}>
             <TouchableOpacity onPress={togglePlay} style={styles.playPauseBtn} activeOpacity={0.7}>
               <Ionicons name={isPlaying ? "pause" : "play"} size={20} color="#FFFFFF" style={{ marginLeft: isPlaying ? 0 : 2 }} />
@@ -332,6 +332,7 @@ const CustomImagePlayer = ({ url, placeholderUrl, isZoomed, setIsZoomed, showToa
   showToast: ToastCallback;
   onClose: () => void;
 }) => {
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const lastTap = useRef(0);
   const tapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -377,10 +378,10 @@ const CustomImagePlayer = ({ url, placeholderUrl, isZoomed, setIsZoomed, showToa
       if (Platform.OS === 'ios') {
          const responder = scrollRef.current?.getScrollResponder();
          if (isZoomed) {
-             responder?.scrollResponderZoomTo({ x: 0, y: 0, width: SCREEN_WIDTH, height: SCREEN_HEIGHT, animated: true });
+             responder?.scrollResponderZoomTo({ x: 0, y: 0, width: screenWidth, height: screenHeight, animated: true });
              setIsZoomed(false);
          } else {
-             responder?.scrollResponderZoomTo({ x: SCREEN_WIDTH/4, y: SCREEN_HEIGHT/4, width: SCREEN_WIDTH/2, height: SCREEN_HEIGHT/2, animated: true });
+             responder?.scrollResponderZoomTo({ x: screenWidth/4, y: screenHeight/4, width: screenWidth/2, height: screenHeight/2, animated: true });
              setIsZoomed(true);
          }
       } else {
@@ -396,14 +397,14 @@ const CustomImagePlayer = ({ url, placeholderUrl, isZoomed, setIsZoomed, showToa
   };
 
   return (
-    <View style={styles.imageStage}>
+    <View style={[styles.imageStage, { width: screenWidth, height: screenHeight }]}>
       <ScrollView
         ref={scrollRef}
         // ⚠️ Android 关键修复：contentContainerStyle 里绝不能用 `flex: 1`。
         //    ScrollView 的内容容器在 Android 上高度由内容决定，`flex: 1` 会解析为 0，
         //    导致图片被压成 0 高度 → 全屏预览「完全看不到东西」（iOS 无此问题）。
         //    这里改用显式整屏宽高 + 居中，两端行为一致。
-        contentContainerStyle={styles.imageScrollContent}
+        contentContainerStyle={[styles.imageScrollContent, { width: screenWidth, height: screenHeight }]}
         maximumZoomScale={3} minimumZoomScale={1} showsHorizontalScrollIndicator={false} showsVerticalScrollIndicator={false} bouncesZoom={true}
         onScroll={(e) => {
           const scale = e.nativeEvent.zoomScale || 1;
@@ -454,6 +455,7 @@ const GalleryItem = React.memo(function GalleryItem({ item, isActive, isZoomed, 
   showToast: ToastCallback;
   onSeekingChange: (active: boolean) => void;
 }) {
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   // 🔐 P0-2 / P0-3：数据库只存相对对象路径，渲染时按需换取签名 URL。
   //    必须在本组件内部解析（组件是 React.memo），不能由父层批量解析，
   //    否则会破坏 memo 并导致整个画廊重渲染。
@@ -589,7 +591,7 @@ const GalleryItem = React.memo(function GalleryItem({ item, isActive, isZoomed, 
   const instantPoster = placeholderUrl || primaryUri;
 
   return (
-    <View style={{ width: SCREEN_WIDTH, height: SCREEN_HEIGHT }}>
+    <View style={{ width: screenWidth, height: screenHeight }}>
       {item.type === 'image' ? (
         primaryUri ? (
           <CustomImagePlayer
@@ -621,7 +623,7 @@ const GalleryItem = React.memo(function GalleryItem({ item, isActive, isZoomed, 
             {instantPoster && (
               <Image
                 source={{ uri: instantPoster }}
-                style={styles.fullScreenMedia}
+                style={{ width: screenWidth, height: screenHeight }}
                 resizeMode="contain"
                 {...{ contentFit: 'contain', transition: 0, cachePolicy: 'memory-disk' }}
               />
@@ -641,6 +643,11 @@ export default function InteractiveMediaViewer({ mediaList, initialIndex, onClos
   initialIndex: number;
   onClose: () => void;
 }) {
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const screenHeightRef = useRef(screenHeight);
+  useEffect(() => {
+    screenHeightRef.current = screenHeight;
+  }, [screenHeight]);
   useEffect(() => {
     StatusBar.setHidden(true, 'fade');
     return () => StatusBar.setHidden(false, 'fade');
@@ -654,11 +661,11 @@ export default function InteractiveMediaViewer({ mediaList, initialIndex, onClos
   }, [entryAnim]);
 
   const bgOpacity = Animated.multiply(
-    pan.y.interpolate({ inputRange: [-SCREEN_HEIGHT/2, 0, SCREEN_HEIGHT/2], outputRange: [0, 1, 0], extrapolate: 'clamp' }),
+    pan.y.interpolate({ inputRange: [-screenHeight/2, 0, screenHeight/2], outputRange: [0, 1, 0], extrapolate: 'clamp' }),
     entryAnim
   );
 
-  const dragScale = pan.y.interpolate({ inputRange: [-SCREEN_HEIGHT/2, 0, SCREEN_HEIGHT/2], outputRange: [0.75, 1, 0.75], extrapolate: 'clamp' });
+  const dragScale = pan.y.interpolate({ inputRange: [-screenHeight/2, 0, screenHeight/2], outputRange: [0.75, 1, 0.75], extrapolate: 'clamp' });
   const entryScale = entryAnim.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1] });
   
   const [isZoomed, setIsZoomed] = useState(false);
@@ -691,7 +698,7 @@ export default function InteractiveMediaViewer({ mediaList, initialIndex, onClos
     // 干脆利落的 150ms 退出动画（原生驱动，不阻塞 JS 线程）
     Animated.parallel([
       Animated.timing(pan, {
-        toValue: { x: dx * 2 || 0, y: dy > 0 ? SCREEN_HEIGHT : -SCREEN_HEIGHT },
+        toValue: { x: dx * 2 || 0, y: dy > 0 ? screenHeightRef.current : -screenHeightRef.current },
         duration: 150,
         useNativeDriver: true,
       }),
@@ -760,7 +767,7 @@ export default function InteractiveMediaViewer({ mediaList, initialIndex, onClos
           scrollEnabled={!isScrubbing && !isZoomed} 
           showsHorizontalScrollIndicator={false}
           initialScrollIndex={initialIndex}
-          getItemLayout={(data, index) => ({ length: SCREEN_WIDTH, offset: SCREEN_WIDTH * index, index })}
+          getItemLayout={(data, index) => ({ length: screenWidth, offset: screenWidth * index, index })}
           onViewableItemsChanged={onViewableItemsChanged}
           viewabilityConfig={viewabilityConfig}
           
@@ -777,7 +784,7 @@ export default function InteractiveMediaViewer({ mediaList, initialIndex, onClos
           removeClippedSubviews={false}
 
           renderItem={({ item, index }) => (
-            <View style={{ width: SCREEN_WIDTH, height: SCREEN_HEIGHT }}>
+            <View style={{ width: screenWidth, height: screenHeight }}>
               <GalleryItem 
                 item={item} 
                 isActive={index === currentIndex} 
@@ -799,16 +806,16 @@ export default function InteractiveMediaViewer({ mediaList, initialIndex, onClos
 }
 
 const styles = StyleSheet.create({
-  mediaContainer: { flex: 1, width: SCREEN_WIDTH, height: SCREEN_HEIGHT, justifyContent: 'center', alignItems: 'center' },
+  mediaContainer: { flex: 1, width: '100%', height: '100%', justifyContent: 'center', alignItems: 'center' },
   // 图片舞台：整屏 + 居中 + 纯黑背景，交给原生引擎做 contain 等比缩放
-  imageStage: { width: SCREEN_WIDTH, height: SCREEN_HEIGHT, justifyContent: 'center', alignItems: 'center', backgroundColor: '#000' },
-  // 图片 ScrollView 的内容容器：显式尺寸，绝不用 flex（Android 会解析为 0）
-  imageScrollContent: { width: SCREEN_WIDTH, height: SCREEN_HEIGHT, justifyContent: 'center', alignItems: 'center' },
+  imageStage: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#000' },
+  // 图片 ScrollView 的内容容器：显式尺寸由组件动态注入，绝不用 flex（Android 会解析为 0）
+  imageScrollContent: { justifyContent: 'center', alignItems: 'center' },
   // 图片本体：100% 铺满容器，配合 contentFit="contain" 由原生等比缩放，绝不裁切
   imageFull: { width: '100%', height: '100%' },
-  fullScreenMedia: { width: SCREEN_WIDTH, height: SCREEN_HEIGHT },
+  fullScreenMedia: { width: '100%', height: '100%' },
   purePlayIcon: { position: 'absolute', width: 80, height: 80, borderRadius: 40, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', alignItems: 'center' },
-  bottomControlBar: { position: 'absolute', bottom: Platform.OS === 'ios' ? 44 : 32, alignSelf: 'center', width: SCREEN_WIDTH - 32 },
+  bottomControlBar: { position: 'absolute', bottom: Platform.OS === 'ios' ? 44 : 32, alignSelf: 'center', left: 16, right: 16 },
   controlBarInner: { flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(25,25,25,0.85)', borderRadius: 24, paddingHorizontal: 16, paddingVertical: 10 },
   playPauseBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.15)', justifyContent: 'center', alignItems: 'center', marginRight: 12 },
   timeText: { color: '#FFFFFF', fontSize: 13, fontVariant: ['tabular-nums'], width: 42, textAlign: 'center', fontWeight: '500' },
