@@ -50,7 +50,8 @@ export const profileType = {
   // 与全站所有一级主页面（首页 / 影院 / 聊天 / 健康 / 浏览器 / 设置）统一为 34px Bold
   pageTitle: { fontSize: 34, lineHeight: 41, fontWeight: '700' },
   subPageTitle: { fontSize: 34, lineHeight: 41, fontWeight: '700' },
-  navTitle: { fontSize: 19, lineHeight: 24, fontWeight: '700' },
+  // 与单聊顶部玻璃胶囊标题统一为 17px Medium
+  navTitle: { fontSize: 17, lineHeight: 22, fontWeight: '500' },
   nickname: { fontSize: 24, lineHeight: 32, fontWeight: '700' },
   statValue: { fontSize: 24, lineHeight: 31, fontWeight: '700' },
   statLabel: { fontSize: 13, lineHeight: 18, fontWeight: '400' },

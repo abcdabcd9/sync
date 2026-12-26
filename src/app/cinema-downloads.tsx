@@ -404,7 +404,7 @@ export default function CinemaDownloadsScreen() {
           </GlassSurface>
         </Pressable>
         <GlassSurface dark={isDark} radius={22} style={styles.headerTitlePill}>
-          <Text style={[styles.headerTitle, font('700'), { color: palette.primaryText }]}>
+          <Text style={[styles.headerTitle, font('500'), { color: palette.primaryText }]}>
             离线与本地视频
           </Text>
         </GlassSurface>
@@ -434,11 +434,11 @@ const styles = StyleSheet.create({
   },
   headerTitlePill: {
     height: 44,
-    paddingHorizontal: 20,
+    paddingHorizontal: 22,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  headerTitle: { fontSize: 16, lineHeight: 22 },
+  headerTitle: { fontSize: 17, lineHeight: 22 },
   headerRightSpacer: { width: 44, height: 44 },
   body: { gap: 8 },
   section: { marginTop: 18 },

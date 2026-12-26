@@ -204,7 +204,7 @@ export default function SettingsPage({
             <GlassSurface dark={isDark} radius={22} style={styles.centeredTitlePill}>
               <Text
                 numberOfLines={1}
-                style={[profileType.navTitle, font('700'), { color: palette.primaryText }]}
+                style={[profileType.navTitle, font('500'), { color: palette.primaryText }]}
               >
                 {title}
               </Text>
@@ -280,7 +280,7 @@ const styles = StyleSheet.create({
   },
   centeredTitlePill: {
     height: 44,
-    paddingHorizontal: 20,
+    paddingHorizontal: 22,
     maxWidth: 220,
     alignItems: 'center',
     justifyContent: 'center',
