@@ -72,6 +72,93 @@ export const supabaseConfigErrors: ConfigErrorCode[] = config.ok ? [] : config.e
 const AUTH_STORAGE_KEY: string | null = config.ok ? config.storageKey : null;
 
 /**
+ * 🍎 iOS Keychain 可访问性策略（修复退出后台数分钟再切回时报错
+ *    `Calling the 'getValueWithKeyAsync' function has failed -> Caused by: User interaction is not allowed`）：
+ *
+ *   expo-secure-store 默认使用 `WHEN_UNLOCKED`（kSecAttrAccessibleWhenUnlocked），
+ *   锁屏或切入后台后 Keychain 立即锁定；App 后台短暂唤醒或切回前台瞬间，
+ *   Supabase Realtime / AppState 恢复回调触发 `getSession()` 读取 Keychain 就会抛该错。
+ *
+ *   改用 `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`：
+ *   · 仍完全走 iOS Keychain 硬件加密（绝不降级明文 AsyncStorage）；
+ *   · THIS_DEVICE_ONLY 禁止随 iCloud / iTunes 备份迁移到其他设备，安全性高于默认 WHEN_UNLOCKED；
+ *   · 开机首次解锁后，退后台再切回即可稳定读取，不再报交互不允许；
+ *   · 对历史已以 WHEN_UNLOCKED 写入的旧条目：首次成功读回时同步原位升级一次（在锁内 await，
+ *     绝不与后续登出 removeItem 竞态）。
+ */
+const KEYCHAIN_ACCESSIBLE =
+  typeof SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY === 'number'
+    ? SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY
+    : undefined;
+const KEYCHAIN_OPTIONS: SecureStore.SecureStoreOptions | undefined =
+  KEYCHAIN_ACCESSIBLE !== undefined
+    ? { keychainAccessible: KEYCHAIN_ACCESSIBLE }
+    : undefined;
+
+const upgradedKeychainKeys = new Set<string>();
+
+function isIosKeychainInteractionBlocked(err: unknown): boolean {
+  const msg =
+    typeof err === 'object' && err !== null && 'message' in err
+      ? String((err as { message?: unknown }).message ?? '')
+      : String(err ?? '');
+  return /user interaction is not allowed/i.test(msg);
+}
+
+const KeychainSafeSecureStore = {
+  async getItemAsync(key: string): Promise<string | null> {
+    let lastError: unknown;
+    // 仅针对 iOS Keychain 瞬态「User interaction is not allowed」做极短退避重试
+    // （覆盖老条目完成原位升级前的最后一次后台切回窗口）；其他错误立即抛出，不吞错、不降级明文。
+    const retryDelaysMs = [120, 250, 450];
+    for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
+      try {
+        const value = KEYCHAIN_OPTIONS
+          ? await SecureStore.getItemAsync(key, KEYCHAIN_OPTIONS)
+          : await SecureStore.getItemAsync(key);
+        if (
+          value !== null &&
+          value !== undefined &&
+          KEYCHAIN_OPTIONS &&
+          !upgradedKeychainKeys.has(key)
+        ) {
+          try {
+            await SecureStore.setItemAsync(key, value, KEYCHAIN_OPTIONS);
+            upgradedKeychainKeys.add(key);
+          } catch {
+            // 原位升级失败不影响已读回的有效会话，留待下次成功读取再试
+          }
+        }
+        return value;
+      } catch (err) {
+        lastError = err;
+        if (!isIosKeychainInteractionBlocked(err) || attempt === retryDelaysMs.length) {
+          throw err;
+        }
+        await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
+      }
+    }
+    throw lastError;
+  },
+  async setItemAsync(key: string, value: string): Promise<void> {
+    if (KEYCHAIN_OPTIONS) {
+      await SecureStore.setItemAsync(key, value, KEYCHAIN_OPTIONS);
+      upgradedKeychainKeys.add(key);
+    } else {
+      await SecureStore.setItemAsync(key, value);
+    }
+  },
+  async deleteItemAsync(key: string): Promise<void> {
+    upgradedKeychainKeys.delete(key);
+    if (KEYCHAIN_OPTIONS) {
+      await SecureStore.deleteItemAsync(key, KEYCHAIN_OPTIONS);
+    } else {
+      await SecureStore.deleteItemAsync(key);
+    }
+  },
+};
+
+/**
  * 认证会话安全存储适配器（TASK-P0.2 Batch C）
  *
  * 实现已抽到 ./authStorage，通过依赖注入接收 SecureStore / AsyncStorage，
@@ -79,7 +166,7 @@ const AUTH_STORAGE_KEY: string | null = config.ok ? config.storageKey : null;
  * 这里只负责注入生产环境的原生模块。
  */
 const SecureStoreAdapter = createSecureStoreAdapter({
-  secureStore: SecureStore,
+  secureStore: KeychainSafeSecureStore,
   asyncStorage: AsyncStorage,
   status: authStorageStatus,
 });
