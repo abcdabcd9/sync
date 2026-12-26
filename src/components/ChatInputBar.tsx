@@ -16,6 +16,7 @@ import { haptic } from '../constants/haptics';
 import { supabase } from '../services/supabase';
 import GlassSurface from './ui/GlassSurface';
 import SemanticIcon from './ui/SemanticIcon';
+import SpringGlassPressable from './ui/SpringGlassPressable';
 import { chatColors } from './chat/chatDesign';
 
 // 🔒 语音转写改由受鉴权的 Edge Function 代理：
@@ -825,8 +826,9 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
             }
           }}
         >
-          <Pressable
+          <SpringGlassPressable
             disabled={isActiveRecording || voiceStage === 'transcribing'}
+            scaleTo={0.86}
             onPress={() => {
               if (voiceStage === 'failed') handleDiscardFailedAudio();
               if (activePanel === 'action') closeAll();
@@ -839,7 +841,6 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
             }}
             accessibilityRole="button"
             accessibilityLabel="更多功能"
-            style={({ pressed }) => [pressed && styles.pressed]}
           >
             <GlassSurface dark={isDark} radius={22} style={styles.plusCircleBtn}>
               <SemanticIcon
@@ -848,7 +849,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                 color={activePanel === 'action' ? accentColor : chatTheme.primaryText}
               />
             </GlassSurface>
-          </Pressable>
+          </SpringGlassPressable>
 
           <GlassSurface
             dark={isDark}
@@ -905,18 +906,20 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
 
                 {/* 键盘切换按钮作为兄弟叠放于最右侧，不干扰按住录音触摸层 */}
                 {!isActiveRecording && (
-                  <Pressable
+                  <SpringGlassPressable
                     onPress={() => {
                       haptic.light();
                       setInputMode('text');
                     }}
+                    scaleTo={0.84}
                     accessibilityRole="button"
                     accessibilityLabel="切换键盘输入"
                     hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                    style={({ pressed }) => [styles.voiceSwitchBtn, pressed && styles.pressed]}
+                    style={styles.voiceSwitchBtnWrap}
+                    contentStyle={styles.voiceSwitchBtnInner}
                   >
                     <SemanticIcon name="keyboard" size={20} color={chatTheme.primaryText} />
-                  </Pressable>
+                  </SpringGlassPressable>
                 )}
               </View>
             ) : (
@@ -938,8 +941,9 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                 />
 
                 <View style={styles.pillTrailing}>
-                  <Pressable
-                    style={({ pressed }) => [styles.inlineIconBtn, pressed && styles.pressed]}
+                  <SpringGlassPressable
+                    scaleTo={0.84}
+                    contentStyle={styles.inlineIconBtn}
                     onPress={() => togglePanel('emoji')}
                     accessibilityRole="button"
                     accessibilityLabel="表情"
@@ -949,14 +953,14 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                       size={21}
                       color={activePanel === 'emoji' ? accentColor : chatTheme.primaryText}
                     />
-                  </Pressable>
+                  </SpringGlassPressable>
 
                   {inputText.trim() ? (
-                    <Pressable
-                      style={({ pressed }) => [
+                    <SpringGlassPressable
+                      scaleTo={0.86}
+                      contentStyle={[
                         styles.sendButton,
                         { backgroundColor: isChatLoaded ? chatTheme.bubbleOutBg : chatTheme.divider },
-                        pressed && styles.pressed,
                       ]}
                       onPress={handleSend}
                       disabled={!isChatLoaded}
@@ -964,10 +968,11 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                       accessibilityLabel="发送消息"
                     >
                       <SemanticIcon name="send" size={16} color="#FFFFFF" />
-                    </Pressable>
+                    </SpringGlassPressable>
                   ) : (
-                    <Pressable
-                      style={({ pressed }) => [styles.inlineIconBtn, pressed && styles.pressed]}
+                    <SpringGlassPressable
+                      scaleTo={0.84}
+                      contentStyle={styles.inlineIconBtn}
                       onPress={() => {
                         haptic.light();
                         setInputMode('voice');
@@ -977,7 +982,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                       accessibilityLabel="切换语音输入"
                     >
                       <SemanticIcon name="mic" size={20} color={chatTheme.primaryText} />
-                    </Pressable>
+                    </SpringGlassPressable>
                   )}
                 </View>
               </>
@@ -1071,14 +1076,22 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   voiceIdleRow: {
-    ...StyleSheet.absoluteFill,
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 0,
+    right: 40,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  voiceSwitchBtn: {
+  voiceSwitchBtnWrap: {
     position: 'absolute',
     right: 6,
     top: 5,
+    width: 34,
+    height: 34,
+  },
+  voiceSwitchBtnInner: {
     width: 34,
     height: 34,
     borderRadius: 17,
