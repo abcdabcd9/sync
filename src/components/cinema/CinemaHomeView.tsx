@@ -12,7 +12,11 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { WatchRecord } from '../../hooks/browser/watchHistoryLogic';
-import { buildPosterImageHeaders } from '../../services/cinema/webPosterResolver';
+import {
+  buildPosterImageHeaders,
+  isUsablePosterUrl,
+  resolveDisplayTitle,
+} from '../../services/cinema/webPosterResolver';
 import { haptic } from '../../constants/haptics';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
 import GlassSurface from '../ui/GlassSurface';
@@ -34,6 +38,8 @@ export interface CinemaHomeViewProps {
   featured?: WatchRecord;
   recent: WatchRecord[];
   posters?: Record<string, string>;
+  titles?: Record<string, string>;
+  onPosterError?: (record: WatchRecord) => void;
   activeDownloadCount?: number;
   offlineCount?: number;
   onResume: (record: WatchRecord) => void;
@@ -61,15 +67,15 @@ function progressRatio(record: WatchRecord): number {
   return Math.max(0.03, Math.min(1, record.positionMillis / record.durationMillis));
 }
 
-function historyTileTitle(record: WatchRecord): string {
-  const episode = record.episodeLabel?.trim();
-  if (episode) return episode;
-  return record.title?.trim() || record.domain || '未命名影片';
+function historyTileTitle(record: WatchRecord, resolvedTitle?: string): string {
+  return resolveDisplayTitle(record, resolvedTitle, '未命名影片');
 }
 
-function historyTileStatus(record: WatchRecord): string {
-  if (record.completed) return '已看完';
-  return `观看至 ${formatClock(record.positionMillis)}`;
+function historyTileStatus(record: WatchRecord, displayTitle: string): string {
+  const episode = record.episodeLabel?.trim() || '';
+  const showEp = episode && episode !== displayTitle ? `${episode}  ` : '';
+  if (record.completed) return `${showEp}已看完`;
+  return showEp ? `${showEp}${formatClock(record.positionMillis)}` : `观看至 ${formatClock(record.positionMillis)}`;
 }
 
 /**
@@ -82,6 +88,8 @@ export default function CinemaHomeView({
   featured,
   recent,
   posters,
+  titles,
+  onPosterError,
   activeDownloadCount = 0,
   offlineCount = 0,
   onResume,
@@ -103,8 +111,11 @@ export default function CinemaHomeView({
     ? Math.max(insets.bottom + 28, 36)
     : Math.max(insets.bottom + 112, 120);
 
-  const heroTitle = featured?.title?.trim() || '前往浏览器挑选影片';
-  const heroEpisode = featured?.episodeLabel?.trim() || '';
+  const heroTitle = featured
+    ? resolveDisplayTitle(featured, titles?.[featured.id], '未命名影片')
+    : '前往浏览器挑选影片';
+  const heroEpisodeRaw = featured?.episodeLabel?.trim() || '';
+  const heroEpisode = heroEpisodeRaw && heroEpisodeRaw !== heroTitle ? heroEpisodeRaw : '';
   const heroEyebrow = featured ? '继续观看' : '开始观看';
   const heroTime = featured
     ? featured.durationMillis > 0
@@ -115,18 +126,27 @@ export default function CinemaHomeView({
   const playSize = tablet ? 64 : 50;
 
   const [failedPosterUrls, setFailedPosterUrls] = useState<Record<string, true>>({});
-  const markPosterFailed = (url: string) => {
+  const retriedPosterRecordsRef = React.useRef<Set<string>>(new Set());
+  const handlePosterLoadError = (record: WatchRecord, url: string) => {
     setFailedPosterUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
+    if (onPosterError && !retriedPosterRecordsRef.current.has(record.id)) {
+      retriedPosterRecordsRef.current.add(record.id);
+      onPosterError(record);
+    }
   };
 
-  const heroRemotePoster = featured ? (featured.posterUrl || posters?.[featured.id] || '') : '';
-  const heroSource =
-    heroRemotePoster && !failedPosterUrls[heroRemotePoster]
-      ? {
-          uri: heroRemotePoster,
-          headers: buildPosterImageHeaders(featured?.episodePageUrl || featured?.pageUrl),
-        }
-      : cinemaHomePlaceholderAssets.hero;
+  const heroPageUrl = featured?.episodePageUrl || featured?.pageUrl;
+  const heroRemotePoster = featured
+    ? (posters?.[featured.id] ||
+      (isUsablePosterUrl(featured.posterUrl, heroPageUrl) ? featured.posterUrl! : ''))
+    : '';
+  const heroUseRemote = Boolean(heroRemotePoster && !failedPosterUrls[heroRemotePoster]);
+  const heroSource = heroUseRemote
+    ? {
+        uri: heroRemotePoster,
+        headers: buildPosterImageHeaders(heroPageUrl),
+      }
+    : cinemaHomePlaceholderAssets.hero;
 
   const heroCard = (
     <Pressable
@@ -145,10 +165,16 @@ export default function CinemaHomeView({
       ]}
     >
       <Image
+        key={heroUseRemote ? heroRemotePoster : 'hero-placeholder'}
         source={heroSource}
         contentFit="cover"
+        transition={180}
         style={StyleSheet.absoluteFill}
-        onError={heroRemotePoster ? () => markPosterFailed(heroRemotePoster) : undefined}
+        onError={
+          featured && heroUseRemote
+            ? () => handlePosterLoadError(featured, heroRemotePoster)
+            : undefined
+        }
       />
       <LinearGradient
         pointerEvents="none"
@@ -358,14 +384,19 @@ export default function CinemaHomeView({
           <View style={[styles.historyRow, { gap: geometry.historyGap }]}>
             {recent.slice(0, 3).map((item, idx) => {
               const fallbackThumb = cinemaHomePlaceholderAssets.thumbs[idx % 3]!;
-              const remotePoster = item.posterUrl || posters?.[item.id] || '';
-              const thumbSource =
-                remotePoster && !failedPosterUrls[remotePoster]
-                  ? {
-                      uri: remotePoster,
-                      headers: buildPosterImageHeaders(item.episodePageUrl || item.pageUrl),
-                    }
-                  : fallbackThumb;
+              const itemPageUrl = item.episodePageUrl || item.pageUrl;
+              const remotePoster =
+                posters?.[item.id] ||
+                (isUsablePosterUrl(item.posterUrl, itemPageUrl) ? item.posterUrl! : '');
+              const useRemote = Boolean(remotePoster && !failedPosterUrls[remotePoster]);
+              const thumbSource = useRemote
+                ? {
+                    uri: remotePoster,
+                    headers: buildPosterImageHeaders(itemPageUrl),
+                  }
+                : fallbackThumb;
+              const tileTitle = historyTileTitle(item, titles?.[item.id]);
+              const tileStatus = historyTileStatus(item, tileTitle);
               const ratio = progressRatio(item);
               return (
                 <Pressable
@@ -373,7 +404,7 @@ export default function CinemaHomeView({
                   testID={`cinema-home-history-item-${idx}`}
                   onPress={() => onResume(item)}
                   accessibilityRole="button"
-                  accessibilityLabel={`${historyTileTitle(item)} ${historyTileStatus(item)}`}
+                  accessibilityLabel={`${tileTitle} ${tileStatus}`}
                   style={({ pressed }) => [
                     styles.historyTile,
                     { width: geometry.historyWidth },
@@ -391,10 +422,14 @@ export default function CinemaHomeView({
                     ]}
                   >
                     <Image
+                      key={useRemote ? remotePoster : `thumb-placeholder-${idx}`}
                       source={thumbSource}
                       contentFit="cover"
+                      transition={180}
                       style={StyleSheet.absoluteFill}
-                      onError={remotePoster ? () => markPosterFailed(remotePoster) : undefined}
+                      onError={
+                        useRemote ? () => handlePosterLoadError(item, remotePoster) : undefined
+                      }
                     />
                     <View style={[styles.tileTrack, { backgroundColor: palette.progressTrack }]}>
                       <View
@@ -414,7 +449,7 @@ export default function CinemaHomeView({
                       { color: palette.primaryText },
                     ]}
                   >
-                    {historyTileTitle(item)}
+                    {tileTitle}
                   </Text>
                   <Text
                     numberOfLines={1}
@@ -424,7 +459,7 @@ export default function CinemaHomeView({
                       { color: palette.secondaryText },
                     ]}
                   >
-                    {historyTileStatus(item)}
+                    {tileStatus}
                   </Text>
                 </Pressable>
               );

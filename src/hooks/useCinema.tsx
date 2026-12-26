@@ -734,7 +734,9 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     lastGoodTimeRef.current = 0;
     setCurrentUrl(url);
     setIsLocalMedia(localFlag);
-    setCustomTitle(options?.title ?? null);
+    if (!keepEpisodes || options?.title !== undefined) {
+      setCustomTitle(options?.title ?? null);
+    }
     setIsMinimized(false);
     setIsSwitchingEpisode(false);
     if (sameSource) {

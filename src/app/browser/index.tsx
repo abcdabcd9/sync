@@ -16,8 +16,12 @@ import { useBrowserSession, useBrowserSettings } from '../../context/BrowserSess
 import { useCinema } from '../../hooks/useCinema';
 import { startOfflineDownload } from '../../services/cinema/offlineDownloadManager';
 import {
+  cleanWebMediaTitle,
+  getCachedWebTitle,
+  isPlaceholderMediaTitle,
   PAGE_POSTER_EXTRACT_SCRIPT,
-  rememberWebPoster,
+  rememberWebMediaMeta,
+  rememberWebTitle,
 } from '../../services/cinema/webPosterResolver';
 import { useAuth } from '../../hooks/useAuth';
 
@@ -268,7 +272,12 @@ export default function BrowserScreen() {
               resumeNavTaskIdRef.current !== task.taskId || isResumeTaskExpired(active)) return false;
           committedHandoffRef.current = task.taskId;
           updatePendingResumeStatus(task.taskId, RESUME_TASK_STATUS.MATCHED);
-          loadUrl(result.url, result.pageUrl || null);
+          const launchTitle =
+            getCachedWebTitle(result.pageUrl) ||
+            cleanWebMediaTitle(actualLoadedTitle.current) ||
+            (active?.title && !isPlaceholderMediaTitle(active.title) ? active.title.trim() : '') ||
+            null;
+          loadUrl(result.url, result.pageUrl || null, launchTitle ? { title: launchTitle } : undefined);
           return true;
         });
         return 'matched';
@@ -285,7 +294,7 @@ export default function BrowserScreen() {
       setResumeHandoff('failed');
       return 'none';
     },
-    [loadUrl, goCinema, updatePendingResumeStatus]
+    [loadUrl, goCinema, updatePendingResumeStatus, actualLoadedTitle]
   );
 
   // 🎬 嗅探命中回调（故障 B2）：必须定义在 useBrowserNavigation 之后，
@@ -421,7 +430,10 @@ export default function BrowserScreen() {
       runAdCleanup();
       // Only a successful native onLoad event is proof of page completion.
       const loadedUrl = nativeEvent?.url;
-      if (loadedUrl) recordLoadedPage(loadedUrl, nativeEvent?.title);
+      if (loadedUrl) {
+        recordLoadedPage(loadedUrl, nativeEvent?.title);
+        if (nativeEvent?.title) rememberWebTitle(loadedUrl, nativeEvent.title);
+      }
 
       // 🎬 自动续播嗅探（仅当存在有效待续播任务）
       const task = pendingResumeRef.current;
@@ -556,9 +568,12 @@ export default function BrowserScreen() {
           return;
         }
         if (data.type === 'PAGE_POSTER') {
-          rememberWebPoster(
+          rememberWebMediaMeta(
             typeof data.pageUrl === 'string' && data.pageUrl ? data.pageUrl : actualLoadedUrl.current,
-            data.url,
+            {
+              posterUrl: typeof data.url === 'string' ? data.url : undefined,
+              title: typeof data.title === 'string' ? data.title : undefined,
+            },
           );
           return;
         }
@@ -652,17 +667,23 @@ export default function BrowserScreen() {
           manualResumeTask = pendingResume;
         }
       }
+      const launchTitle =
+        getCachedWebTitle(pageUrl) ||
+        cleanWebMediaTitle(actualLoadedTitle.current) ||
+        (pendingResume?.title && !isPlaceholderMediaTitle(pendingResume.title) ? pendingResume.title.trim() : '') ||
+        null;
+      const launchOptions = launchTitle ? { title: launchTitle } : undefined;
       if (manualResumeTask) {
         goCinema(() => {
           const active = pendingResumeRef.current;
           if (!browserAliveRef.current || active?.taskId !== manualResumeTask.taskId || isResumeTaskExpired(active)) return false;
           committedHandoffRef.current = active.taskId;
           updatePendingResumeStatus(active.taskId, RESUME_TASK_STATUS.MATCHED);
-          loadUrl(target, pageUrl);
+          loadUrl(target, pageUrl, launchOptions);
           return true;
         });
       } else {
-        loadUrl(target, pageUrl);
+        loadUrl(target, pageUrl, launchOptions);
         goCinema();
       }
     },
@@ -691,7 +712,11 @@ export default function BrowserScreen() {
     haptic.medium();
     closePicker();
     const pageUrl = actualLoadedUrl.current || currentUrl || null;
-    const rawTitle = actualLoadedTitle.current?.trim() || null;
+    const rawTitle =
+      getCachedWebTitle(pageUrl) ||
+      cleanWebMediaTitle(actualLoadedTitle.current) ||
+      actualLoadedTitle.current?.trim() ||
+      null;
     void startOfflineDownload({
       ownerId: user.id,
       url,

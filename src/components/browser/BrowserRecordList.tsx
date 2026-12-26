@@ -93,6 +93,7 @@ interface BrowserRecordRowProps {
   subtitle: string;
   detail?: string;
   actionLabel?: string;
+  thumbnail?: ReactNode;
   onPress: () => void;
   onDelete: () => void;
   progress?: number;
@@ -101,53 +102,70 @@ interface BrowserRecordRowProps {
 }
 
 export function BrowserRecordRow({
-  colors, title, subtitle, detail, actionLabel, onPress, onDelete, progress, completed, tall = false,
+  colors, title, subtitle, detail, actionLabel, thumbnail, onPress, onDelete, progress, completed, tall = false,
 }: BrowserRecordRowProps) {
   const type = useSharedTypography();
   return (
     <View
       testID="browser-record-row"
-      style={[styles.row, { minHeight: tall ? browserChromeMetrics.watchRow.height : browserChromeMetrics.historyRow.height }]}
+      style={[
+        styles.row,
+        { minHeight: tall ? browserChromeMetrics.watchRow.height : browserChromeMetrics.historyRow.height },
+      ]}
     >
       <Pressable
         onPress={onPress}
         accessibilityRole="button"
         accessibilityLabel={actionLabel}
-        style={[styles.open, !title && styles.openSingleLine]}
+        style={[
+          styles.open,
+          !title && styles.openSingleLine,
+          thumbnail ? styles.openWithThumb : null,
+        ]}
       >
-        {title ? (
-          <Text style={[browserChromeType.recordTitle, type('500'), styles.title, { color: colors.primaryText }]} numberOfLines={1}>
-            {title}
-          </Text>
-        ) : null}
-        <View style={[styles.metaRow, tall && styles.watchMeta]}>
-          <Text
-            style={[
-              title ? browserChromeType.recordSubtitle : browserChromeType.recordTitle,
-              type('500'),
-              title ? styles.subtitle : styles.title,
-              { color: title ? colors.secondaryText : colors.primaryText },
-            ]}
-            numberOfLines={1}
-          >
-            {subtitle}
-          </Text>
-          {detail ? (
-            <Text style={[browserChromeType.recordSubtitle, type('500'), styles.detail, { color: colors.secondaryText }]} numberOfLines={1}>
-              {detail}
+        {thumbnail ? <View style={styles.thumbSlot}>{thumbnail}</View> : null}
+        <View style={styles.textCol}>
+          {title ? (
+            <Text style={[browserChromeType.recordTitle, type('500'), styles.title, { color: colors.primaryText }]} numberOfLines={1}>
+              {title}
             </Text>
           ) : null}
-        </View>
-        {progress !== undefined && (
-          <View testID="browser-watch-track" style={[styles.track, { backgroundColor: colors.divider }]}>
-            <View
-              style={[styles.trackFill, {
-                width: `${progress * 100}%`,
-                backgroundColor: completed ? colors.secondaryText : colors.accent,
-              }]}
-            />
+          <View style={[styles.metaRow, tall && styles.watchMeta, thumbnail ? styles.watchMetaWithThumb : null]}>
+            <Text
+              style={[
+                title ? browserChromeType.recordSubtitle : browserChromeType.recordTitle,
+                type('500'),
+                title ? styles.subtitle : styles.title,
+                { color: title ? colors.secondaryText : colors.primaryText },
+              ]}
+              numberOfLines={1}
+            >
+              {subtitle}
+            </Text>
+            {detail ? (
+              <Text style={[browserChromeType.recordSubtitle, type('500'), styles.detail, { color: colors.secondaryText }]} numberOfLines={1}>
+                {detail}
+              </Text>
+            ) : null}
           </View>
-        )}
+          {progress !== undefined && (
+            <View
+              testID="browser-watch-track"
+              style={[
+                styles.track,
+                thumbnail ? styles.trackWithThumb : null,
+                { backgroundColor: colors.divider },
+              ]}
+            >
+              <View
+                style={[styles.trackFill, {
+                  width: `${progress * 100}%`,
+                  backgroundColor: completed ? colors.secondaryText : colors.accent,
+                }]}
+              />
+            </View>
+          )}
+        </View>
       </Pressable>
       <Pressable
         onPress={onDelete}
@@ -174,12 +192,23 @@ const styles = StyleSheet.create({
   row: { paddingLeft: 18, paddingRight: 13, flexDirection: 'row', alignItems: 'stretch' },
   open: { flex: 1, minWidth: 0, paddingTop: 11 },
   openSingleLine: { paddingTop: 0, justifyContent: 'center' },
+  openWithThumb: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingTop: 11,
+    paddingBottom: 11,
+    gap: 12,
+  },
+  thumbSlot: { flexShrink: 0 },
+  textCol: { flex: 1, minWidth: 0 },
   title: { lineHeight: 19 },
   metaRow: { flexDirection: 'row', gap: 10, marginTop: 4, alignItems: 'center' },
   watchMeta: { justifyContent: 'space-between', marginTop: 5, marginRight: 27 },
+  watchMetaWithThumb: { marginRight: 10 },
   subtitle: { flexShrink: 1, lineHeight: 13 },
   detail: { lineHeight: 13, fontVariant: ['tabular-nums'] },
   delete: { minWidth: 44, marginLeft: 6, alignItems: 'center', justifyContent: 'center' },
   trackFill: { height: 3, borderRadius: 2 },
   track: { height: 3, borderRadius: 2, marginTop: 11, marginRight: 27, overflow: 'hidden' },
+  trackWithThumb: { marginRight: 10, marginTop: 10 },
 });

@@ -1499,6 +1499,7 @@ export function buildWatchMeta({
   // 🎬 可选：由调用方预先解析好的集数展示标签（useCinema 内解析）。
   //    提供时优先使用，避免调用方在组件体内引用 episodeList / currentEpisodeIndex。
   episodeLabel: presetLabel,
+  title: presetTitle,
   posterUrl,
 }: {
   currentUrl?: unknown;
@@ -1507,11 +1508,13 @@ export function buildWatchMeta({
   episodeList?: readonly (Pick<EpisodeItem, 'label'> & { title?: string })[] | null;
   currentEpisodeIndex?: number;
   episodeLabel?: unknown;
+  title?: unknown;
   posterUrl?: unknown;
 } = {}) {
   const list = Array.isArray(episodeList) ? episodeList : [];
   const idx = Number.isInteger(currentEpisodeIndex) ? currentEpisodeIndex! : -1;
   const epTitle = (idx >= 0 && list[idx]?.title) || '';
+  const explicitTitle = typeof presetTitle === 'string' ? presetTitle.trim() : '';
   const pageUrl = typeof episodePageUrl === 'string' ? episodePageUrl : '';
   const triple = parseEpisodeTriple(pageUrl);
 
@@ -1556,7 +1559,7 @@ export function buildWatchMeta({
     episodePageUrl: pageUrl,
     episodeId: triple ? triple.episodeId : 0,
     episodeTitle: epTitle,
-    title: epTitle,
+    title: explicitTitle || epTitle,
     episodeLabel,
     ...(safePoster ? { posterUrl: safePoster } : {}),
     pending,

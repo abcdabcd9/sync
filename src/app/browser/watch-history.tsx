@@ -1,7 +1,8 @@
 // --- START OF FILE src/app/browser/watch-history.tsx ---
 import type { WatchRecord } from '../../hooks/browser/watchHistoryLogic';
-import { useCallback } from 'react';
-import { Alert } from 'react-native';
+import { useCallback, useRef, useState } from 'react';
+import { Alert, StyleSheet, View } from 'react-native';
+import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useBrowserSession } from '../../context/BrowserSessionContext';
@@ -17,6 +18,13 @@ import {
   resolveResumeSeconds,
   shouldResume,
 } from '../../hooks/browser/watchHistoryLogic';
+import {
+  buildPosterImageHeaders,
+  isUsablePosterUrl,
+  resolveDisplayTitle,
+  useCinemaRecordMedia,
+} from '../../services/cinema/webPosterResolver';
+import { cinemaHomePlaceholderAssets } from '../../components/cinema/cinemaHomeAssets';
 import EmptyState from '../../components/ui/EmptyState';
 import SemanticIcon from '../../components/ui/SemanticIcon';
 import BrowserPageFrame from '../../components/browser/BrowserPageFrame';
@@ -30,16 +38,9 @@ import { haptic } from '../../constants/haptics';
  * 🎬 视频观看历史独立页（V1）
  *
  * 功能：
- *   - 列表展示：标题 / 域名 / 最后观看时间（精确到秒）/ 播放位置 / 总时长 / 进度条
+ *   - 列表展示：影片真实封面图 / 真实影视剧名 / 集数 / 播放位置 / 总时长 / 进度条
  *   - 点击续播：把「待续播任务」交给浏览器页（通过 BrowserSession 的 pendingUrl 通道）
  *   - 单条删除 / 一键清空
- *
- * 🔗 续播交接方式：
- *   本页不直接操作播放器（播放器在 CinemaProvider 中，且需要 WebView 上下文）。
- *   点击记录时把「原始播放页 URL」写入 pendingUrl 并回退到浏览器页；
- *   浏览器页消费 pendingUrl 时，会先检查是否存在待续播任务（见 browser/index.js）。
- *   ⚠️ 若记录没有可用播放页（仅有直链），则直接以直链作为 pendingUrl 交给浏览器，
- *      由浏览器导航层识别为直链视频并进入影院（与手动输入直链行为一致）。
  */
 export default function WatchHistoryScreen() {
   const { isDark } = useAppTheme();
@@ -51,20 +52,26 @@ export default function WatchHistoryScreen() {
     authEpoch
   );
   const { setPendingUrl, setPendingResume } = useBrowserSession();
+  const { posters, titles, retryRecordPoster } = useCinemaRecordMedia(watchList);
+
+  const [failedPosterUrls, setFailedPosterUrls] = useState<Record<string, true>>({});
+  const retriedPosterRecordsRef = useRef<Set<string>>(new Set());
+
+  const handlePosterError = useCallback(
+    (item: WatchRecord, url: string) => {
+      setFailedPosterUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
+      if (!retriedPosterRecordsRef.current.has(item.id)) {
+        retriedPosterRecordsRef.current.add(item.id);
+        retryRecordPoster(item);
+      }
+    },
+    [retryRecordPoster]
+  );
 
   // ▶ 点击记录：由 decideResume 决定「直接播放并 seek」还是「回原始页重新嗅探」
-  //    ⚠️ 绝不盲目选择第一个候选资源；无可用地址时明确提示。
-  //    🛡️ P0-2：decideResume 已改为「优先回原始播放页」——脱敏后的直链不再被视为
-  //       必然可用（签名参数已被剥离，直接播放大概率 403）。因此：
-  //         - 有 pageUrl → NAVIGATE_TO_PAGE（回原页重新嗅探，最可靠）
-  //         - 仅直链（无 pageUrl）→ PLAY_AND_SEEK 但标记 unverified，由影院页
-  //           在播放失败时回退（不无限等待，超时自动作废）
   const handleResume = useCallback(
     (item: WatchRecord, leaveHistory: () => void = () => router.back()) => {
       if (!item) return;
-      // 本页没有实时候选列表，因此 candidates 传空：
-      //   - 有 pageUrl → NAVIGATE_TO_PAGE（Case B，回原页重新嗅探）
-      //   - 仅有 mediaUrl → PLAY_AND_SEEK / PLAY_FROM_START（Case A，unverified）
       const decision = decideResume(item, []);
       if (decision.action === RESUME_ACTION.UNAVAILABLE) {
         Alert.alert('无法续播', '该记录缺少可用的播放地址，请重新搜索该视频。');
@@ -78,20 +85,20 @@ export default function WatchHistoryScreen() {
       }
       haptic.light();
       const seekSeconds = resolveResumeSeconds(item);
-      // The same validated page is used by both halves of the handoff.
+      const displayTitle = resolveDisplayTitle(item, titles[item.id], item.title || item.domain);
       setPendingResume({
         recordKey: item.recordKey || item.mediaKey,
         mediaKey: item.mediaKey,
         pageUrl: target,
         mediaUrl: item.mediaUrl,
         seekSeconds,
-        title: item.title,
+        title: displayTitle,
         episodeLabel: item.episodeLabel,
       });
       setPendingUrl(target);
       leaveHistory();
     },
-    [setPendingUrl, setPendingResume]
+    [setPendingUrl, setPendingResume, titles]
   );
 
   const handleDelete = useCallback(
@@ -110,7 +117,6 @@ export default function WatchHistoryScreen() {
     ]);
   }, [clearWatchHistory]);
 
-
   return (
     <BrowserPageFrame
       dark={isDark}
@@ -125,17 +131,49 @@ export default function WatchHistoryScreen() {
         keyExtractor={(item) => item.id}
         empty={<EmptyState iconView={<SemanticIcon name="cinema" size={48} color={colors.secondaryText} />} title="暂无观看记录" subtitle="在浏览器中播放视频后，会自动记录进度并支持续播" />}
         renderRow={(item) => {
-          const title = item.title || item.domain || '未知视频';
+          const title = resolveDisplayTitle(item, titles[item.id], '未知视频');
           const hasDuration = item.durationMillis > 0;
           const position = formatDuration(item.positionMillis);
           const action = shouldResume(item) ? '续播' : '重播';
+          const itemPageUrl = item.episodePageUrl || item.pageUrl;
+          const remotePoster =
+            posters[item.id] ||
+            (isUsablePosterUrl(item.posterUrl, itemPageUrl) ? item.posterUrl! : '');
+          const useRemote = Boolean(remotePoster && !failedPosterUrls[remotePoster]);
+          const fallbackIdx = Math.abs(item.id.charCodeAt(0) || 0) % 3;
+          const posterSource = useRemote
+            ? {
+                uri: remotePoster,
+                headers: buildPosterImageHeaders(itemPageUrl),
+              }
+            : cinemaHomePlaceholderAssets.thumbs[fallbackIdx]!;
+          const episodeLabel = item.episodeLabel?.trim() || '';
+          const subtitle =
+            (episodeLabel && episodeLabel !== title ? episodeLabel : '') ||
+            formatWatchTime(item.lastWatchedAt) ||
+            item.domain;
+
           return (
             <BrowserRecordRow
               colors={colors}
               title={title}
-              subtitle={item.episodeLabel || item.domain || formatWatchTime(item.lastWatchedAt)}
+              subtitle={subtitle}
               detail={hasDuration ? `${position} / ${formatDuration(item.durationMillis)}` : position}
               actionLabel={`${action} ${title}，${formatWatchTime(item.lastWatchedAt)}`}
+              thumbnail={
+                <View style={styles.coverWrap}>
+                  <Image
+                    key={useRemote ? remotePoster : `watch-cover-fallback-${item.id}`}
+                    source={posterSource}
+                    contentFit="cover"
+                    transition={180}
+                    style={StyleSheet.absoluteFill}
+                    onError={
+                      useRemote ? () => handlePosterError(item, remotePoster) : undefined
+                    }
+                  />
+                </View>
+              }
               onPress={() => handleResume(item, origin === 'cinema-home' ? () => router.replace('/browser') : undefined)}
               onDelete={() => handleDelete(item.id)}
               progress={hasDuration ? computeProgressRatio(item.positionMillis, item.durationMillis) : undefined}
@@ -148,3 +186,13 @@ export default function WatchHistoryScreen() {
     </BrowserPageFrame>
   );
 }
+
+const styles = StyleSheet.create({
+  coverWrap: {
+    width: 52,
+    height: 70,
+    borderRadius: 10,
+    overflow: 'hidden',
+    backgroundColor: '#242c3a',
+  },
+});

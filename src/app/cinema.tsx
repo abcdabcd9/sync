@@ -45,7 +45,11 @@ import type { ComponentRef } from 'react';
 import { useProfileCache } from '../hooks/profile/useProfileCache';
 import { useRoomMembers } from '../hooks/cinema/useRoomMembers';
 import { startOfflineDownload } from '../services/cinema/offlineDownloadManager';
-import { getCachedWebPoster } from '../services/cinema/webPosterResolver';
+import {
+  getCachedWebPoster,
+  isPlaceholderMediaTitle,
+  useWebMediaTitle,
+} from '../services/cinema/webPosterResolver';
 // 🎬 视频观看历史（V1）：播放进度采集 + 续播匹配
 import { useWatchHistory } from '../hooks/browser/useWatchHistory';
 import { useWatchProgressRecorder } from '../hooks/browser/useWatchProgressRecorder';
@@ -703,6 +707,13 @@ export default function CinemaScreen() {
   //    否则会把旧集进度写到新集身份上（旧集进度污染新集）。
   //    只有 loadUrl 把 mediaPageUrl 同步为新集播放页（身份一致）后才恢复记录。
   //    ⚠️ 旧集最后一次有效进度由 requestEpisode 在切集「之前」主动 flush 保留。
+  const resolvedWebTitle = useWebMediaTitle(episodePageUrl, isLocalMedia ? null : customTitle);
+  const usableCustomTitle =
+    customTitle && (isLocalMedia || !isPlaceholderMediaTitle(customTitle))
+      ? customTitle.trim()
+      : '';
+  const realShowTitle = isLocalMedia ? usableCustomTitle : (usableCustomTitle || resolvedWebTitle);
+
   const isSwitchTransition = mediaPageUrl === null;
   const { markCompleted, flush } = useWatchProgressRecorder({
     player,
@@ -713,6 +724,7 @@ export default function CinemaScreen() {
       episodePageUrl,
       mediaPageUrl,
       episodeLabel: currentEpisodeLabel,
+      title: realShowTitle,
       posterUrl: getCachedWebPoster(episodePageUrl || mediaPageUrl || ''),
     }),
     saveWatchRecord,
@@ -1821,7 +1833,7 @@ export default function CinemaScreen() {
   const moreMenuTextColor = popoverOnDark ? '#FFFFFF' : palette.textPrimary;
   const moreMenuMutedColor = popoverOnDark ? '#A1A1A6' : palette.textSecondary;
   const skipInputBg = popoverOnDark ? 'rgba(255,255,255,0.12)' : palette.background;
-  const mediaTitle = customTitle?.trim() || deriveMediaTitle(episodePageUrl);
+  const mediaTitle = realShowTitle || deriveMediaTitle(episodePageUrl);
   const introLabel = skipSettings.introEnabled ? formatSkipDuration(skipSettings.introSeconds) : undefined;
   const outroLabel = skipSettings.outroEnabled ? formatSkipDuration(skipSettings.outroSeconds) : undefined;
   const toggleDanmaku = () => { Haptics.selectionAsync(); setDanmakuEnabled(value => !value); };

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MOBILE_USER_AGENT } from '../../constants/browser';
 import {
@@ -7,15 +7,22 @@ import {
   type WatchRecord,
 } from '../../hooks/browser/watchHistoryLogic';
 
-// v3：升级为「播放页优先查同剧详情页（detail-pic）」+「动态解析 LazyImageLoader/resourceDomainChecker 图床域名」
-const POSTER_CACHE_KEY = '@cinema_web_posters_v3';
-const MAX_CACHE_ENTRIES = 160;
+// v4：统一缓存「真实剧照海报 + 真实影视剧名」，优先查询同剧详情页（detail-pic + detail-title），
+//     动态解析 LazyImageLoader/resourceDomainChecker 独立图床域名，并自动拦截旧缓存中失效的同域 /vod1/ 403 链接。
+const MEDIA_CACHE_KEY = '@cinema_web_media_v4';
+const MAX_CACHE_ENTRIES = 180;
 const FETCH_TIMEOUT_MS = 6500;
+const MAX_CONCURRENT_FETCHES = 4;
 
-let memoryCache: Record<string, string> = {};
+export interface CachedWebMediaMeta {
+  posterUrl?: string;
+  title?: string;
+}
+
+let memoryCache: Record<string, CachedWebMediaMeta> = {};
 let cacheLoaded = false;
 let cacheLoadPromise: Promise<void> | null = null;
-const inFlightByPage = new Map<string, Promise<string | null>>();
+const inFlightByPage = new Map<string, Promise<CachedWebMediaMeta>>();
 const resourceBaseCache = new Map<string, Promise<string>>();
 
 /**
@@ -24,6 +31,47 @@ const resourceBaseCache = new Map<string, Promise<string>>();
 const NON_POSTER_URL_RE =
   /(\.(svg|ico|gif)(\?|#|$))|((?:^|[\/._-])(logo|icon|icons|avatar|qrcode|erweima|empty|nopic|no[_-]?pic|none|blank|default|loading|load|box|appdown|download|kefu|service|tips|error|404|favicon|placeholder|btn|button|bg[_-]?|ad|ads|adv|advert)(?:$|[\/._-]))|(\/static\/(?:img|images|icon)\/)|(\/template\/[^/]+\/(?:img|images)\/)|(\/vod1\/app\/icons\/)/i;
 
+/** 站点防爬干扰字符（如 𝕜𝕜𝕪𝕤𝟘𝟙.𝕔𝕠𝕞 使用的 Unicode 数学粗体/花体字母数字） */
+const UNICODE_DECOY_RE = /[\u{1D400}-\u{1D7FF}]/u;
+
+/** 纯域名（含或不含 www./协议） */
+const BARE_DOMAIN_RE =
+  /^(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/.*)?$/i;
+
+/** 纯集数标签（如「第1集」「第 12 集」「EP01」「E02」） */
+const PURE_EPISODE_LABEL_RE =
+  /^(?:第\s*\d+\s*[集话話期季回]|EP?\s*\d+|更新至.*|全\d+[集话話期])$/i;
+
+/** 无效/泛化提示标题 */
+const GENERIC_INVALID_TITLE_RE =
+  /^(?:正在播放|未知视频|未命名影片|视频加载失败|加载中|加载失败|亲爱的用户|请安装\s*APP|切换线路|选集播放|好片推荐|相关推荐|猜你喜欢|立即播放|播放页|首页|404|not found|error|loading|about:blank)$/i;
+
+/** 常见影视站点后缀与观看描述词（用于从 <title> 中剥离站点名，保留真实剧名） */
+const SITE_SUFFIX_SEGMENT_RE =
+  /^(?:可可影视|可可电影|策驰影院|星空影院|达达兔|人人影视|人人美剧|低端影视|奈飞工厂|茶杯狐|厂长资源|片库|泥视频|欧乐影院|独播库|哔哩哔哩|bilibili|爱奇艺|腾讯视频|优酷|芒果TV|搜狐视频|乐视视频|西瓜视频|韩剧TV|樱花动漫|风车动漫|AGE动漫|.*(?:影视|影院|电影网|电视剧网|动漫网|视频网|在线观看|在线播放|免费观看|免费在线|高清免费|高清在线|全集免费|高清完整版|手机免费|最新免费|官方|官网|kkys|kekys|vod).*)$/i;
+
+/** 尾部冗余清晰度 / 集数标签（跟在空格或分隔符后且前面已有真实片名时剥离） */
+const TRAILING_NOISE_RE =
+  /(?:[\s\-_—–|]+(?:第\s*\d+\s*[集话話期]|EP?\s*\d+|HD(?:中字|国语|粤语|英语)?|BD(?:中字|国语)?|TC(?:抢先版|清晰版)?|TS(?:抢先版)?|1080P|720P|4K|蓝光|超清|高清|完整版|未删减版|全集|免费观看|在线观看|在线播放))+$/i;
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : '';
+    });
+}
+
 function isLikelyPosterUrl(url: string): boolean {
   if (!url || !/^https?:\/\//i.test(url)) return false;
   if (NON_POSTER_URL_RE.test(url)) return false;
@@ -31,17 +79,136 @@ function isLikelyPosterUrl(url: string): boolean {
 }
 
 /**
- * 注入到内置浏览器 WebView 的真实剧照/海报提取脚本：
+ * 判断一条海报 URL 是否可直接使用：
+ * 拦截非海报占位图，以及像 `https://www.kkys20.com/vod1/vod/cover/...` 这类
+ * 未经 `resourceDomainChecker` 重写到独立图床、直连会返回 HTTP 403 的同源 `/vod1/` 路径。
+ */
+export function isUsablePosterUrl(
+  posterUrl: string | null | undefined,
+  pageUrl?: string | null,
+): boolean {
+  const safe = sanitizePosterUrl(posterUrl);
+  if (!safe || !isLikelyPosterUrl(safe)) return false;
+  try {
+    const posterParsed = new URL(safe);
+    if (/^\/vod\d*\//i.test(posterParsed.pathname)) {
+      const posterHost = posterParsed.hostname.toLowerCase().replace(/^www\./, '');
+      if (pageUrl) {
+        const pageHost = new URL(pageUrl).hostname.toLowerCase().replace(/^www\./, '');
+        if (posterHost === pageHost) return false;
+      }
+      if (/kkys|kekys/i.test(posterHost)) return false;
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 清洗从网页 `<title>` / `og:title` / `.detail-pic img[alt]` / `.detail-title` 提取的影视剧名：
+ * - 剔除站点防爬花体域名（如 `𝕜𝕜𝕪𝕤𝟘𝟙.𝕔𝕠𝕞`）与纯域名；
+ * - 剥离「-高清免费在线观看-可可影视」等站点后缀与尾部冗余集数；
+ * - 无效标题返回空串。
+ */
+export function cleanWebMediaTitle(rawTitle: string | null | undefined): string {
+  if (typeof rawTitle !== 'string') return '';
+  let text = decodeHtmlEntities(rawTitle).replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  if (UNICODE_DECOY_RE.test(text)) return '';
+  if (BARE_DOMAIN_RE.test(text)) return '';
+
+  // 按常见站点标题分隔符切段，剥离尾部站点名 / 观看描述词
+  const segments = text.split(/\s*(?:[-—–|_·]|——)\s*/).map((s) => s.trim()).filter(Boolean);
+  if (segments.length > 1) {
+    const kept: string[] = [];
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i]!;
+      if (i > 0 && (SITE_SUFFIX_SEGMENT_RE.test(seg) || BARE_DOMAIN_RE.test(seg))) {
+        break;
+      }
+      if (i === 0 && BARE_DOMAIN_RE.test(seg)) continue;
+      kept.push(seg);
+    }
+    if (kept.length > 0) {
+      text = kept.join('-');
+    }
+  }
+
+  // 剥离外层书名号（如《狂飙》→ 狂飙）与尾部重复集数/清晰度词
+  text = text.replace(/^[《〈「【\[]+/, '').replace(/[》〉」】\]]+$/, '').trim();
+  const strippedNoise = text.replace(TRAILING_NOISE_RE, '').trim();
+  if (strippedNoise.length >= 1) {
+    text = strippedNoise;
+  }
+  text = text.replace(/^[《〈「【\[]+/, '').replace(/[》〉」】\]]+$/, '').trim();
+
+  if (!text || text.length > 60) return '';
+  if (UNICODE_DECOY_RE.test(text)) return '';
+  if (BARE_DOMAIN_RE.test(text)) return '';
+  if (PURE_EPISODE_LABEL_RE.test(text)) return '';
+  if (GENERIC_INVALID_TITLE_RE.test(text)) return '';
+  if (SITE_SUFFIX_SEGMENT_RE.test(text)) return '';
+  return text;
+}
+
+/**
+ * 判断标题是否为域名 / 集数 / 空值等占位文案（需要用抓取到的真实剧名替换）。
+ */
+export function isPlaceholderMediaTitle(
+  title: string | null | undefined,
+  domain?: string | null,
+  episodeLabel?: string | null,
+): boolean {
+  const trimmed = (title || '').trim();
+  if (!trimmed) return true;
+  if (UNICODE_DECOY_RE.test(trimmed)) return true;
+  if (BARE_DOMAIN_RE.test(trimmed)) return true;
+  if (PURE_EPISODE_LABEL_RE.test(trimmed)) return true;
+  if (GENERIC_INVALID_TITLE_RE.test(trimmed)) return true;
+  const normTitle = trimmed.toLowerCase().replace(/^www\./, '');
+  const normDomain = (domain || '').trim().toLowerCase().replace(/^www\./, '');
+  if (normDomain && normTitle === normDomain) return true;
+  if (episodeLabel && trimmed === episodeLabel.trim()) return true;
+  return false;
+}
+
+/**
+ * 为观看记录选择最终展示的影视剧名：
+ * 优先使用真实非占位剧名；若旧记录存的是域名（kkys20.com）或纯集数（第1集），自动替换为真实解析出的剧名。
+ */
+export function resolveDisplayTitle(
+  record: Pick<WatchRecord, 'title' | 'domain' | 'episodeLabel'> | null | undefined,
+  resolvedTitle?: string | null,
+  fallback = '未命名影片',
+): string {
+  const cleanResolved = cleanWebMediaTitle(resolvedTitle);
+  const rawRecordTitle = record?.title?.trim() || '';
+  if (
+    rawRecordTitle &&
+    !isPlaceholderMediaTitle(rawRecordTitle, record?.domain, record?.episodeLabel)
+  ) {
+    return rawRecordTitle;
+  }
+  if (cleanResolved) return cleanResolved;
+  if (rawRecordTitle) return rawRecordTitle;
+  if (record?.episodeLabel?.trim()) return record.episodeLabel.trim();
+  if (record?.domain?.trim()) return record.domain.trim();
+  return fallback;
+}
+
+/**
+ * 注入到内置浏览器 WebView 的真实剧照 + 剧名提取脚本：
  * - 延迟 400ms 等待站点 LazyImageLoader 把相对路径替换成真实图床完整 URL；
- * - 优先 og:image / twitter:image / .detail-pic img / <video poster>；
- * - 在 /play/ 播放页上仅采信明确匹配本片（detail-pic / og:image / alt 命中片名）的封面，
- *   避免误抓底部「相关推荐」里的其他影片封面。
+ * - 同时提取海报 URL 与真实影视剧名（`.detail-pic img[alt]` / `.detail-title` / `og:title` / `document.title`），
+ *   跳过站点防爬花体文字和隐藏节点。
  */
 export const PAGE_POSTER_EXTRACT_SCRIPT = `
 (function(){
   setTimeout(function(){
     try {
       var BAD = /(\\.(svg|ico|gif)(\\?|#|$))|((?:^|[\\/._-])(logo|icon|icons|avatar|qrcode|erweima|empty|nopic|no[_-]?pic|none|blank|default|loading|load|box|appdown|download|kefu|service|tips|error|404|favicon|placeholder|btn|button|bg[_-]?|ad|ads|adv|advert)(?:$|[\\/._-]))|(\\/static\\/(?:img|images|icon)\\/)|(\\/template\\/[^/]+\\/(?:img|images)\\/)|(\\/vod1\\/app\\/icons\\/)/i;
+      var BARE_DOMAIN = /^(?:https?:\\/\\/)?(?:www\\.)?[a-z0-9-]+(?:\\.[a-z0-9-]+)+(?:\\/.*)?$/i;
       function abs(u) {
         if (!u || typeof u !== 'string') return '';
         var s = u.trim().replace(/^['"]|['"]$/g, '');
@@ -53,6 +220,36 @@ export const PAGE_POSTER_EXTRACT_SCRIPT = `
           return resolved;
         } catch (e) { return ''; }
       }
+      function pickVisibleTitle(el) {
+        if (!el) return '';
+        try {
+          var cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return '';
+        } catch (e) {}
+        var t = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (!t || t.length > 60 || BARE_DOMAIN.test(t)) return '';
+        if (/[\\uD835]/.test(t)) return '';
+        return t;
+      }
+      var titleFound = '';
+      var ogTitle = document.querySelector('meta[property="og:title"], meta[name="og:title"]');
+      if (ogTitle) titleFound = (ogTitle.getAttribute('content') || '').trim();
+      var detailImg = document.querySelector('.detail-pic img, [class*="detail-pic"] img, .module-info-poster img');
+      if (!titleFound && detailImg) {
+        var altTitle = (detailImg.getAttribute('alt') || detailImg.getAttribute('title') || '').trim();
+        if (altTitle && !BARE_DOMAIN.test(altTitle)) titleFound = altTitle;
+      }
+      if (!titleFound) {
+        var titleNodes = document.querySelectorAll('.detail-title a, .detail-title strong, .module-info-heading h1, .vod-title, .play-title, h1');
+        for (var ti = 0; ti < titleNodes.length && !titleFound; ti++) {
+          var candidate = pickVisibleTitle(titleNodes[ti]);
+          if (candidate) titleFound = candidate;
+        }
+      }
+      if (!titleFound && document.title) {
+        titleFound = document.title.trim();
+      }
+
       var found = '';
       var metas = [
         'meta[property="og:image"]',
@@ -66,17 +263,14 @@ export const PAGE_POSTER_EXTRACT_SCRIPT = `
         var el = document.querySelector(metas[i]);
         if (el) found = abs(el.getAttribute('content') || el.getAttribute('href') || '');
       }
-      if (!found) {
-        var detailImg = document.querySelector('.detail-pic img, [class*="detail-pic"] img, .module-item-pic img');
-        if (detailImg) {
-          found = abs(
-            detailImg.currentSrc ||
-            detailImg.getAttribute('src') ||
-            detailImg.getAttribute('data-original') ||
-            detailImg.getAttribute('data-src') ||
-            ''
-          );
-        }
+      if (!found && detailImg) {
+        found = abs(
+          detailImg.currentSrc ||
+          detailImg.getAttribute('src') ||
+          detailImg.getAttribute('data-original') ||
+          detailImg.getAttribute('data-src') ||
+          ''
+        );
       }
       if (!found) {
         var vids = document.querySelectorAll('video[poster]');
@@ -86,7 +280,7 @@ export const PAGE_POSTER_EXTRACT_SCRIPT = `
       }
       if (!found) {
         var isPlayPage = /\\/play\\//i.test(location.pathname || '');
-        var titleTokens = (document.title || '').split(/[\\s\\-_—|《》【】\\[\\]()（）]+/).filter(function(t){ return t && t.length >= 2; }).slice(0, 3);
+        var titleTokens = (titleFound || document.title || '').split(/[\\s\\-_—|《》【】\\[\\]()（）]+/).filter(function(t){ return t && t.length >= 2; }).slice(0, 3);
         var bestScore = 0;
         var nodes = document.querySelectorAll('img, a[data-original], div[data-original], [style*="background-image"]');
         for (var k = 0; k < nodes.length; k++) {
@@ -121,10 +315,11 @@ export const PAGE_POSTER_EXTRACT_SCRIPT = `
           }
         }
       }
-      if (found && window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+      if ((found || titleFound) && window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
         window.ReactNativeWebView.postMessage(JSON.stringify({
           type: 'PAGE_POSTER',
           url: found,
+          title: titleFound,
           pageUrl: location.href
         }));
       }
@@ -145,7 +340,7 @@ function normalizePageLookupKey(pageUrl: string): string {
   }
 }
 
-function buildShowLookupKey(pageUrl: string): string {
+export function buildShowLookupKey(pageUrl: string): string {
   if (!pageUrl) return '';
   const triple = parseEpisodeTriple(pageUrl);
   if (triple?.vodId) {
@@ -171,18 +366,30 @@ function buildShowLookupKey(pageUrl: string): string {
 async function ensureCacheLoaded(): Promise<void> {
   if (cacheLoaded) return;
   if (!cacheLoadPromise) {
-    cacheLoadPromise = AsyncStorage.getItem(POSTER_CACHE_KEY)
+    cacheLoadPromise = AsyncStorage.getItem(MEDIA_CACHE_KEY)
       .then((raw) => {
         if (raw) {
           const parsed = JSON.parse(raw);
           if (parsed && typeof parsed === 'object') {
-            const clean: Record<string, string> = {};
+            const clean: Record<string, CachedWebMediaMeta> = {};
             for (const [k, v] of Object.entries(parsed)) {
-              if (typeof v === 'string' && isLikelyPosterUrl(v)) {
-                clean[k] = v;
+              if (!v || typeof v !== 'object') continue;
+              const rec = v as CachedWebMediaMeta;
+              const posterUrl =
+                typeof rec.posterUrl === 'string' && isUsablePosterUrl(rec.posterUrl)
+                  ? rec.posterUrl
+                  : undefined;
+              const title =
+                typeof rec.title === 'string' ? cleanWebMediaTitle(rec.title) || undefined : undefined;
+              if (posterUrl || title) {
+                clean[k] = { ...(posterUrl ? { posterUrl } : {}), ...(title ? { title } : {}) };
               }
             }
-            memoryCache = { ...clean, ...memoryCache };
+            const merged: Record<string, CachedWebMediaMeta> = { ...clean };
+            for (const [k, v] of Object.entries(memoryCache)) {
+              merged[k] = { ...merged[k], ...v };
+            }
+            memoryCache = merged;
           }
         }
       })
@@ -197,47 +404,92 @@ async function ensureCacheLoaded(): Promise<void> {
 function persistCacheSoon(): void {
   const keys = Object.keys(memoryCache);
   if (keys.length > MAX_CACHE_ENTRIES) {
-    const trimmed: Record<string, string> = {};
+    const trimmed: Record<string, CachedWebMediaMeta> = {};
     for (const k of keys.slice(keys.length - MAX_CACHE_ENTRIES)) {
       trimmed[k] = memoryCache[k]!;
     }
     memoryCache = trimmed;
   }
-  AsyncStorage.setItem(POSTER_CACHE_KEY, JSON.stringify(memoryCache)).catch(() => {});
+  AsyncStorage.setItem(MEDIA_CACHE_KEY, JSON.stringify(memoryCache)).catch(() => {});
+}
+
+export function rememberWebMediaMeta(
+  pageUrl: string | null | undefined,
+  meta: { posterUrl?: string | null; title?: string | null },
+): CachedWebMediaMeta {
+  if (!pageUrl) return {};
+  const safePoster =
+    meta.posterUrl && isUsablePosterUrl(meta.posterUrl, pageUrl)
+      ? sanitizePosterUrl(meta.posterUrl)
+      : '';
+  const safeTitle = cleanWebMediaTitle(meta.title);
+  if (!safePoster && !safeTitle) return {};
+
+  const pageKey = normalizePageLookupKey(pageUrl);
+  const showKey = buildShowLookupKey(pageUrl);
+  let changed = false;
+
+  for (const key of [pageKey, showKey]) {
+    if (!key) continue;
+    const prev = memoryCache[key] || {};
+    const next: CachedWebMediaMeta = {
+      ...(prev.posterUrl ? { posterUrl: prev.posterUrl } : {}),
+      ...(prev.title ? { title: prev.title } : {}),
+    };
+    if (safePoster && next.posterUrl !== safePoster) {
+      next.posterUrl = safePoster;
+      changed = true;
+    }
+    if (safeTitle && next.title !== safeTitle) {
+      next.title = safeTitle;
+      changed = true;
+    }
+    memoryCache[key] = next;
+  }
+
+  if (changed) persistCacheSoon();
+  return {
+    ...(safePoster ? { posterUrl: safePoster } : {}),
+    ...(safeTitle ? { title: safeTitle } : {}),
+  };
 }
 
 export function rememberWebPoster(
   pageUrl: string | null | undefined,
   posterUrl: string | null | undefined,
 ): string {
-  const safePoster = sanitizePosterUrl(posterUrl);
-  if (!safePoster || !isLikelyPosterUrl(safePoster) || !pageUrl) return '';
+  return rememberWebMediaMeta(pageUrl, { posterUrl }).posterUrl || '';
+}
+
+export function rememberWebTitle(
+  pageUrl: string | null | undefined,
+  rawTitle: string | null | undefined,
+): string {
+  return rememberWebMediaMeta(pageUrl, { title: rawTitle }).title || '';
+}
+
+export function getCachedWebMediaMeta(pageUrl: string | null | undefined): CachedWebMediaMeta {
+  if (!pageUrl) return {};
   const pageKey = normalizePageLookupKey(pageUrl);
   const showKey = buildShowLookupKey(pageUrl);
-  let changed = false;
-  if (pageKey && memoryCache[pageKey] !== safePoster) {
-    memoryCache[pageKey] = safePoster;
-    changed = true;
-  }
-  if (showKey && memoryCache[showKey] !== safePoster) {
-    memoryCache[showKey] = safePoster;
-    changed = true;
-  }
-  if (changed) persistCacheSoon();
-  return safePoster;
+  const pageHit = pageKey ? memoryCache[pageKey] : undefined;
+  const showHit = showKey ? memoryCache[showKey] : undefined;
+  const posterUrl =
+    (pageHit?.posterUrl && isUsablePosterUrl(pageHit.posterUrl, pageUrl) ? pageHit.posterUrl : '') ||
+    (showHit?.posterUrl && isUsablePosterUrl(showHit.posterUrl, pageUrl) ? showHit.posterUrl : '');
+  const title = cleanWebMediaTitle(pageHit?.title) || cleanWebMediaTitle(showHit?.title) || '';
+  return {
+    ...(posterUrl ? { posterUrl } : {}),
+    ...(title ? { title } : {}),
+  };
 }
 
 export function getCachedWebPoster(pageUrl: string | null | undefined): string {
-  if (!pageUrl) return '';
-  const pageKey = normalizePageLookupKey(pageUrl);
-  if (pageKey && memoryCache[pageKey] && isLikelyPosterUrl(memoryCache[pageKey]!)) {
-    return memoryCache[pageKey]!;
-  }
-  const showKey = buildShowLookupKey(pageUrl);
-  if (showKey && memoryCache[showKey] && isLikelyPosterUrl(memoryCache[showKey]!)) {
-    return memoryCache[showKey]!;
-  }
-  return '';
+  return getCachedWebMediaMeta(pageUrl).posterUrl || '';
+}
+
+export function getCachedWebTitle(pageUrl: string | null | undefined): string {
+  return getCachedWebMediaMeta(pageUrl).title || '';
 }
 
 function resolveCandidateUrl(raw: string | undefined, baseUrl: string, resourceBase?: string): string {
@@ -253,7 +505,7 @@ function resolveCandidateUrl(raw: string | undefined, baseUrl: string, resourceB
   try {
     const resolved = new URL(cleaned, effectiveBase).href;
     const safe = sanitizePosterUrl(resolved);
-    return isLikelyPosterUrl(safe) ? safe : '';
+    return isUsablePosterUrl(safe, baseUrl) ? safe : '';
   } catch {
     return '';
   }
@@ -263,6 +515,10 @@ function readAttr(tag: string, attrName: string): string {
   const re = new RegExp(`\\b${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
   const m = re.exec(tag);
   return (m?.[1] ?? m?.[2] ?? '').trim();
+}
+
+function stripTags(htmlFragment: string): string {
+  return htmlFragment.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function extractTitleTokens(title: string | undefined): string[] {
@@ -279,7 +535,8 @@ function extractTitleTokens(title: string | undefined): string[] {
  * `resourceDomainChecker.js` 把 `/vod1/vod/cover/...` 拼到 `https://vres.xxx.com`）。
  */
 async function discoverResourceBaseUrl(html: string): Promise<string> {
-  const loaderMatch = /<script[^>]+src=["'](https?:\/\/[^"']+\/)LazyImageLoader[^"']*\.js[^"']*["']/i.exec(html);
+  const loaderMatch =
+    /<script[^>]+src=["'](https?:\/\/[^"']+\/)LazyImageLoader[^"']*\.js[^"']*["']/i.exec(html);
   if (!loaderMatch?.[1]) return '';
   const scriptDir = loaderMatch[1];
   const cachedPromise = resourceBaseCache.get(scriptDir);
@@ -302,7 +559,6 @@ async function discoverResourceBaseUrl(html: string): Promise<string> {
         .map((m) => m[1]!)
         .filter(Boolean);
       if (urls.length === 0) return '';
-      // 优先选择带正规 HTTPS 域名的图床（非纯 IP）
       const domainHost = urls.find((u) => !/^https?:\/\/\d+\.\d+\.\d+\.\d+/i.test(u));
       return domainHost || urls[0]!;
     } catch {
@@ -314,6 +570,60 @@ async function discoverResourceBaseUrl(html: string): Promise<string> {
 
   resourceBaseCache.set(scriptDir, task);
   return task;
+}
+
+function extractTitleFromHtml(html: string): string {
+  if (!html) return '';
+
+  // 1. OpenGraph / Twitter Card 标题
+  const ogPatterns = [
+    /<meta[^>]+(?:property|name)=["'](?:og:title|twitter:title)["'][^>]+content=["']([^"']+)["']/i,
+    /<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:title|twitter:title)["']/i,
+  ];
+  for (const re of ogPatterns) {
+    const cleaned = cleanWebMediaTitle(re.exec(html)?.[1]);
+    if (cleaned) return cleaned;
+  }
+
+  // 2. 主海报容器的 img[alt]（如 kkys20 详情页 <div class="detail-pic"><img alt="狂飙2023" ...>）
+  const detailPicBlock =
+    /<div[^>]+class=["'][^"']*\b(?:detail-pic|vod-pic|poster-pic|module-info-poster)\b[^"']*["'][^>]*>([\s\S]{0,600}?)<\/div>/i.exec(
+      html,
+    );
+  if (detailPicBlock?.[1]) {
+    const imgTag = /<img\b[^>]*>/i.exec(detailPicBlock[1])?.[0] || '';
+    if (imgTag) {
+      const fromAlt = cleanWebMediaTitle(readAttr(imgTag, 'alt') || readAttr(imgTag, 'title'));
+      if (fromAlt) return fromAlt;
+    }
+  }
+
+  // 3. 明确的剧集标题容器（跳过站点防爬花体文字和隐藏节点）
+  const titleContainerRe =
+    /<div[^>]+class=["'][^"']*\b(?:detail-title|module-info-heading|vod-title|play-title)\b[^"']*["'][^>]*>([\s\S]{0,500}?)<\/div>/gi;
+  let containerMatch: RegExpExecArray | null;
+  while ((containerMatch = titleContainerRe.exec(html)) !== null) {
+    const inner = containerMatch[1] || '';
+    const subTags = inner.matchAll(/<(?:a|strong|h1|h2|span)\b[^>]*>([\s\S]{1,160}?)<\/(?:a|strong|h1|h2|span)>/gi);
+    for (const sub of subTags) {
+      if (/display\s*:\s*none/i.test(sub[0])) continue;
+      const cleaned = cleanWebMediaTitle(stripTags(sub[1] || ''));
+      if (cleaned) return cleaned;
+    }
+    const whole = cleanWebMediaTitle(stripTags(inner));
+    if (whole) return whole;
+  }
+
+  // 4. <h1>
+  const h1Match = /<h1\b[^>]*>([\s\S]{1,160}?)<\/h1>/i.exec(html);
+  if (h1Match?.[1]) {
+    const cleaned = cleanWebMediaTitle(stripTags(h1Match[1]));
+    if (cleaned) return cleaned;
+  }
+
+  // 5. <title>（自动剥离「-高清免费在线观看-可可影视」等站点后缀）
+  const titleTag = /<title[^>]*>([\s\S]{1,220}?)<\/title>/i.exec(html)?.[1] || '';
+  return cleanWebMediaTitle(titleTag);
 }
 
 function extractPosterFromHtml(
@@ -430,8 +740,7 @@ function buildCandidatePages(targetPage: string): { url: string; isPlayPage: boo
   const pathLower = targetPage.toLowerCase();
   const isPlay = pathLower.includes('/play/');
 
-  // 对 /play/<vodId>-<src>-<ep>.html 优先拉取同剧详情页（详情页必然含主影片 detail-pic 海报，
-  // 而播放页通常只有播放器 + 底部其他影片的「相关推荐」）。
+  // 对 /play/<vodId>-<src>-<ep>.html 优先拉取同剧详情页（详情页必然含主影片 detail-pic 海报与准确剧名）
   if (isPlay && triple?.vodId) {
     try {
       const origin = new URL(targetPage).origin;
@@ -444,11 +753,11 @@ function buildCandidatePages(targetPage: string): { url: string; isPlayPage: boo
   return pages;
 }
 
-async function fetchHtmlPoster(
+async function fetchHtmlMediaMeta(
   pageUrl: string,
-  title: string | undefined,
+  hintTitle: string | undefined,
   isPlayPage: boolean,
-): Promise<string> {
+): Promise<CachedWebMediaMeta> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
@@ -467,12 +776,23 @@ async function fetchHtmlPoster(
         'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
       },
     });
-    if (!res.ok) return '';
-    const html = (await res.text()).slice(0, 260_000);
+    if (!res.ok) return {};
+    const html = (await res.text()).slice(0, 1_200_000);
+    const title = extractTitleFromHtml(html);
     const resourceBase = await discoverResourceBaseUrl(html);
-    return extractPosterFromHtml(html, res.url || pageUrl, title, resourceBase, isPlayPage);
+    const posterUrl = extractPosterFromHtml(
+      html,
+      res.url || pageUrl,
+      title || hintTitle,
+      resourceBase,
+      isPlayPage,
+    );
+    return {
+      ...(posterUrl ? { posterUrl } : {}),
+      ...(title ? { title } : {}),
+    };
   } catch {
-    return '';
+    return {};
   } finally {
     clearTimeout(timer);
   }
@@ -490,33 +810,45 @@ export function buildPosterImageHeaders(pageUrl: string | null | undefined): Rec
   return headers;
 }
 
-export async function resolveWebPosterForRecord(record: WatchRecord): Promise<string | null> {
-  if (record.posterUrl) {
-    const safe = sanitizePosterUrl(record.posterUrl);
-    if (safe && isLikelyPosterUrl(safe)) return safe;
-  }
+export async function resolveWebMediaForPage(
+  targetPage: string | null | undefined,
+  options?: { hintTitle?: string; forceRefresh?: boolean },
+): Promise<CachedWebMediaMeta> {
+  if (!targetPage || !/^https?:\/\//i.test(targetPage)) return {};
   await ensureCacheLoaded();
-  const targetPage = record.episodePageUrl || record.pageUrl || '';
-  if (!targetPage || !/^https?:\/\//i.test(targetPage)) return null;
 
-  const cached = getCachedWebPoster(targetPage);
-  if (cached) return cached;
+  const cached = getCachedWebMediaMeta(targetPage);
+  if (!options?.forceRefresh && cached.posterUrl && cached.title) {
+    return cached;
+  }
 
-  const lookupKey = normalizePageLookupKey(targetPage);
-  const existingPromise = inFlightByPage.get(lookupKey);
-  if (existingPromise) return existingPromise;
+  const lookupKey = buildShowLookupKey(targetPage) || normalizePageLookupKey(targetPage);
+  if (!options?.forceRefresh) {
+    const existingPromise = inFlightByPage.get(lookupKey);
+    if (existingPromise) return existingPromise;
+  }
 
-  const task = (async (): Promise<string | null> => {
+  const task = (async (): Promise<CachedWebMediaMeta> => {
     try {
+      const merged: CachedWebMediaMeta = {
+        ...(!options?.forceRefresh && cached.posterUrl ? { posterUrl: cached.posterUrl } : {}),
+        ...(cached.title ? { title: cached.title } : {}),
+      };
       const candidatePages = buildCandidatePages(targetPage);
       for (const candidate of candidatePages) {
-        const extracted = await fetchHtmlPoster(candidate.url, record.title, candidate.isPlayPage);
-        if (extracted) {
-          rememberWebPoster(targetPage, extracted);
-          return extracted;
-        }
+        if (merged.posterUrl && merged.title) break;
+        const extracted = await fetchHtmlMediaMeta(
+          candidate.url,
+          merged.title || options?.hintTitle,
+          candidate.isPlayPage,
+        );
+        if (!merged.posterUrl && extracted.posterUrl) merged.posterUrl = extracted.posterUrl;
+        if (!merged.title && extracted.title) merged.title = extracted.title;
       }
-      return null;
+      if (merged.posterUrl || merged.title) {
+        rememberWebMediaMeta(targetPage, merged);
+      }
+      return merged;
     } finally {
       inFlightByPage.delete(lookupKey);
     }
@@ -526,17 +858,38 @@ export async function resolveWebPosterForRecord(record: WatchRecord): Promise<st
   return task;
 }
 
+export async function resolveWebPosterForRecord(
+  record: WatchRecord,
+  options?: { forceRefresh?: boolean },
+): Promise<string | null> {
+  const targetPage = record.episodePageUrl || record.pageUrl || '';
+  if (!options?.forceRefresh && isUsablePosterUrl(record.posterUrl, targetPage)) {
+    return sanitizePosterUrl(record.posterUrl);
+  }
+  const meta = await resolveWebMediaForPage(targetPage, {
+    hintTitle: record.title,
+    forceRefresh: options?.forceRefresh,
+  });
+  return meta.posterUrl || null;
+}
+
 /**
- * 为影院主页「继续观看」与「观看历史」批量解析真实网页封面图（缓存优先 + 按需轻量抓取）。
+ * 批量解析观看记录的「真实网页封面 + 真实影视剧名」：
+ * - 按剧集（showKey）合并请求，同一部剧的多集只发一次网络请求；
+ * - 并发上限 4，兼顾影院首页与完整观看历史页的速度与稳定性；
+ * - 提供 retryRecordPoster 供图片加载失败时自动绕过旧链接重试。
  */
-export function useCinemaRecordPosters(
-  records: readonly (WatchRecord | undefined)[],
-): Record<string, string> {
+export function useCinemaRecordMedia(records: readonly (WatchRecord | undefined)[]): {
+  posters: Record<string, string>;
+  titles: Record<string, string>;
+  retryRecordPoster: (record: WatchRecord) => void;
+} {
   const [posters, setPosters] = useState<Record<string, string>>({});
+  const [titles, setTitles] = useState<Record<string, string>>({});
 
   const signature = records
     .filter((r): r is WatchRecord => Boolean(r))
-    .map((r) => `${r.id}:${r.posterUrl || ''}:${r.episodePageUrl || r.pageUrl || ''}`)
+    .map((r) => `${r.id}:${r.title || ''}:${r.posterUrl || ''}:${r.episodePageUrl || r.pageUrl || ''}`)
     .join('|');
 
   useEffect(() => {
@@ -548,36 +901,96 @@ export function useCinemaRecordPosters(
       await ensureCacheLoaded();
       if (cancelled) return;
 
-      const immediate: Record<string, string> = {};
-      const missing: WatchRecord[] = [];
+      const immediatePosters: Record<string, string> = {};
+      const immediateTitles: Record<string, string> = {};
+      const groupsToFetch = new Map<string, { targetPage: string; hintTitle?: string; recs: WatchRecord[] }>();
+
       for (const rec of valid) {
-        const direct = sanitizePosterUrl(rec.posterUrl);
-        if (direct && isLikelyPosterUrl(direct)) {
-          immediate[rec.id] = direct;
-          continue;
+        const targetPage = rec.episodePageUrl || rec.pageUrl || '';
+        const cached = getCachedWebMediaMeta(targetPage);
+
+        const usablePoster =
+          cached.posterUrl ||
+          (isUsablePosterUrl(rec.posterUrl, targetPage) ? sanitizePosterUrl(rec.posterUrl) : '');
+        if (usablePoster) {
+          immediatePosters[rec.id] = usablePoster;
         }
-        const hit = getCachedWebPoster(rec.episodePageUrl || rec.pageUrl);
-        if (hit) {
-          immediate[rec.id] = hit;
-        } else {
-          missing.push(rec);
+
+        const needTitle = isPlaceholderMediaTitle(rec.title, rec.domain, rec.episodeLabel);
+        if (cached.title) {
+          immediateTitles[rec.id] = cached.title;
         }
-      }
 
-      if (Object.keys(immediate).length > 0 && !cancelled) {
-        setPosters((prev) => ({ ...prev, ...immediate }));
-      }
-
-      if (missing.length === 0) return;
-
-      await Promise.all(
-        missing.map(async (rec) => {
-          const resolved = await resolveWebPosterForRecord(rec);
-          if (resolved && !cancelled) {
-            setPosters((prev) => (prev[rec.id] === resolved ? prev : { ...prev, [rec.id]: resolved }));
+        const missingPoster = !usablePoster;
+        const missingTitle = needTitle && !cached.title;
+        if ((missingPoster || missingTitle) && targetPage && /^https?:\/\//i.test(targetPage)) {
+          const groupKey = buildShowLookupKey(targetPage) || normalizePageLookupKey(targetPage);
+          const existing = groupsToFetch.get(groupKey);
+          if (existing) {
+            existing.recs.push(rec);
+          } else {
+            groupsToFetch.set(groupKey, {
+              targetPage,
+              hintTitle: needTitle ? undefined : rec.title,
+              recs: [rec],
+            });
           }
-        }),
-      );
+        }
+      }
+
+      if (!cancelled) {
+        if (Object.keys(immediatePosters).length > 0) {
+          setPosters((prev) => ({ ...prev, ...immediatePosters }));
+        }
+        if (Object.keys(immediateTitles).length > 0) {
+          setTitles((prev) => ({ ...prev, ...immediateTitles }));
+        }
+      }
+
+      if (groupsToFetch.size === 0) return;
+
+      const queue = Array.from(groupsToFetch.values());
+      const workerCount = Math.min(MAX_CONCURRENT_FETCHES, queue.length);
+      let cursor = 0;
+
+      const runWorker = async () => {
+        while (cursor < queue.length && !cancelled) {
+          const batch = queue[cursor++];
+          if (!batch) break;
+          const resolved = await resolveWebMediaForPage(batch.targetPage, {
+            hintTitle: batch.hintTitle,
+          });
+          if (cancelled) return;
+          if (resolved.posterUrl) {
+            setPosters((prev) => {
+              let changed = false;
+              const next = { ...prev };
+              for (const rec of batch.recs) {
+                if (next[rec.id] !== resolved.posterUrl) {
+                  next[rec.id] = resolved.posterUrl!;
+                  changed = true;
+                }
+              }
+              return changed ? next : prev;
+            });
+          }
+          if (resolved.title) {
+            setTitles((prev) => {
+              let changed = false;
+              const next = { ...prev };
+              for (const rec of batch.recs) {
+                if (next[rec.id] !== resolved.title) {
+                  next[rec.id] = resolved.title!;
+                  changed = true;
+                }
+              }
+              return changed ? next : prev;
+            });
+          }
+        }
+      };
+
+      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
     })();
 
     return () => {
@@ -586,5 +999,80 @@ export function useCinemaRecordPosters(
     // eslint-disable-next-line react-hooks/exhaustive-deps -- signature captures all relevant record fields
   }, [signature]);
 
-  return posters;
+  const retryRecordPoster = useCallback((record: WatchRecord) => {
+    const targetPage = record.episodePageUrl || record.pageUrl || '';
+    if (!targetPage || !/^https?:\/\//i.test(targetPage)) return;
+    void resolveWebMediaForPage(targetPage, {
+      hintTitle: record.title,
+      forceRefresh: true,
+    }).then((resolved) => {
+      if (resolved.posterUrl) {
+        setPosters((prev) =>
+          prev[record.id] === resolved.posterUrl ? prev : { ...prev, [record.id]: resolved.posterUrl! },
+        );
+      }
+      if (resolved.title) {
+        setTitles((prev) =>
+          prev[record.id] === resolved.title ? prev : { ...prev, [record.id]: resolved.title! },
+        );
+      }
+    });
+  }, []);
+
+  return { posters, titles, retryRecordPoster };
+}
+
+/**
+ * 兼容旧接口：仅返回封面图映射。
+ */
+export function useCinemaRecordPosters(
+  records: readonly (WatchRecord | undefined)[],
+): Record<string, string> {
+  return useCinemaRecordMedia(records).posters;
+}
+
+/**
+ * 为放映厅（普通播放器 / 全屏播放器 / 选集抽屉）实时解析真实影视剧名，
+ * 替代 `kkys20.com` 等站点域名。
+ */
+export function useWebMediaTitle(
+  pageUrl: string | null | undefined,
+  customTitle?: string | null,
+): string {
+  const cleanCustom =
+    customTitle && !isPlaceholderMediaTitle(customTitle) ? cleanWebMediaTitle(customTitle) || customTitle.trim() : '';
+
+  const [resolvedByPage, setResolvedByPage] = useState<{ page: string; title: string }>({
+    page: pageUrl || '',
+    title: cleanCustom || getCachedWebTitle(pageUrl),
+  });
+
+  useEffect(() => {
+    if (cleanCustom) return undefined;
+    if (!pageUrl || !/^https?:\/\//i.test(pageUrl)) return undefined;
+
+    let cancelled = false;
+    void (async () => {
+      await ensureCacheLoaded();
+      if (cancelled) return;
+      const hit = getCachedWebTitle(pageUrl);
+      if (hit) {
+        setResolvedByPage({ page: pageUrl, title: hit });
+        return;
+      }
+      const meta = await resolveWebMediaForPage(pageUrl);
+      if (!cancelled && meta.title) {
+        setResolvedByPage({ page: pageUrl, title: meta.title });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pageUrl, cleanCustom]);
+
+  if (cleanCustom) return cleanCustom;
+  if (!pageUrl) return '';
+  if (resolvedByPage.page === pageUrl && resolvedByPage.title) return resolvedByPage.title;
+  return getCachedWebTitle(pageUrl);
 }
