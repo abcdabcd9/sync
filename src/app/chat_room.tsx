@@ -37,7 +37,9 @@ export default function ChatRoomScreen() {
   const { isDark } = useAppTheme();
   const chatTheme = isDark ? chatColors.dark : chatColors.light;
   const router = useRouter();
-  const { targetId, targetName } = useLocalSearchParams<Partial<ChatRoomParams>>();
+  const { targetId, targetName, locLat, locLng, locLabel } = useLocalSearchParams<
+    Partial<ChatRoomParams> & { locLat?: string; locLng?: string; locLabel?: string }
+  >();
 
   // 标题自我修复：路由参数无效时，按 targetId 反查 profiles 拿真实昵称
   const [fetchedTitle, setFetchedTitle] = useState<{ id: string; name: string } | null>(null);
@@ -85,6 +87,11 @@ export default function ChatRoomScreen() {
         targetId={targetId!}
         targetName={displayName}
         isTabletMode={false}
+        pendingLocation={
+          locLat && locLng
+            ? { lat: locLat, lng: locLng, label: locLabel || `${locLat}, ${locLng}` }
+            : null
+        }
         onBack={() => router.back()}
       />
     </View>

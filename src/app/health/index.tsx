@@ -31,6 +31,17 @@ import {
 } from '../../components/health/healthDesign';
 
 const MEALS = ['早餐', '午餐', '晚餐'] as const;
+const SHARING_LABELS: Record<string, string> = {
+  water: '饮水',
+  diet: '饮食',
+  activity: '活动',
+  sleep: '睡眠',
+  body: '身体测量',
+  mental: '心理健康',
+  habits: '生活习惯',
+  medication: '用药',
+  cycle: '经期管理',
+};
 type HealthSegment = 'summary' | 'sharing' | 'browse';
 
 interface SparkBarProps {
@@ -109,6 +120,7 @@ export default function HealthDetailScreen() {
   const [sharedGoalModal, setSharedGoalModal] = useState<HealthModalKind>(null);
   const [todayLabel] = useState(() => formatHealthDateLabel(new Date()));
   const [summaryPrefs, setSummaryPrefs] = useState<Record<string, boolean> | null>(null);
+  const [sharingPrefs, setSharingPrefs] = useState<Record<string, boolean>>({ water: true, diet: true });
 
   useFocusEffect(
     useCallback(() => {
@@ -116,8 +128,12 @@ export default function HealthDetailScreen() {
       AsyncStorage.getItem(`@health_v2_prefs_${user?.id || 'guest'}`)
         .then((raw) => {
           if (cancelled || !raw) return;
-          const parsed = JSON.parse(raw) as { summaryItems?: Record<string, boolean> };
+          const parsed = JSON.parse(raw) as {
+            summaryItems?: Record<string, boolean>;
+            sharingPerms?: Record<string, boolean>;
+          };
           if (parsed?.summaryItems) setSummaryPrefs(parsed.summaryItems);
+          if (parsed?.sharingPerms) setSharingPrefs(parsed.sharingPerms);
         })
         .catch(() => {});
       return () => {
@@ -125,6 +141,15 @@ export default function HealthDetailScreen() {
       };
     }, [user?.id]),
   );
+
+  const enabledSharingNames = Object.entries(sharingPrefs)
+    .filter(([, enabled]) => Boolean(enabled))
+    .map(([key]) => SHARING_LABELS[key])
+    .filter((x): x is string => Boolean(x));
+  const sharingSummaryText =
+    enabledSharingNames.length > 0
+      ? `已向搭子共享 ${enabledSharingNames.length} 项（${enabledSharingNames.join('、')}）`
+      : '当前未向搭子共享任何健康数据';
 
   const safeMaxWater = Math.max(1, maxWater || 2000);
   const waterRatio = Math.min(1, Math.max(0, waterAmount / safeMaxWater));
@@ -663,7 +688,7 @@ export default function HealthDetailScreen() {
                         { color: palette.secondaryText },
                       ]}
                     >
-                      已向搭子共享 2 项（饮水、三餐打卡）
+                      {sharingSummaryText}
                     </Text>
                     <View style={[styles.shareDivider, { backgroundColor: palette.separator }]} />
                     <Pressable

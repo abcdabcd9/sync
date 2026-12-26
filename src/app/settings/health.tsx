@@ -6,6 +6,7 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -13,8 +14,10 @@ import {
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Clipboard from 'expo-clipboard';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useHealthData } from '../../hooks/useHealthData';
+import { useHealthV2Store } from '../../hooks/health/useHealthV2Store';
 import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
@@ -102,8 +105,9 @@ export default function HealthSettingsScreen() {
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const { user } = useAuth()!;
-  const { maxWater, updateMaxWater, motto, updateMotto, mealGuides, updateMealGuide, resetToday } =
+  const { waterAmount, maxWater, updateMaxWater, motto, updateMotto, mealsStatus, mealGuides, updateMealGuide, streakDays, resetToday } =
     useHealthData()!;
+  const { data: v2Data } = useHealthV2Store(user?.id);
 
   const prefsKey = `@health_v2_prefs_${user?.id || 'guest'}`;
   const [prefs, setPrefs] = useState<HealthPrefsState>(DEFAULT_HEALTH_PREFS);
@@ -628,16 +632,54 @@ export default function HealthSettingsScreen() {
                       { borderBottomWidth: 1, borderBottomColor: palette.separator },
                       pressed && styles.pressed,
                     ]}
-                    onPress={() => {
+                    onPress={async () => {
                       haptic.light();
-                      Alert.alert('导出健康数据', '健康数据 JSON / CSV 导出功能正在接入中，当前数据已安全保存在本机与云端。');
+                      const payload = {
+                        exportedAt: new Date().toISOString(),
+                        water: { todayMl: waterAmount, goalMl: maxWater },
+                        meals: mealsStatus,
+                        streakDays,
+                        activity: {
+                          steps: v2Data.steps,
+                          stepGoal: v2Data.stepGoal,
+                          distanceKm: v2Data.distanceKm,
+                          activeMinutes: v2Data.activeMinutes,
+                        },
+                        sleep: {
+                          hours: v2Data.sleepHours,
+                          minutes: v2Data.sleepMinutes,
+                          goalHours: v2Data.sleepGoalHours,
+                          bedTime: v2Data.bedTime,
+                          wakeTime: v2Data.wakeTime,
+                        },
+                        body: { heightCm: v2Data.heightCm, weightKg: v2Data.weightKg },
+                        mental: { latestMood: v2Data.mood, note: v2Data.moodNote },
+                        habits: v2Data.habits,
+                        medPlans: v2Data.medPlans,
+                        cycle: {
+                          startLabel: v2Data.cycleStartLabel,
+                          daysLogged: v2Data.cycleDaysLogged,
+                          symptoms: v2Data.cycleSymptoms,
+                        },
+                        sharedGoals: v2Data.sharedGoals,
+                      };
+                      const serialized = JSON.stringify(payload, null, 2);
+                      try {
+                        await Share.share({
+                          title: 'Sync 健康数据导出',
+                          message: serialized,
+                        });
+                      } catch {
+                        await Clipboard.setStringAsync(serialized);
+                        Alert.alert('已复制到剪贴板', '健康数据 JSON 已复制到剪贴板，可粘贴保存。');
+                      }
                     }}
                   >
                     <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
                       导出健康数据
                     </Text>
-                    <Text style={[profileType.rowValue, font('400'), { color: palette.secondaryText }]}>
-                      敬请期待
+                    <Text style={[profileType.rowValue, font('500'), { color: palette.accent }]}>
+                      导出 JSON
                     </Text>
                   </Pressable>
                   <Pressable

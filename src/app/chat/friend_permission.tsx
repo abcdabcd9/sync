@@ -1,9 +1,11 @@
 import type { FriendPermissionParams } from '../../types/navigation';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
+import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors, chatType } from '../../components/chat/chatDesign';
@@ -11,17 +13,17 @@ import SemanticIcon from '../../components/ui/SemanticIcon';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 
 // params: id, nickname
-// 朋友权限（L3 独立页）
+// 朋友权限（L3 独立页，按当前账号 + 好友 ID 持久化到 AsyncStorage）
 const PERMISSIONS = [
   {
     key: 'all',
-    label: '聊天、朋友圈、微信运动等',
-    desc: '对方可以看到你的朋友圈与运动数据',
+    label: '聊天、动态、健康数据等',
+    desc: '对方可以看到你的动态与已授权的健康状态',
   },
   {
     key: 'chat',
     label: '仅聊天',
-    desc: '对方只能与你聊天，看不到朋友圈与运动数据',
+    desc: '对方只能与你聊天，看不到动态与健康数据',
   },
 ] as const;
 
@@ -29,14 +31,30 @@ export default function FriendPermissionScreen() {
   const { isDark } = useAppTheme();
   const palette = isDark ? chatColors.dark : chatColors.light;
   const font = useSharedTypography();
-  const { nickname } = useLocalSearchParams<Partial<FriendPermissionParams>>();
+  const { user } = useAuth()!;
+  const { id, nickname } = useLocalSearchParams<Partial<FriendPermissionParams> & { id?: string }>();
 
-  // 本地选择（权限字段尚未落到数据库，先做交互闭环）
+  const storageKey = `@friend_permission_${user?.id || 'guest'}_${id || 'default'}`;
   const [selected, setSelected] = useState<string>('all');
+
+  useEffect(() => {
+    let cancelled = false;
+    AsyncStorage.getItem(storageKey)
+      .then((val) => {
+        if (!cancelled && (val === 'all' || val === 'chat')) {
+          setSelected(val);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [storageKey]);
 
   const handlePick = (key: string) => {
     haptic.selection();
     setSelected(key);
+    AsyncStorage.setItem(storageKey, key).catch(() => {});
     haptic.success();
   };
 
@@ -76,7 +94,7 @@ export default function FriendPermissionScreen() {
         })}
       </View>
       <Text style={[chatType.rowSubtitle, font('400'), styles.footerText, { color: palette.secondaryText }]}>
-        修改权限不会通知对方。
+        修改权限已自动保存，不会通知对方。
       </Text>
     </ChatSubPageFrame>
   );

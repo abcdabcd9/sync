@@ -27,6 +27,7 @@ import { useMediaUpload, uploadToSupabase } from '../hooks/chat/useMediaUpload';
 import { useAudioRecorder } from '../hooks/chat/useAudioRecorder';
 import { useChatPrefs } from '../hooks/chat/useChatPrefs';
 import { useChatFavorites } from '../hooks/chat/useChatFavorites';
+import { useAppSettings } from '../hooks/useAppSettings';
 import { getSignedUrl, toStoragePath } from '../hooks/chat/useSignedMediaUrl';
 import { downloadToSandbox, isLocalUri, normalizeFileUri, persistMedia, resolveLocalMedia } from '../services/mediaCache';
 import { sendPushNotification } from '../services/pushService';
@@ -96,10 +97,11 @@ interface ChatRoomInnerProps {
   targetId: string;
   targetName?: string | null;
   isTabletMode?: boolean;
+  pendingLocation?: { lat: string; lng: string; label: string } | null;
   onBack?: () => void;
 }
 
-export default function ChatRoomInner({ targetId, targetName, isTabletMode = false, onBack }: ChatRoomInnerProps) {
+export default function ChatRoomInner({ targetId, targetName, isTabletMode = false, pendingLocation = null, onBack }: ChatRoomInnerProps) {
   const { colors: palette, isDark } = useAppTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -133,10 +135,12 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   }, []);
   const { startRecord, stopAndSendRecord, cancelRecord, stopRecordForTranscribe, audioRecorder } = useAudioRecorder({ targetId, user, saveAndSend, patchMessage });
 
-  // ===== 会话偏好（背景） + 收藏 =====
+  // ===== 会话偏好（背景） + 全局聊天偏好 + 收藏 =====
   const prefs = useChatPrefs(user);
   const favorites = useChatFavorites(user);
-  const backgroundKey = prefs.getBackground(targetId);
+  const { settings: appSettings } = useAppSettings();
+  const perChatBg = prefs.getBackground(targetId);
+  const backgroundKey = perChatBg !== 'default' ? perChatBg : appSettings.chatBackground;
   const chatBackgroundColor = backgroundKey === 'light'
     ? '#F2F2F7'
     : backgroundKey === 'dark'
@@ -179,6 +183,17 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     }
     sendPushNotification(targetId, '', text, { type: 'chat', targetId: user!.id });
   }, [user, targetId, saveAndSend, patchMessage]);
+
+  // 📍 位置分享页回传：消费一次性 pendingLocation，发出位置消息并防止重复发送
+  const sentLocationKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!pendingLocation || !user?.id || !targetId) return;
+    const key = `${targetId}|${pendingLocation.lat}|${pendingLocation.lng}|${pendingLocation.label}`;
+    if (sentLocationKeyRef.current === key) return;
+    sentLocationKeyRef.current = key;
+    const text = `[位置] ${pendingLocation.label} (${pendingLocation.lat}, ${pendingLocation.lng})`;
+    void handleSendText(text);
+  }, [pendingLocation, user?.id, targetId, handleSendText]);
 
   // ❗ 点击红色感叹号重发：幂等重发（先查后插，绝不覆盖云端已有消息）
   // 说明：authenticated 角色对 messages 表只有部分列的 UPDATE 权限，
@@ -439,7 +454,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
           playsInSilentMode: true,
           shouldPlayInBackground: true,
           interruptionMode: 'mixWithOthers',
-          shouldRouteThroughEarpiece: false,
+          shouldRouteThroughEarpiece: Boolean(appSettings.earpieceMode),
         });
       }
     } catch (e) {
@@ -474,7 +489,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         if (cinemaPlayer && !cinemaPlayer.playing) cinemaPlayer.play();
       }, 250);
     }
-  }, [globalAudioPlayer, playingAudioId, cinemaPlayer]);
+  }, [globalAudioPlayer, playingAudioId, cinemaPlayer, appSettings.earpieceMode]);
 
   useEffect(() => {
     if (!globalAudioPlayer || !playingAudioId) return undefined;
@@ -502,7 +517,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       }
     }, 60);
     return () => clearInterval(interval);
-  }, [globalAudioPlayer, playingAudioId, cinemaPlayer]);
+  }, [globalAudioPlayer, playingAudioId, cinemaPlayer, appSettings.earpieceMode]);
 
   const handleAudioFinish = useCallback(() => {
     setPlayingAudioId(null);
