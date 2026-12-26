@@ -8,6 +8,7 @@ import {
   Text,
   View,
   useWindowDimensions,
+  type GestureResponderHandlers,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
@@ -84,6 +85,12 @@ export interface CinemaOrdinaryPlayerProps {
   onVideoLongPressStart?: () => void;
   onVideoLongPressEnd?: () => void;
   onVideoLongPressCancel?: () => void;
+  /** 统一播放器全套手势处理器（双击播放/暂停、横滑快进、左亮度、右音量、右侧长按 2×） */
+  videoPanHandlers?: GestureResponderHandlers;
+  /** 视频画幅尺寸回传，供手势处理器按画幅比例计算灵敏度 */
+  onVideoSurfaceLayout?: (layout: { width: number; height: number }) => void;
+  /** 画面手势进行中临时锁定外层页面滚动，防止上下调节亮度/音量时页面跟着滚动 */
+  videoGestureLockScroll?: boolean;
   blurTarget?: RefObject<ComponentRef<typeof View> | null>;
   style?: StyleProp<ViewStyle>;
 }
@@ -149,6 +156,9 @@ export default function CinemaOrdinaryPlayer({
   onVideoLongPressStart,
   onVideoLongPressEnd,
   onVideoLongPressCancel,
+  videoPanHandlers,
+  onVideoSurfaceLayout,
+  videoGestureLockScroll = false,
   blurTarget,
   style,
 }: CinemaOrdinaryPlayerProps) {
@@ -182,8 +192,16 @@ export default function CinemaOrdinaryPlayer({
   const trackPageX = React.useRef(0);
   const scrubGrantedRef = React.useRef(false);
   const videoWidthRef = React.useRef(0);
+  const pageScrollRef = React.useRef<ComponentRef<typeof ScrollView>>(null);
+  // 触摸落在画幅内时同步锁定外层 ScrollView（零延迟，防止首帧竖向滑动被页面滚动抢走）
+  const lockPageScroll = React.useCallback((locked: boolean) => {
+    try {
+      pageScrollRef.current?.setNativeProps({ scrollEnabled: !locked });
+    } catch {}
+  }, []);
 
   const [controlsOpacity] = React.useState(() => new Animated.Value(controlsVisible ? 1 : 0));
+  const [bottomBarOpacity] = React.useState(() => new Animated.Value(controlsVisible || scrubbing ? 1 : 0));
   React.useEffect(() => {
     Animated.timing(controlsOpacity, {
       toValue: controlsVisible ? 1 : 0,
@@ -191,6 +209,18 @@ export default function CinemaOrdinaryPlayer({
       useNativeDriver: true,
     }).start();
   }, [controlsVisible, controlsOpacity]);
+  React.useEffect(() => {
+    if (scrubbing) {
+      bottomBarOpacity.stopAnimation();
+      bottomBarOpacity.setValue(1);
+      return;
+    }
+    Animated.timing(bottomBarOpacity, {
+      toValue: controlsVisible ? 1 : 0,
+      duration: controlsVisible ? 180 : 220,
+      useNativeDriver: true,
+    }).start();
+  }, [scrubbing, controlsVisible, bottomBarOpacity]);
 
   // 视频右侧 40% 长按临时 2×
   const longPressTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -268,7 +298,9 @@ export default function CinemaOrdinaryPlayer({
         },
       ]}
       onLayout={(event) => {
-        videoWidthRef.current = event.nativeEvent.layout.width;
+        const { width, height } = event.nativeEvent.layout;
+        videoWidthRef.current = width;
+        onVideoSurfaceLayout?.({ width, height });
       }}
     >
       {player ? (
@@ -281,64 +313,69 @@ export default function CinemaOrdinaryPlayer({
         />
       ) : null}
 
-      {/* 全幅点按切换控制层 + 右侧 40% 长按 2× */}
-      <View
-        style={StyleSheet.absoluteFill}
-        onStartShouldSetResponder={() => true}
-        onMoveShouldSetResponder={() => false}
-        onResponderGrant={({ nativeEvent }) => {
-          longPressActive.current = false;
-          gestureMoved.current = false;
-          gestureOrigin.current = { x: nativeEvent.pageX, y: nativeEvent.pageY };
-          clearLongPressTimer();
-          const inRightZone = nativeEvent.locationX >= videoWidthRef.current * 0.6;
-          if (!inRightZone) return;
-          longPressTimer.current = setTimeout(() => {
-            longPressActive.current = true;
-            onVideoLongPressStart?.();
-          }, 250);
-        }}
-        onResponderMove={({ nativeEvent }) => {
-          if (longPressActive.current) return;
-          if (
-            Math.abs(nativeEvent.pageX - gestureOrigin.current.x) > 10 ||
-            Math.abs(nativeEvent.pageY - gestureOrigin.current.y) > 10
-          ) {
-            gestureMoved.current = true;
+      {/* 全幅手势层：优先接入与全屏一致的统一手势（单击/双击/横滑快进/左亮度/右音量/右侧长按 2×） */}
+      {videoPanHandlers ? (
+        <View
+          style={StyleSheet.absoluteFill}
+          onTouchStart={() => lockPageScroll(true)}
+          onTouchEnd={() => lockPageScroll(false)}
+          onTouchCancel={() => lockPageScroll(false)}
+          {...videoPanHandlers}
+        />
+      ) : (
+        <View
+          style={StyleSheet.absoluteFill}
+          onStartShouldSetResponder={() => true}
+          onMoveShouldSetResponder={() => false}
+          onResponderGrant={({ nativeEvent }) => {
+            longPressActive.current = false;
+            gestureMoved.current = false;
+            gestureOrigin.current = { x: nativeEvent.pageX, y: nativeEvent.pageY };
             clearLongPressTimer();
-          }
-        }}
-        onResponderRelease={() => {
-          clearLongPressTimer();
-          if (longPressActive.current) {
-            longPressActive.current = false;
-            onVideoLongPressEnd?.();
-          } else if (!gestureMoved.current) {
-            onVideoTap?.();
-          }
-        }}
-        onResponderTerminate={() => {
-          clearLongPressTimer();
-          if (longPressActive.current) {
-            longPressActive.current = false;
-            onVideoLongPressCancel?.();
-          }
-        }}
-      />
+            const inRightZone = nativeEvent.locationX >= videoWidthRef.current * 0.6;
+            if (!inRightZone) return;
+            longPressTimer.current = setTimeout(() => {
+              longPressActive.current = true;
+              onVideoLongPressStart?.();
+            }, 250);
+          }}
+          onResponderMove={({ nativeEvent }) => {
+            if (longPressActive.current) return;
+            if (
+              Math.abs(nativeEvent.pageX - gestureOrigin.current.x) > 10 ||
+              Math.abs(nativeEvent.pageY - gestureOrigin.current.y) > 10
+            ) {
+              gestureMoved.current = true;
+              clearLongPressTimer();
+            }
+          }}
+          onResponderRelease={() => {
+            clearLongPressTimer();
+            if (longPressActive.current) {
+              longPressActive.current = false;
+              onVideoLongPressEnd?.();
+            } else if (!gestureMoved.current) {
+              onVideoTap?.();
+            }
+          }}
+          onResponderTerminate={() => {
+            clearLongPressTimer();
+            if (longPressActive.current) {
+              longPressActive.current = false;
+              onVideoLongPressCancel?.();
+            }
+          }}
+        />
+      )}
 
       {videoOverlay}
 
-      <Animated.View
-        pointerEvents={controlsVisible ? 'box-none' : 'none'}
-        style={[StyleSheet.absoluteFill, styles.controlsLayer, { opacity: controlsOpacity }]}
-      >
-        <LinearGradient
-          pointerEvents="none"
-          colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.62)']}
-          style={styles.videoScrim}
-        />
-
-        <View pointerEvents="box-none" style={styles.centerPlayWrap}>
+      {/* 中央播放/暂停按钮（仅在控制层显示且非拖动快进态时显现，避免遮挡 16:9 预览小方框） */}
+      {!scrubbing && (
+        <Animated.View
+          pointerEvents={controlsVisible ? 'box-none' : 'none'}
+          style={[styles.centerPlayWrap, { opacity: controlsOpacity }]}
+        >
           <Pressable
             onPress={onTogglePlay}
             accessibilityRole="button"
@@ -355,7 +392,23 @@ export default function CinemaOrdinaryPlayer({
           >
             <SemanticIcon name={playing ? 'pause' : 'play'} size={22} color="#ffffff" />
           </Pressable>
-        </View>
+        </Animated.View>
+      )}
+
+      {/* 底部进度条与时间层：控制层隐藏时横滑快进也会以 scrubOnly 样式即时浮现进度条与小方框预览 */}
+      <Animated.View
+        pointerEvents={controlsVisible || scrubbing ? 'box-none' : 'none'}
+        style={[
+          StyleSheet.absoluteFill,
+          styles.controlsLayer,
+          { opacity: bottomBarOpacity },
+        ]}
+      >
+        <LinearGradient
+          pointerEvents="none"
+          colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.62)']}
+          style={styles.videoScrim}
+        />
 
         <View style={styles.videoBottom}>
           <Text style={[styles.videoTime, type('500')]}>
@@ -756,6 +809,8 @@ export default function CinemaOrdinaryPlayer({
   return (
     <View style={[styles.root, { backgroundColor: surface.pageBg }, style]}>
       <ScrollView
+        ref={pageScrollRef}
+        scrollEnabled={!videoGestureLockScroll}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{
           paddingTop: top,

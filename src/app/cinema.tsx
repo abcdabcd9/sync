@@ -1072,9 +1072,8 @@ export default function CinemaScreen() {
     }
   }, [anyOverlayOpen, hideUI]);
 
-  // 进入全屏时预读一次当前屏幕亮度，保证首次左侧滑动零延迟使用真实初值
+  // 进入影院或切换全屏/非全屏时预读一次当前屏幕亮度，保证普通窗口和全屏首次左侧滑动零延迟使用真实初值
   useEffect(() => {
-    if (!isImmersive) return;
     Brightness.getBrightnessAsync()
       .then((b) => {
         if (typeof b === 'number' && Number.isFinite(b)) {
@@ -1570,7 +1569,7 @@ export default function CinemaScreen() {
   const gestureHandlers: Parameters<typeof PanResponder.create>[0] = {
       onStartShouldSetPanResponder: () => !!safePlayer && !showInput && !showMoreMenu &&
         !showEpisodeDrawer && !showFullscreenSpeed && !showFullscreenInvite && !showSkipSettings,
-      onPanResponderTerminationRequest: () => !longPressTriggered.current,
+      onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: (evt) => {
         if (!safePlayer) return;
         if (hideTimer.current) clearTimeout(hideTimer.current);
@@ -2148,6 +2147,8 @@ export default function CinemaScreen() {
           <Text style={[styles.skipOutroText, type('600')]}>跳过片尾</Text>
         </TouchableOpacity>
       )}
+      {/* 🎚️ 音量/亮度竖向反馈条：全屏与非全屏小窗口共用，左侧=亮度，右侧=音量 */}
+      <GestureFeedbackHud ref={gestureHudRef} compact={!isImmersive} />
     </View>
   );
 
@@ -2241,13 +2242,16 @@ export default function CinemaScreen() {
               setIsImmersive(true);
               showUI();
             }}
-            // 🎬 P2.UI §5：画幅内控制层显隐与双击播放/暂停（与全屏共用同一套手势语义）
+            // 🎬 全套视频画幅手势（与全屏完全一致：单击/双击播放暂停/横滑快进+16:9小窗预览/左亮度/右音量/右侧长按 2×）
             controlsVisible={controlsVisible}
             scrubbing={Boolean(scrubUi?.active)}
             scrubDeltaSec={scrubUi?.deltaSec}
             seekThumbnail={seekThumbnail}
             seekPreviewPlayer={seekPreviewPlayer}
             onVideoTap={handleVideoSurfaceTap}
+            videoPanHandlers={screenPanResponder.panHandlers}
+            onVideoSurfaceLayout={(layout) => { fullscreenGestureSize.current = layout; }}
+            videoGestureLockScroll={Boolean(scrubUi?.active)}
             // ⏩ P2.UI §6：视频右侧长按临时 2x（复用倍速按钮的长按机制，松手恢复原倍速）
             onVideoLongPressStart={onVideoLongPressStart}
             onVideoLongPressEnd={onSpeedPressCancel}
@@ -2266,9 +2270,6 @@ export default function CinemaScreen() {
               旧独立长按区被本层覆盖导致触摸被抢占、长按永不触发，故移除。 */}
           <View style={StyleSheet.absoluteFill} onLayout={event => { fullscreenGestureSize.current = event.nativeEvent.layout; }} {...screenPanResponder.panHandlers} />
           {videoFeedback}
-
-          {/* 🎚️ 音量/亮度竖向反馈条：左侧=亮度，右侧=音量，纯展示不拦截手势 */}
-          <GestureFeedbackHud ref={gestureHudRef} />
 
           {/* 🎛️ 全屏控制层（仅在可见、淡出或横向快进过程中挂载；隐藏态彻底释放 6 个玻璃模糊层，保障满帧观影） */}
           {(controlsVisible || Boolean(scrubUi?.active)) && (

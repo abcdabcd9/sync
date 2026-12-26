@@ -11,15 +11,22 @@ export interface GestureFeedbackHandle {
   hide: () => void;
 }
 
-const BAR_HEIGHT = 124;
+export interface GestureFeedbackHudProps {
+  /** 紧凑模式（用于非全屏小窗口画幅内，自适应高度且无需横屏刘海安全区缩进） */
+  compact?: boolean;
+}
+
+const FULL_BAR_HEIGHT = 124;
+const COMPACT_BAR_HEIGHT = 76;
 
 /**
- * 全屏手势调节 HUD（左侧亮度 / 右侧音量），纯展示不拦截触摸。
+ * 播放器手势调节 HUD（左侧亮度 / 右侧音量，全屏与非全屏小窗口共用），纯展示不拦截触摸。
  * - 零延迟响应：首帧直接以 opacity=1 立即显现（绝不在每次移动时重启淡入动画）；
  * - 进度条使用原生驱动 scaleY 更新，避免滑动期间高频布局重排；
  * - 使用轻量半透明深色胶囊而非实时重模糊 GlassSurface，避免在 60fps 硬件视频上触发逐帧离屏重采样卡顿。
  */
-const GestureFeedbackHud = forwardRef<GestureFeedbackHandle>(function GestureFeedbackHud(_, ref) {
+const GestureFeedbackHud = forwardRef<GestureFeedbackHandle, GestureFeedbackHudProps>(
+  function GestureFeedbackHud({ compact = false }, ref) {
   const type = useSharedTypography();
   const insets = useSafeAreaInsets();
   const [visibleKind, setVisibleKind] = useState<GestureHudKind | null>(null);
@@ -81,41 +88,46 @@ const GestureFeedbackHud = forwardRef<GestureFeedbackHandle>(function GestureFee
   if (!visibleKind) return null;
 
   const isBrightness = visibleKind === 'brightness';
-  // 避开横屏左右侧刘海 / 灵动岛安全区（无论左旋或右旋横屏都不遮挡）
-  const horizontalPos = isBrightness
-    ? { left: Math.max(28, insets.left + 16) }
-    : { right: Math.max(28, insets.right + 16) };
+  const barHeight = compact ? COMPACT_BAR_HEIGHT : FULL_BAR_HEIGHT;
+  // 全屏模式避开横屏左右侧刘海 / 灵动岛安全区；小窗口模式位于画幅内部直接留 12px 边距
+  const horizontalPos = compact
+    ? (isBrightness ? { left: 12 } : { right: 12 })
+    : (isBrightness ? { left: Math.max(28, insets.left + 16) } : { right: Math.max(28, insets.right + 16) });
 
   return (
     <Animated.View
       pointerEvents="none"
       style={[
         styles.anchor,
+        compact ? styles.anchorCompact : styles.anchorFull,
         horizontalPos,
         { opacity },
       ]}
     >
-      <View style={styles.pill}>
+      <View style={[styles.pill, compact && styles.pillCompact]}>
         <SemanticIcon
           name={isBrightness ? 'brightness' : 'volume'}
-          size={18}
+          size={compact ? 15 : 18}
           color="#f5f5f7"
         />
-        <View style={styles.track}>
+        <View style={[styles.track, { height: barHeight }]}>
           <Animated.View
             style={[
               styles.fill,
               {
+                height: barHeight,
                 transform: [
-                  { translateY: BAR_HEIGHT / 2 },
+                  { translateY: barHeight / 2 },
                   { scaleY: fillScale },
-                  { translateY: -BAR_HEIGHT / 2 },
+                  { translateY: -barHeight / 2 },
                 ],
               },
             ]}
           />
         </View>
-        <Text style={[styles.percent, type('600')]}>{percent}%</Text>
+        <Text style={[styles.percent, compact && styles.percentCompact, type('600')]}>
+          {percent}%
+        </Text>
       </View>
     </Animated.View>
   );
@@ -125,8 +137,13 @@ const styles = StyleSheet.create({
   anchor: {
     position: 'absolute',
     top: '50%',
-    marginTop: -96,
     zIndex: 35,
+  },
+  anchorFull: {
+    marginTop: -96,
+  },
+  anchorCompact: {
+    marginTop: -64,
   },
   pill: {
     width: 48,
@@ -138,16 +155,20 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(255, 255, 255, 0.16)',
   },
+  pillCompact: {
+    width: 40,
+    paddingVertical: 10,
+    borderRadius: 18,
+    gap: 7,
+  },
   track: {
     width: 4,
-    height: BAR_HEIGHT,
     borderRadius: 2,
     backgroundColor: 'rgba(255, 255, 255, 0.24)',
     overflow: 'hidden',
   },
   fill: {
     width: '100%',
-    height: BAR_HEIGHT,
     borderRadius: 2,
     backgroundColor: '#f5f5f7',
   },
@@ -156,6 +177,10 @@ const styles = StyleSheet.create({
     fontSize: 11,
     lineHeight: 14,
     fontVariant: ['tabular-nums'],
+  },
+  percentCompact: {
+    fontSize: 10,
+    lineHeight: 13,
   },
 });
 
