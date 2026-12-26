@@ -161,33 +161,47 @@ function FloatingPlayerContent({
   const router = useRouter();
   const pathname = usePathname();
   const insets = useSafeAreaInsets();
-  const { width: winWidth } = useWindowDimensions();
+  const { width: winWidth, height: winHeight } = useWindowDimensions();
 
   const cardWidth = Math.min(362, Math.max(240, winWidth - 32));
   const dockOffset = winWidth / 2 - 24;
+  const safeTop = Math.max(insets.top, Platform.OS === 'ios' ? 44 : 24);
+  const safeBottom = Math.max(insets.bottom, Platform.OS === 'ios' ? 34 : 24);
+  const dynamicBottom = safeBottom + 64 + 16;
+  const minPanY = Math.min(0, -(winHeight - dynamicBottom - 60 - (safeTop + 8)));
+  const maxPanY = Math.max(0, dynamicBottom - Math.max(insets.bottom + 12, 16));
 
-  const [slideAnim] = useState(() => new Animated.Value(200));
+  const [visibilityAnim] = useState(() => new Animated.Value(0));
   const [scaleAnim] = useState(() => new Animated.Value(1));
   const [panX] = useState(() => new Animated.Value(0));
+  const [panY] = useState(() => new Animated.Value(0));
   const [dockAnim] = useState(() => new Animated.Value(0));
 
   const [dockSide, setDockSide] = useState<'none' | 'left' | 'right'>('none');
   const [forceHide, setForceHide] = useState(false);
   const prevDockOffsetRef = useRef(dockOffset);
   const lastPanXRef = useRef(0);
+  const lastPanYRef = useRef(0);
+  const dragStartYRef = useRef(0);
 
-  // 仅在窗口宽度/方向真正变化时同步贴边坐标，避免在 snapToDock 切换 dockSide 时打断弹簧动画
+  // 仅在窗口尺寸/方向真正变化时同步贴边坐标与安全区夹紧，避免打断弹簧动画
   useEffect(() => {
-    if (prevDockOffsetRef.current === dockOffset) return;
-    prevDockOffsetRef.current = dockOffset;
-    if (dockSide === 'left') {
-      lastPanXRef.current = -dockOffset;
-      panX.setValue(-dockOffset);
-    } else if (dockSide === 'right') {
-      lastPanXRef.current = dockOffset;
-      panX.setValue(dockOffset);
+    if (prevDockOffsetRef.current !== dockOffset) {
+      prevDockOffsetRef.current = dockOffset;
+      if (dockSide === 'left') {
+        lastPanXRef.current = -dockOffset;
+        panX.setValue(-dockOffset);
+      } else if (dockSide === 'right') {
+        lastPanXRef.current = dockOffset;
+        panX.setValue(dockOffset);
+      }
     }
-  }, [dockSide, dockOffset, panX]);
+    const clampedY = Math.max(minPanY, Math.min(maxPanY, lastPanYRef.current));
+    if (clampedY !== lastPanYRef.current) {
+      lastPanYRef.current = clampedY;
+      panY.setValue(clampedY);
+    }
+  }, [dockSide, dockOffset, minPanY, maxPanY, panX, panY]);
 
   useEffect(() => {
     const sub = DeviceEventEmitter.addListener('hideFloatingPlayer', (hide: boolean) => {
@@ -217,9 +231,9 @@ function FloatingPlayerContent({
     if (isHidden) {
       if (!rendered) return undefined;
       let alive = true;
-      const anim = Animated.timing(slideAnim, {
-        toValue: 200,
-        duration: 200,
+      const anim = Animated.timing(visibilityAnim, {
+        toValue: 0,
+        duration: 180,
         useNativeDriver: true,
       });
       anim.start(({ finished }) => {
@@ -230,21 +244,21 @@ function FloatingPlayerContent({
         anim.stop();
       };
     } else if (currentUrl) {
-      Animated.spring(slideAnim, {
-        toValue: 0,
+      Animated.spring(visibilityAnim, {
+        toValue: 1,
         friction: 8,
-        tension: 52,
+        tension: 56,
         useNativeDriver: true,
       }).start();
     }
     return undefined;
-  }, [isHidden, rendered, currentUrl, slideAnim]);
+  }, [isHidden, rendered, currentUrl, visibilityAnim]);
 
-  const snapToDock = useCallback((side: 'left' | 'right') => {
+  const snapToDock = useCallback((side: 'left' | 'right', silent = false) => {
     const targetX = side === 'left' ? -dockOffset : dockOffset;
     lastPanXRef.current = targetX;
     setDockSide(side);
-    haptic.light();
+    if (!silent) haptic.light();
     Animated.parallel([
       Animated.spring(panX, {
         toValue: targetX,
@@ -259,10 +273,10 @@ function FloatingPlayerContent({
     ]).start();
   }, [dockOffset, panX, dockAnim]);
 
-  const snapToCenter = useCallback(() => {
+  const snapToCenter = useCallback((silent = false) => {
     lastPanXRef.current = 0;
     setDockSide('none');
-    haptic.medium();
+    if (!silent) haptic.medium();
     Animated.parallel([
       Animated.spring(panX, {
         toValue: 0,
@@ -281,44 +295,73 @@ function FloatingPlayerContent({
   const [panResponder] = useState(() => createFloatingPanResponder(dragBridge));
 
   useLayoutEffect(() => {
-    const baseOffset = dockSide === 'left' ? -dockOffset : dockSide === 'right' ? dockOffset : 0;
-    const isHorizontalDrag = (_: unknown, gestureState: { dx: number; dy: number }) =>
-      Math.abs(gestureState.dx) > 8 && Math.abs(gestureState.dx) > Math.abs(gestureState.dy);
+    const baseOffsetX = dockSide === 'left' ? -dockOffset : dockSide === 'right' ? dockOffset : 0;
+    const isAnyDrag = (_: unknown, gestureState: { dx: number; dy: number }) =>
+      Math.abs(gestureState.dx) > 6 || Math.abs(gestureState.dy) > 6;
 
-    const settleDrag = (dx: number, vx: number) => {
+    const settleDrag = (dx: number, dy: number, vx: number, vy: number) => {
       Animated.spring(scaleAnim, { toValue: 1, useNativeDriver: true }).start();
-      const currentX = Number.isFinite(dx) && dx !== 0 ? baseOffset + dx : lastPanXRef.current;
+
+      // 1) 纵向自由落位：展开态与收起态均可在整屏安全区内任意停靠，带轻量惯性回弹
+      const rawY = Number.isFinite(dy) ? dragStartYRef.current + dy : lastPanYRef.current;
+      const targetY = Math.max(minPanY, Math.min(maxPanY, rawY + (Number.isFinite(vy) ? vy * 55 : 0)));
+      lastPanYRef.current = targetY;
+      Animated.spring(panY, {
+        toValue: targetY,
+        ...SPRING.snap,
+        useNativeDriver: true,
+      }).start();
+
+      // 2) 横向判定：纯上下拖动保持当前展开/贴边状态，不误触收起或展开
+      const absDx = Math.abs(dx);
+      const absDy = Math.abs(dy);
+      if (absDy > absDx * 1.35 && absDx < 36) {
+        if (dockSide === 'left') snapToDock('left', true);
+        else if (dockSide === 'right') snapToDock('right', true);
+        else snapToCenter(true);
+        return;
+      }
+
+      const currentX = Number.isFinite(dx) && dx !== 0 ? baseOffsetX + dx : lastPanXRef.current;
       if (dockSide === 'left') {
-        if (currentX > -dockOffset + 40 || vx > 0.3) snapToCenter();
-        else snapToDock('left');
+        if (currentX > dockOffset * 0.35) snapToDock('right');
+        else if (currentX > -dockOffset + 44 || vx > 0.35) snapToCenter();
+        else snapToDock('left', true);
         return;
       }
       if (dockSide === 'right') {
-        if (currentX < dockOffset - 40 || vx < -0.3) snapToCenter();
-        else snapToDock('right');
+        if (currentX < -dockOffset * 0.35) snapToDock('left');
+        else if (currentX < dockOffset - 44 || vx < -0.35) snapToCenter();
+        else snapToDock('right', true);
         return;
       }
-      if (currentX < -55 || vx < -0.35) snapToDock('left');
-      else if (currentX > 55 || vx > 0.35) snapToDock('right');
-      else snapToCenter();
+      if (currentX < -58 || vx < -0.38) snapToDock('left');
+      else if (currentX > 58 || vx > 0.38) snapToDock('right');
+      else snapToCenter(true);
     };
 
     updateFloatingDragBridge(dragBridge, {
-      onMoveShouldSetPanResponderCapture: isHorizontalDrag,
-      onMoveShouldSetPanResponder: isHorizontalDrag,
+      onMoveShouldSetPanResponderCapture: isAnyDrag,
+      onMoveShouldSetPanResponder: isAnyDrag,
       onPanResponderGrant: () => {
         panX.stopAnimation();
+        panY.stopAnimation();
+        dragStartYRef.current = lastPanYRef.current;
       },
       onPanResponderMove: (_, gestureState) => {
-        const nextX = Math.max(-dockOffset, Math.min(dockOffset, gestureState.dx + baseOffset));
+        const nextY = Math.max(minPanY, Math.min(maxPanY, dragStartYRef.current + gestureState.dy));
+        lastPanYRef.current = nextY;
+        panY.setValue(nextY);
+
+        const nextX = Math.max(-dockOffset, Math.min(dockOffset, gestureState.dx + baseOffsetX));
         lastPanXRef.current = nextX;
         panX.setValue(nextX);
       },
       onPanResponderRelease: (_, gestureState) => {
-        settleDrag(gestureState.dx, gestureState.vx);
+        settleDrag(gestureState.dx, gestureState.dy, gestureState.vx, gestureState.vy);
       },
       onPanResponderTerminate: (_, gestureState) => {
-        settleDrag(gestureState.dx, gestureState.vx);
+        settleDrag(gestureState.dx, gestureState.dy, gestureState.vx, gestureState.vy);
       },
     });
   });
@@ -338,10 +381,9 @@ function FloatingPlayerContent({
 
   if (!rendered) return null;
 
-  const safeBottom = Math.max(insets.bottom, Platform.OS === 'ios' ? 34 : 24);
-  const dynamicBottom = safeBottom + 64 + 16;
   const accentColor = isDark ? '#409cff' : '#007aff';
 
+  const slideOffset = visibilityAnim.interpolate({ inputRange: [0, 1], outputRange: [28, 0] });
   const mainOpacity = dockAnim.interpolate({ inputRange: [0, 1], outputRange: [1, 0] });
   const arrowOpacity = dockAnim.interpolate({ inputRange: [0, 1], outputRange: [0, 1] });
   const mainScale = dockAnim.interpolate({ inputRange: [0, 1], outputRange: [1, 0.72] });
@@ -355,7 +397,11 @@ function FloatingPlayerContent({
         styles.container,
         {
           bottom: dynamicBottom,
-          transform: [{ translateY: slideAnim }, { translateX: panX }],
+          opacity: visibilityAnim,
+          transform: [
+            { translateY: Animated.add(slideOffset, panY) },
+            { translateX: panX },
+          ],
         },
       ]}
     >
@@ -476,7 +522,7 @@ function FloatingPlayerContent({
       >
         <Pressable
           disabled={dockSide === 'none'}
-          onPress={snapToCenter}
+          onPress={() => snapToCenter()}
           accessibilityRole="button"
           accessibilityLabel="展开悬浮播放器"
           style={styles.dockHitArea}
