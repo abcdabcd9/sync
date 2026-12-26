@@ -46,9 +46,11 @@ export const iconRegistry = {
   // 跳过片头/片尾设置面板复选框
   checkboxOn: { ios: 'sf:checkmark.square.fill', android: 'checkbox' },
   checkboxOff: { ios: 'sf:square', android: 'square-outline' },
-  // 手势 HUD（亮度 / 音量）
+  // 手势 HUD（亮度 / 音量）与全屏锁屏防误触
   brightness: { ios: 'sf:sun.max', android: 'sunny' },
   volume: { ios: 'sf:speaker.wave.3.fill', android: 'volume-high' },
+  lock: { ios: 'sf:lock.fill', android: 'lock-closed' },
+  lockOpen: { ios: 'sf:lock.open.fill', android: 'lock-open-outline' },
   // 弹幕发送
   send: { ios: 'sf:arrow.up', android: 'arrow-up' },
   // 普通播放器（设计源 37:404 / 58:739 / 58:799）

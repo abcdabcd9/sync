@@ -197,6 +197,7 @@ export default {};
   relStub('src/components/ui/GlassSurface', `export default () => null;`);
   relStub('src/components/ui/FigmaSwitch', `export default () => null;`);
   relStub('src/components/ui/SemanticIcon', `export default () => null;`);
+  relStub('src/components/ui/SpringGlassPressable', `export default ({ children }) => children ?? null;`);
   for (const component of [
     'CinemaOrdinaryPlayer', 'CinemaFullscreenControls', 'FullscreenSpeedPopover',
     'FullscreenMorePopover', 'FullscreenEpisodesPopover', 'FullscreenInviteOverlay', 'CinemaInviteFriends', 'GestureFeedbackHud', 'SpeedBadgeHud',

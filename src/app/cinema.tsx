@@ -38,6 +38,7 @@ import { usePopupPresence } from '../components/ui/usePopupPresence';
 import GlassSurface from '../components/ui/GlassSurface';
 import FigmaSwitch from '../components/ui/FigmaSwitch';
 import SemanticIcon from '../components/ui/SemanticIcon';
+import SpringGlassPressable from '../components/ui/SpringGlassPressable';
 // 🔤 §10：影院模块字体统一 —— 所有 Text 的字重/字体族统一由 useSharedTypography 决定，
 //    禁止在样式里硬编码 fontWeight（Android 会触发系统字体回退，出现字重异常/裁切）。
 import { useSharedTypography } from '../components/ui/sharedTypography';
@@ -341,6 +342,13 @@ export default function CinemaScreen() {
   const inviteRoomId = !isOwnerMismatch && roomId === activeRoomId ? roomId : null;
 
   const [isImmersive, setIsImmersive] = useState(false);
+  const [isScreenLocked, setIsScreenLocked] = useState(false);
+  const isScreenLockedRef = useRef(false);
+  const [lockHintVisible, setLockHintVisible] = useState(false);
+  const lockHintVisibleRef = useRef(false);
+  const [lockBtnOpacity] = useState(() => new Animated.Value(0));
+  const lockHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showLockHintRef = useRef<() => void>(() => {});
   const [showEpisodeDrawer, setShowEpisodeDrawer] = useState(false);
 
   const [controlsVisible, setControlsVisible] = useState(true);
@@ -661,6 +669,10 @@ export default function CinemaScreen() {
   useFocusEffect(useCallback(() => { leavingForBrowserRef.current = false; }, []));
 
   const handleLayeredBack = useCallback(() => {
+    if (immersiveRef.current && isScreenLockedRef.current) {
+      showLockHintRef.current();
+      return true;
+    }
     if (overlayBackRef.current) {
       overlayBackRef.current();
       return true;
@@ -1639,12 +1651,96 @@ export default function CinemaScreen() {
     if (!wasHolding && controlsVisibleRef.current) showUI();
   };
 
+  const hideLockHint = useCallback(() => {
+    if (lockHintTimerRef.current) {
+      clearTimeout(lockHintTimerRef.current);
+      lockHintTimerRef.current = null;
+    }
+    lockHintVisibleRef.current = false;
+    Animated.timing(lockBtnOpacity, {
+      toValue: 0,
+      duration: 160,
+      useNativeDriver: true,
+      isInteraction: false,
+    }).start(({ finished }) => {
+      if (finished && !lockHintVisibleRef.current) {
+        setLockHintVisible(false);
+      }
+    });
+  }, [lockBtnOpacity]);
+
+  const showLockHint = useCallback(() => {
+    if (lockHintTimerRef.current) clearTimeout(lockHintTimerRef.current);
+    lockHintVisibleRef.current = true;
+    setLockHintVisible(true);
+    Animated.timing(lockBtnOpacity, {
+      toValue: 1,
+      duration: 140,
+      useNativeDriver: true,
+      isInteraction: false,
+    }).start();
+    lockHintTimerRef.current = setTimeout(hideLockHint, 3000);
+  }, [lockBtnOpacity, hideLockHint]);
+
+  useLayoutEffect(() => {
+    showLockHintRef.current = () => {
+      showLockHint();
+      flashIndicator('屏幕已锁定，请先点击左侧解锁', 1600);
+    };
+  });
+
+  useEffect(() => () => {
+    if (lockHintTimerRef.current) clearTimeout(lockHintTimerRef.current);
+  }, []);
+
+  // 退出全屏时自动复位锁屏状态，防止锁屏残留
+  useEffect(() => {
+    if (isImmersive) return;
+    if (lockHintTimerRef.current) {
+      clearTimeout(lockHintTimerRef.current);
+      lockHintTimerRef.current = null;
+    }
+    isScreenLockedRef.current = false;
+    lockHintVisibleRef.current = false;
+    lockBtnOpacity.setValue(0);
+    const t = setTimeout(() => {
+      setIsScreenLocked(false);
+      setLockHintVisible(false);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [isImmersive, lockBtnOpacity]);
+
+  const toggleScreenLock = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    if (!isScreenLockedRef.current) {
+      isScreenLockedRef.current = true;
+      setIsScreenLocked(true);
+      cleanupGestureRef.current();
+      hideUI(true);
+      showLockHint();
+      flashIndicator('屏幕已锁定', 1500);
+    } else {
+      isScreenLockedRef.current = false;
+      setIsScreenLocked(false);
+      hideLockHint();
+      showUI();
+      flashIndicator('已解锁屏幕', 1400);
+    }
+  };
+
   const gestureHandlers: Parameters<typeof PanResponder.create>[0] = {
       onStartShouldSetPanResponder: () => !!safePlayer && !showInput && !showMoreMenu &&
         !showEpisodeDrawer && !showFullscreenSpeed && !showFullscreenInvite && !showSkipSettings,
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: (evt) => {
         if (!safePlayer) return;
+        if (immersiveRef.current && isScreenLockedRef.current) {
+          gestureLock.current = 'none';
+          longPressTriggered.current = false;
+          longPressActive.current = false;
+          clearLongPressTimer();
+          return;
+        }
         if (hideTimer.current) clearTimeout(hideTimer.current);
         // 🛡️ §9.2：每次新手势开始都彻底复位上一轮可能残留的手势状态，
         //    避免「快速连续操作」把上一轮的锁定/长按标记带进本轮。
@@ -1684,6 +1780,7 @@ export default function CinemaScreen() {
       },
       onPanResponderMove: (evt, gestureState) => {
         if (!safePlayer) return;
+        if (immersiveRef.current && isScreenLockedRef.current) return;
         // ⏩ §21：长按已触发 → 本次触摸序列由长按独占，任何移动/越界都不进入
         //    亮度/音量/进度/点按分支，保持 2x 与提示，直到松手或系统取消。
         if (longPressTriggered.current) return;
@@ -1765,6 +1862,15 @@ export default function CinemaScreen() {
         clearLongPressTimer();
         ++gestureSequence.current;
         if (!safePlayer) { gestureLock.current = 'none'; isScrubbing.current = false; setScrubbing(false); return; }
+        // 🔒 锁屏防误触态：屏蔽全部播放/快进/音量/亮度/控制栏，仅单击显隐左侧解锁圆钮
+        if (immersiveRef.current && isScreenLockedRef.current) {
+          if (Math.abs(gestureState.dx) < 12 && Math.abs(gestureState.dy) < 12) {
+            if (lockHintVisibleRef.current) hideLockHint();
+            else showLockHint();
+          }
+          gestureLock.current = 'none';
+          return;
+        }
         // ⏩ §21：长按独占结束 → 恢复长按前实际速度、隐藏提示、解除锁定。
         //    不把松手误判为点按/滑动/进度调整。
         if (longPressTriggered.current) {
@@ -2203,7 +2309,7 @@ export default function CinemaScreen() {
           </View>
         </View>
       )}
-      {introButtonVisible && (
+      {introButtonVisible && !(isImmersive && isScreenLocked) && (
         <TouchableOpacity
           onPress={handleSkipIntro}
           style={[
@@ -2215,7 +2321,7 @@ export default function CinemaScreen() {
           <Text style={[styles.skipOutroText, type('600')]}>跳过片头</Text>
         </TouchableOpacity>
       )}
-      {outroButtonVisible && (
+      {outroButtonVisible && !(isImmersive && isScreenLocked) && (
         <TouchableOpacity
           onPress={handleSkipOutro}
           style={[
@@ -2351,8 +2457,8 @@ export default function CinemaScreen() {
           <View style={StyleSheet.absoluteFill} onLayout={event => { fullscreenGestureSize.current = event.nativeEvent.layout; }} {...screenPanResponder.panHandlers} />
           {videoFeedback}
 
-          {/* 🎛️ 全屏控制层（仅在可见、淡出或横向快进过程中挂载；隐藏态彻底释放 6 个玻璃模糊层，保障满帧观影） */}
-          {(controlsVisible || Boolean(scrubUi?.active)) && (
+          {/* 🎛️ 全屏控制层（仅未锁屏且可见/淡出/快进过程中挂载；隐藏态彻底释放玻璃层保障满帧观影） */}
+          {!isScreenLocked && (controlsVisible || Boolean(scrubUi?.active)) && (
             <CinemaFullscreenControls
               dark
               position={currentTime}
@@ -2396,6 +2502,41 @@ export default function CinemaScreen() {
               onExitFullscreen={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium); setIsImmersive(false); }}
               blurTarget={blurTargetRef}
             />
+          )}
+
+          {/* 🔒 全屏左侧垂直居中锁屏防误触按钮（未锁屏随控制层同步显隐；锁屏后轻触画面仅显现此解锁按钮，3秒自动隐藏） */}
+          {(isScreenLocked ? lockHintVisible : (controlsVisible && !scrubUi?.active)) && (
+            <Animated.View
+              pointerEvents="box-none"
+              style={[
+                styles.fullscreenLockHost,
+                {
+                  left: Math.max(SCREEN_WIDTH < 580 ? 16 : 24, insets.left + 14),
+                  opacity: isScreenLocked ? lockBtnOpacity : controlsOpacity,
+                },
+              ]}
+            >
+              <SpringGlassPressable
+                onPress={toggleScreenLock}
+                scaleTo={0.86}
+                accessibilityRole="button"
+                accessibilityLabel={isScreenLocked ? '解锁屏幕' : '锁定屏幕防误触'}
+              >
+                <GlassSurface
+                  dark
+                  radius={22}
+                  interactive={false}
+                  blurTarget={blurTargetRef}
+                  style={styles.fullscreenLockBtn}
+                >
+                  <SemanticIcon
+                    name={isScreenLocked ? 'lock' : 'lockOpen'}
+                    size={20}
+                    color={isScreenLocked ? '#409cff' : '#f5f5f7'}
+                  />
+                </GlassSurface>
+              </SpringGlassPressable>
+            </Animated.View>
           )}
 
         </View>
@@ -2725,6 +2866,18 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(20, 22, 26, 0.78)',
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(255, 255, 255, 0.18)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fullscreenLockHost: {
+    position: 'absolute',
+    top: '50%',
+    marginTop: -22,
+    zIndex: 36,
+  },
+  fullscreenLockBtn: {
+    width: 44,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
   },
