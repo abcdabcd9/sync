@@ -64,6 +64,7 @@ export const iconRegistry = {
   bookmark: { ios: 'sf:bookmark', android: 'bookmark-outline' },
   add: { ios: 'sf:plus', android: 'add' },
   fastForward: { ios: 'sf:forward.fill', android: 'play-forward' },
+  rewind: { ios: 'sf:backward.fill', android: 'play-back' },
   // 聊天与联系人（Figma Page 07）所需语义图标
   mic: { ios: 'sf:mic', android: 'mic-outline' },
   emoji: { ios: 'sf:face.smiling', android: 'happy-outline' },
