@@ -444,6 +444,13 @@ export default function CinemaScreen() {
   const [inputText, setInputText] = useState('');
   const [showInput, setShowInput] = useState(false);
   const [indicatorText, setIndicatorText] = useState('');
+  const [seekHud, setSeekHud] = useState<{
+    direction: 'forward' | 'backward';
+    targetTime: number;
+    totalTime: number;
+    deltaSec: number;
+  } | null>(null);
+  const lastSeekHudAtRef = useRef(0);
 
   // 💬 弹幕开关：默认开启（保持原有行为不变），关闭后不再渲染任何弹幕
   const [danmakuEnabled, setDanmakuEnabled] = useState(true);
@@ -1556,10 +1563,15 @@ export default function CinemaScreen() {
           const deltaSec = (dx / w) * 180;
           const newTime = clampSeekTime(initialTime.current + deltaSec);
           previewScrub(newTime);
-          const nextHint = `${deltaSec > 0 ? '快进' : '快退'}至 ${formatTime(newTime)}`;
-          if (lastIndicatorRef.current !== nextHint) {
-            lastIndicatorRef.current = nextHint;
-            setIndicatorText(nextHint);
+          const now = Date.now();
+          if (now - lastSeekHudAtRef.current >= 40) {
+            lastSeekHudAtRef.current = now;
+            setSeekHud({
+              direction: deltaSec >= 0 ? 'forward' : 'backward',
+              targetTime: newTime,
+              totalTime: durationRef.current > 1 ? durationRef.current : 0,
+              deltaSec: Math.round(newTime - initialTime.current),
+            });
           }
           // 🎚️ 方案 A：滑动过程中只更新 UI 与指示器，不写 player.currentTime。
           //    真正的 seek 统一在 onPanResponderRelease 的 horizontal 分支执行一次，
@@ -1611,6 +1623,7 @@ export default function CinemaScreen() {
         }
         lastIndicatorRef.current = '';
         setIndicatorText('');
+        setSeekHud(null);
         // 🎚️ 手势结束：收起竖向反馈条（无论哪个分支都必须收起）
         gestureHudRef.current?.hide();
 
@@ -1707,6 +1720,7 @@ export default function CinemaScreen() {
         if (controlsVisibleRef.current) showUI();
         lastIndicatorRef.current = '';
         setIndicatorText('');
+        setSeekHud(null);
         // 🎚️ 手势中断：同样收起竖向反馈条
         gestureHudRef.current?.hide();
         // 🛡️ 无条件兜底解除拖动标记
@@ -1730,7 +1744,9 @@ export default function CinemaScreen() {
       isScrubbing.current = false;
       setScrubbing(false);
       gestureHudRef.current?.hide();
+      lastIndicatorRef.current = '';
       setIndicatorText('');
+      setSeekHud(null);
     };
   });
   useEffect(() => {
@@ -1960,23 +1976,86 @@ export default function CinemaScreen() {
     : playerStatus === 'error'
       ? '播放中断'
       : '正在加载中';
+  const isSpeedHud = indicatorText === '2× 倍速播放';
+  const topHudOffset = isImmersive ? Math.max(insets.top + 16, 20) : 14;
+  const seekHudRatio =
+    seekHud && seekHud.totalTime > 0
+      ? Math.max(0, Math.min(1, seekHud.targetTime / seekHud.totalTime))
+      : 0;
+  const seekDeltaLabel = seekHud
+    ? `${seekHud.deltaSec >= 0 ? '+' : ''}${seekHud.deltaSec}s`
+    : '';
+  const skipSideInset = isImmersive ? Math.max(20, insets.right + 14) : 16;
   const videoFeedback = (
     <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
       <View style={StyleSheet.absoluteFill} pointerEvents="none">
         {danmakuEnabled && safeDanmakuList.map(dm => (
           <DanmakuItem key={dm.id} text={dm.text} color={dm.color} screenWidth={SCREEN_WIDTH} />
         ))}
+        {/* ⏩ 顶部居中小胶囊：2× 倍速播放中 / 轻量状态提示（不遮挡画面中央） */}
         {indicatorText !== '' && (
-          <View style={styles.rateIndicator} pointerEvents="none">
-            <View style={[styles.indicatorBox, { flexDirection: 'row', alignItems: 'center', gap: 8 }]}>{indicatorText === '2× 倍速播放' && <SemanticIcon name="fastForward" size={20} color="#FFF" />}<Text style={styles.indicatorText}>{indicatorText}</Text></View>
+          <View style={[styles.topHudHost, { top: topHudOffset }]} pointerEvents="none">
+            <View style={styles.topHudPill}>
+              {isSpeedHud && (
+                <SemanticIcon name="fastForward" size={14} color="#409cff" />
+              )}
+              <Text style={[styles.topHudText, type('600')]}>
+                {isSpeedHud ? '2.0× 倍速播放中' : indicatorText}
+              </Text>
+            </View>
+          </View>
+        )}
+        {/* ⏭️ 横向快进 / 快退精致胶囊：图标 + 目标/总时长 + 偏移秒数 + 迷你进度条 */}
+        {seekHud && (
+          <View
+            style={[styles.seekHudHost, { top: isImmersive ? '24%' : '30%' }]}
+            pointerEvents="none"
+          >
+            <View style={styles.seekHudPill}>
+              <View style={styles.seekHudRow}>
+                <SemanticIcon
+                  name={seekHud.direction === 'forward' ? 'fastForward' : 'rewind'}
+                  size={14}
+                  color="#f5f5f7"
+                />
+                <Text style={[styles.seekHudTime, type('600')]}>
+                  {formatTime(seekHud.targetTime)}
+                </Text>
+                {seekHud.totalTime > 0 && (
+                  <Text style={[styles.seekHudTotal, type('400')]}>
+                    / {formatTime(seekHud.totalTime)}
+                  </Text>
+                )}
+                <Text style={[styles.seekHudDelta, type('600')]}>
+                  {seekDeltaLabel}
+                </Text>
+              </View>
+              {seekHud.totalTime > 0 && (
+                <View style={styles.seekHudTrack}>
+                  <View
+                    style={[
+                      styles.seekHudFill,
+                      { width: `${Math.round(seekHudRatio * 100)}%` },
+                    ]}
+                  />
+                </View>
+              )}
+            </View>
           </View>
         )}
       </View>
+      {/* ⏳ 加载中 / 播放中断 现代磨砂胶囊 */}
       {(showLoadingHint || playerStatus === 'error') && (
         <View style={styles.loadingOverlay} pointerEvents={showRetryAction ? 'box-none' : 'none'}>
-          <View style={styles.loadingBox}>
-            {playerStatus !== 'error' && <ActivityIndicator size="large" color="#FFFFFF" />}
-            <Text style={[styles.loadingText, type('500')]}>{loadingMessage}</Text>
+          <View style={showRetryAction ? styles.loadingCard : styles.loadingPill}>
+            <View style={styles.loadingRow}>
+              {playerStatus === 'error' ? (
+                <SemanticIcon name="warning" size={16} color="#ff453a" />
+              ) : (
+                <ActivityIndicator size="small" color="#f5f5f7" />
+              )}
+              <Text style={[styles.loadingText, type('500')]}>{loadingMessage}</Text>
+            </View>
             {showRetryAction && (
               <TouchableOpacity
                 onPress={retryPlayback}
@@ -1984,7 +2063,7 @@ export default function CinemaScreen() {
                 accessibilityLabel="重新加载视频"
                 style={styles.retryPill}
               >
-                <SemanticIcon name="refresh" size={14} color="#FFFFFF" />
+                <SemanticIcon name="refresh" size={13} color="#FFFFFF" />
                 <Text style={[styles.retryPillText, type('600')]}>重新加载</Text>
               </TouchableOpacity>
             )}
@@ -1992,15 +2071,27 @@ export default function CinemaScreen() {
         </View>
       )}
       {introButtonVisible && (
-        <TouchableOpacity onPress={handleSkipIntro} style={[styles.skipIntroBtn, { bottom: isImmersive ? Math.max(insets.bottom + 76, 92) : 64 }]}>
-          <SemanticIcon name="skipForward" size={18} color="#FFF" />
-          <Text style={styles.skipOutroText}>跳过片头</Text>
+        <TouchableOpacity
+          onPress={handleSkipIntro}
+          style={[
+            styles.skipIntroBtn,
+            { right: skipSideInset, bottom: isImmersive ? Math.max(insets.bottom + 76, 92) : 64 },
+          ]}
+        >
+          <SemanticIcon name="skipForward" size={15} color="#409cff" />
+          <Text style={[styles.skipOutroText, type('600')]}>跳过片头</Text>
         </TouchableOpacity>
       )}
       {outroButtonVisible && (
-        <TouchableOpacity onPress={handleSkipOutro} style={[styles.skipOutroBtn, { bottom: isImmersive ? Math.max(insets.bottom + 76, 92) : 64 }]}>
-          <SemanticIcon name="skipForward" size={18} color="#FFF" />
-          <Text style={styles.skipOutroText}>跳过片尾</Text>
+        <TouchableOpacity
+          onPress={handleSkipOutro}
+          style={[
+            styles.skipOutroBtn,
+            { right: skipSideInset, bottom: isImmersive ? Math.max(insets.bottom + 76, 92) : 64 },
+          ]}
+        >
+          <SemanticIcon name="skipForward" size={15} color="#409cff" />
+          <Text style={[styles.skipOutroText, type('600')]}>跳过片尾</Text>
         </TouchableOpacity>
       )}
     </View>
@@ -2339,17 +2430,87 @@ export default function CinemaScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   safe: { flex: 1 },
-  // 🔤 恢复重构前原始字重：弹幕 900、倍速指示 bold（见 7f3762b:src/app/cinema.js）
+  // 🔤 弹幕字重与现代影院磨砂胶囊 HUD（统一对齐 GestureFeedbackHud 与全屏控制层风格）
   danmakuText: { fontSize: 20, fontWeight: '900', lineHeight: 26, letterSpacing: 1 },
-  indicatorBox: { position: 'absolute', top: '45%', alignSelf: 'center', backgroundColor: 'rgba(0,0,0,0.7)', paddingHorizontal: 24, paddingVertical: 16, borderRadius: 20 },
-  indicatorText: { color: '#FFF', fontSize: 20, fontWeight: 'bold', lineHeight: 26 },
+  topHudHost: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+    zIndex: 32,
+  },
+  topHudPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(20, 22, 26, 0.78)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 18,
+  },
+  topHudText: {
+    color: '#f5f5f7',
+    fontSize: 13,
+    lineHeight: 17,
+    letterSpacing: 0.2,
+  },
+  seekHudHost: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+    zIndex: 34,
+  },
+  seekHudPill: {
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(20, 22, 26, 0.80)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 20,
+    minWidth: 156,
+  },
+  seekHudRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 6,
+  },
+  seekHudTime: {
+    color: '#ffffff',
+    fontSize: 15,
+    lineHeight: 20,
+    fontVariant: ['tabular-nums'],
+  },
+  seekHudTotal: {
+    color: 'rgba(255, 255, 255, 0.58)',
+    fontSize: 12,
+    lineHeight: 16,
+    fontVariant: ['tabular-nums'],
+  },
+  seekHudDelta: {
+    color: '#409cff',
+    fontSize: 12,
+    lineHeight: 16,
+    fontVariant: ['tabular-nums'],
+  },
+  seekHudTrack: {
+    width: 132,
+    height: 3,
+    borderRadius: 1.5,
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    overflow: 'hidden',
+  },
+  seekHudFill: {
+    height: '100%',
+    borderRadius: 1.5,
+    backgroundColor: '#f5f5f7',
+  },
 
-  // ⏳ 加载提示：铺满全屏并绝对居中（横竖屏都居中），纯展示不拦截手势
-  //    🐞 修复「提示跑到屏幕最上方」：
-  //    父容器是 `StyleSheet.absoluteFill` 的 View，但该父级没有显式定位基准，
-  //    在部分 RN 版本下 absoluteFillObject 展开后缺少 top/left 的可靠基准，
-  //    导致 flex 居中失效、内容贴顶。这里显式写死 top/left/right/bottom: 0，
-  //    并补上 flexDirection: 'column'，保证垂直方向也参与居中计算。
+  // ⏳ 加载中 / 播放中断：铺满画幅居中，与音量/亮度条共用同款磨砂胶囊材质
   loadingOverlay: {
     position: 'absolute',
     top: 0,
@@ -2361,27 +2522,45 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     zIndex: 20,
   },
-  loadingBox: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(0,0,0,0.65)',
-    paddingHorizontal: 28,
-    paddingVertical: 22,
-    borderRadius: 18,
-    minWidth: 140,
-  },
-  loadingText: { color: '#FFF', fontSize: 15, fontWeight: '500', lineHeight: 20, marginTop: 12, letterSpacing: 0.5 },
-  retryPill: {
-    marginTop: 12,
+  loadingPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: 'rgba(10,132,255,0.92)',
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 16,
+    justifyContent: 'center',
+    backgroundColor: 'rgba(20, 22, 26, 0.78)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 22,
   },
-  retryPillText: { color: '#FFF', fontSize: 13, fontWeight: '600', lineHeight: 18 },
+  loadingCard: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(20, 22, 26, 0.82)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
+    paddingHorizontal: 20,
+    paddingVertical: 14,
+    borderRadius: 20,
+    minWidth: 152,
+    gap: 10,
+  },
+  loadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  loadingText: { color: '#f5f5f7', fontSize: 13, lineHeight: 18, letterSpacing: 0.2 },
+  retryPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#0A84FF',
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 15,
+  },
+  retryPillText: { color: '#FFF', fontSize: 12, lineHeight: 16 },
   
   skipSettingsOverlay: {
     position: 'absolute',
@@ -2405,37 +2584,39 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     overflow: 'hidden',
   },
-  rateIndicator: { ...StyleSheet.absoluteFill, justifyContent: 'center' },
   inputOverlay: { position: 'absolute', width: '100%', height: '100%', justifyContent: 'flex-end', zIndex: 999 },
   inputRow: { flexDirection: 'row', alignItems: 'center', padding: 8 },
   input: { flex: 1, height: 44, borderRadius: 22, paddingHorizontal: 16, fontSize: 16 },
   sendBtn: { marginLeft: 16, width: 44, height: 44, borderRadius: 22, backgroundColor: '#0A84FF', justifyContent: 'center', alignItems: 'center' },
 
-  // ⏭️ 跳过片头按钮：悬浮在底栏上方，不遮挡核心控制（与片尾按钮对称）
+  // ⏭️ 跳过片头 / 片尾按钮：磨砂胶囊风格，避开刘海屏边缘
   skipIntroBtn: {
     position: 'absolute',
     right: 20,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(10,132,255,0.92)',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 22,
+    backgroundColor: 'rgba(20, 22, 26, 0.80)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255, 255, 255, 0.18)',
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 20,
     zIndex: 30,
   },
-  // ⏭️ 跳过片尾按钮：悬浮在底栏上方，不遮挡核心控制
   skipOutroBtn: {
     position: 'absolute',
     right: 20,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(10,132,255,0.92)',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 22,
+    backgroundColor: 'rgba(20, 22, 26, 0.80)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255, 255, 255, 0.18)',
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 20,
     zIndex: 30,
   },
-  skipOutroText: { color: '#FFF', fontSize: 14, fontWeight: '600', lineHeight: 19, marginLeft: 6 },
+  skipOutroText: { color: '#f5f5f7', fontSize: 13, lineHeight: 17, marginLeft: 6 },
   // ⏭️ 跳过片头/片尾设置面板的数字输入框
   skipInput: {
     flex: 1,
