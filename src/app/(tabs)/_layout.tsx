@@ -74,6 +74,22 @@ export default function TabsLayout() {
     return idx >= 0 ? idx : 0;
   }, [currentRouteName]);
 
+  // 冷启动预加载全部 4 个主 Tab，确保不切走当前页的前提下：
+  // 1) Dock 栏第 0 帧完整显示 4 个按钮；
+  // 2) 横向滑页第 0 帧即可直接滑看到隔壁真实页面，无缝衔接。
+  useEffect(() => {
+    if (typeof navigation.preload !== 'function') return;
+    for (const tab of PRIMARY_TABS) {
+      if (!state.routes.some((r) => r.name === tab.name)) {
+        try {
+          navigation.preload(tab.name);
+        } catch {
+          // 个别环境 preload 抛错时忽略，仍由 Dock 兜底保证 4 按钮完整显示
+        }
+      }
+    }
+  }, [navigation, state.routes]);
+
   // 路由从外部变更或屏幕旋转/分屏宽度变化时，精准对齐原生分页位置与 Dock 进度
   useEffect(() => {
     if (winWidth <= 0) return;
@@ -139,9 +155,12 @@ export default function TabsLayout() {
 
   const handleNavigateToTab = useCallback(
     (routeKey: string) => {
-      const targetRoute = state.routes.find((r) => r.key === routeKey);
-      if (!targetRoute) return;
-      const targetIdx = PRIMARY_TABS.findIndex((t) => t.name === targetRoute.name);
+      const realRoute = state.routes.find((r) => r.key === routeKey);
+      const targetName =
+        realRoute?.name ??
+        PRIMARY_TABS.find((t) => `tab-stable-${t.name}` === routeKey)?.name;
+      if (!targetName) return;
+      const targetIdx = PRIMARY_TABS.findIndex((t) => t.name === targetName);
       if (targetIdx >= 0 && winWidth > 0) {
         isUserSwipingRef.current = false;
         lastSyncedIdxRef.current = targetIdx;
@@ -151,16 +170,17 @@ export default function TabsLayout() {
           animated: false,
         });
       }
-      navigation.navigate(targetRoute.name);
+      navigation.navigate(targetName);
     },
     [state.routes, winWidth, navigation, pagerProgress],
   );
 
-  // 为 CustomTabBar 组装兼容的 state 与 descriptors（补齐中文标题）
+  // 固定输出完整的 4 个主 Tab（即使冷启动瞬间 state.routes 仅含首页，Dock 绝不丢按钮）
   const tabBarState = useMemo(() => {
-    const routes = PRIMARY_TABS.map((t) => state.routes.find((r) => r.name === t.name)).filter(
-      (r): r is (typeof state.routes)[number] => Boolean(r),
-    );
+    const routes = PRIMARY_TABS.map((tab) => {
+      const existing = state.routes.find((r) => r.name === tab.name);
+      return existing ?? { key: `tab-stable-${tab.name}`, name: tab.name };
+    });
     const focusedIdx = Math.max(
       0,
       routes.findIndex((r) => r.name === currentRouteName),
@@ -184,6 +204,16 @@ export default function TabsLayout() {
           title: TAB_TITLE_MAP[desc.route.name] ?? fallbackTitle,
         },
       };
+    }
+    for (const tab of PRIMARY_TABS) {
+      const stableKey = `tab-stable-${tab.name}`;
+      if (!mapped[stableKey]) {
+        mapped[stableKey] = {
+          route: { key: stableKey, name: tab.name },
+          options: { title: tab.title },
+          render: () => null,
+        };
+      }
     }
     return mapped;
   }, [descriptors]);
