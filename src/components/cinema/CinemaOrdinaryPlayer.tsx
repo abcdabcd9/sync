@@ -41,7 +41,7 @@ export interface CinemaRoomMember {
 export interface CinemaOrdinaryPlayerProps {
   isDark: boolean;
   player: VideoPlayer | null;
-  playing: boolean;
+  playing?: boolean;
   position: number;
   duration: number;
   buffered?: number;
@@ -112,7 +112,6 @@ function formatTime(seconds: number): string {
 export default function CinemaOrdinaryPlayer({
   isDark,
   player,
-  playing,
   position,
   duration,
   buffered,
@@ -382,18 +381,6 @@ export default function CinemaOrdinaryPlayer({
         <View style={styles.videoBottom}>
           <View style={styles.videoTimeRow}>
             <Text style={[styles.videoTime, type('500')]}>{formatTime(position)}</Text>
-            {!scrubbing && (
-              <View style={styles.doubleTapHint} pointerEvents="none">
-                <SemanticIcon
-                  name={playing ? 'pause' : 'play'}
-                  size={10}
-                  color="rgba(255,255,255,0.68)"
-                />
-                <Text style={[styles.doubleTapHintText, type('500')]}>
-                  {playing ? '双击暂停' : '双击播放'}
-                </Text>
-              </View>
-            )}
             <Text style={[styles.videoTime, type('500')]}>{formatTime(duration)}</Text>
           </View>
 
@@ -915,22 +902,6 @@ const styles = StyleSheet.create({
     fontSize: 11,
     lineHeight: 15,
     fontVariant: ['tabular-nums'],
-  },
-  doubleTapHint: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: 'rgba(20, 22, 26, 0.52)',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255, 255, 255, 0.14)',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 10,
-  },
-  doubleTapHintText: {
-    color: 'rgba(255, 255, 255, 0.72)',
-    fontSize: 10,
-    lineHeight: 14,
   },
   trackTouch: {
     height: 22,
