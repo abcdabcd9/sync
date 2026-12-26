@@ -32,10 +32,46 @@ interface MessageBubbleProps {
   onAcceptPartner: (item: BubbleMessage) => void;
   onRejectPartner: (item: BubbleMessage) => void;
   onResendMessage?: (item: BubbleMessage) => void;
+  onRedialCall?: (kind: 'audio' | 'video') => void;
+}
+
+function parseCallRecordMessage(text: string): {
+  kind: 'audio' | 'video';
+  title: string;
+  subtitle: string;
+  missed: boolean;
+} | null {
+  const t = text.trim();
+  const completedMatch = t.match(/^(语音通话|视频通话)\s+(\d{2}:\d{2})$/);
+  if (completedMatch) {
+    return {
+      kind: completedMatch[1] === '视频通话' ? 'video' : 'audio',
+      title: completedMatch[1]!,
+      subtitle: completedMatch[2]!,
+      missed: false,
+    };
+  }
+  if (t === '未接语音来电' || t === '语音通话已取消' || t === '已拒绝语音通话') {
+    return {
+      kind: 'audio',
+      title: t === '未接语音来电' ? '未接语音来电' : t,
+      subtitle: '点击回拨',
+      missed: true,
+    };
+  }
+  if (t === '未接视频来电' || t === '视频通话已取消' || t === '已拒绝视频通话') {
+    return {
+      kind: 'video',
+      title: t === '未接视频来电' ? '未接视频来电' : t,
+      subtitle: '点击回拨',
+      missed: true,
+    };
+  }
+  return null;
 }
 
 export default React.memo(function MessageBubble({
-  item, palette, onPreviewMedia, isPlaying, audioProgress = 0, audioCurrentTime = 0, onToggleAudio, onLongPressMessage, onJoinCinema, onAcceptPartner, onRejectPartner, onResendMessage
+  item, palette, onPreviewMedia, isPlaying, audioProgress = 0, audioCurrentTime = 0, onToggleAudio, onLongPressMessage, onJoinCinema, onAcceptPartner, onRejectPartner, onResendMessage, onRedialCall
 }: MessageBubbleProps) {
   const { isDark } = useAppTheme();
   const chatTheme = isDark ? chatColors.dark : chatColors.light;
@@ -188,6 +224,84 @@ export default React.memo(function MessageBubble({
     0.35, 0.55, 0.4, 0.78, 0.5, 0.95, 0.65, 0.42, 0.85, 0.52,
     0.92, 0.6, 0.38, 0.75, 0.48, 0.88, 0.58, 0.44, 0.72, 0.46, 0.54, 0.34,
   ];
+
+  const callRecord = (msgType === 'action' || msgType === 'text') ? parseCallRecordMessage(displayText) : null;
+  if (callRecord) {
+    return (
+      <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther]}>
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            onRedialCall?.(callRecord.kind);
+          }}
+          accessibilityRole="button"
+          accessibilityLabel={`${callRecord.title}，${callRecord.subtitle}`}
+          style={({ pressed }) => [
+            styles.callRecordBubble,
+            {
+              backgroundColor: isMe ? chatTheme.bubbleOutBg : chatTheme.bubbleInBg,
+              borderBottomRightRadius: isMe ? 6 : 20,
+              borderBottomLeftRadius: isMe ? 20 : 6,
+              opacity: pressed ? 0.8 : 1,
+            },
+          ]}
+        >
+          <View
+            style={[
+              styles.callRecordIconCircle,
+              {
+                backgroundColor: isMe
+                  ? 'rgba(255,255,255,0.2)'
+                  : callRecord.missed
+                    ? 'rgba(255,59,48,0.14)'
+                    : chatTheme.accentSoft,
+              },
+            ]}
+          >
+            <Ionicons
+              name={callRecord.kind === 'video' ? 'videocam' : 'call'}
+              size={16}
+              color={
+                isMe
+                  ? '#ffffff'
+                  : callRecord.missed
+                    ? chatTheme.danger
+                    : chatTheme.accent
+              }
+            />
+          </View>
+          <View style={styles.callRecordTextCol}>
+            <Text
+              style={[
+                styles.callRecordTitle,
+                {
+                  color: isMe
+                    ? chatTheme.bubbleOutText
+                    : callRecord.missed
+                      ? chatTheme.danger
+                      : chatTheme.bubbleInText,
+                },
+              ]}
+            >
+              {callRecord.title}
+            </Text>
+            <Text
+              style={[
+                styles.callRecordSub,
+                {
+                  color: isMe
+                    ? 'rgba(255,255,255,0.82)'
+                    : chatTheme.secondaryText,
+                },
+              ]}
+            >
+              {callRecord.subtitle}
+            </Text>
+          </View>
+        </Pressable>
+      </View>
+    );
+  }
 
   if (msgType === 'action' || msgType === 'system') return <View style={styles.actionMessageContainer}><Text style={styles.actionMessageText}>{displayText}</Text></View>;
 
@@ -472,5 +586,25 @@ const styles = StyleSheet.create({
   invitePrimaryBtn: { height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18 },
   inviteAcceptBtn: { flex: 1 },
   invitePrimaryText: { fontSize: 14, fontWeight: '600' },
+  callRecordBubble: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    minWidth: 164,
+  },
+  callRecordIconCircle: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  callRecordTextCol: { gap: 2 },
+  callRecordTitle: { fontSize: 15, fontWeight: '500', lineHeight: 20 },
+  callRecordSub: { fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'] },
 });
 // --- END OF FILE src/components/MessageBubble.tsx ---

@@ -24,6 +24,11 @@ export interface HabitItem {
   id: string;
   title: string;
   done: boolean;
+  frequency?: string;
+  targetCount?: number;
+  enabled?: boolean;
+  reminderEnabled?: boolean;
+  reminderTime?: string;
 }
 
 export interface MedPlanItem {
@@ -31,6 +36,28 @@ export interface MedPlanItem {
   name: string;
   time: string;
   taken: boolean;
+  enabled?: boolean;
+  status?: 'pending' | 'taken' | 'skipped';
+  note?: string;
+}
+
+export interface SharedGoalItem {
+  id: string;
+  title: string;
+  type: '饮水' | '活动' | '睡眠' | '饮食' | '习惯';
+  myTargetText: string;
+  partnerTargetText: string;
+  sharedReminder: boolean;
+  status: 'active' | 'pending';
+  myPct: number;
+  partnerPct: number;
+}
+
+export interface DietNutritionGoals {
+  calories: string;
+  protein: string;
+  carbs: string;
+  fat: string;
 }
 
 export interface HealthV2StoreData {
@@ -38,7 +65,9 @@ export interface HealthV2StoreData {
   steps: number;
   stepGoal: number;
   distanceKm: number;
+  distanceGoalKm: number;
   activeMinutes: number;
+  activeMinutesGoal: number;
   activityLogs: HealthLogEntry[];
   // 睡眠
   sleepHours: number;
@@ -49,8 +78,10 @@ export interface HealthV2StoreData {
   sleepLogs: HealthLogEntry[];
   // 饮水近期流水（总饮水量以 useHealthData.waterAmount 为唯一事实来源）
   waterLogs: HealthLogEntry[];
-  // 饮食近期打卡时间流水（三餐状态以 useHealthData.mealsStatus 为唯一事实来源）
+  // 饮食近期打卡时间流水与饮食目标
   dietLogTimes: Record<string, string>;
+  dietMealsEnabled: Record<'早餐' | '午餐' | '晚餐', boolean>;
+  dietNutritionGoals: DietNutritionGoals;
   // 身体测量
   weightKg: string;
   heightCm: string;
@@ -73,13 +104,17 @@ export interface HealthV2StoreData {
   cycleStatus: string;
   cycleSymptoms: string[];
   cycleLogs: HealthLogEntry[];
+  // 共同目标（Figma 203:1328 / 203:1368）
+  sharedGoals: SharedGoalItem[];
 }
 
 export const DEFAULT_HEALTH_V2_STORE: HealthV2StoreData = {
   steps: 0,
   stepGoal: 10000,
   distanceKm: 0,
+  distanceGoalKm: 5.0,
   activeMinutes: 0,
+  activeMinutesGoal: 50,
   activityLogs: [],
   sleepHours: 0,
   sleepMinutes: 0,
@@ -89,6 +124,8 @@ export const DEFAULT_HEALTH_V2_STORE: HealthV2StoreData = {
   sleepLogs: [],
   waterLogs: [],
   dietLogTimes: {},
+  dietMealsEnabled: { 早餐: true, 午餐: true, 晚餐: true },
+  dietNutritionGoals: { calories: '', protein: '', carbs: '', fat: '' },
   weightKg: '',
   heightCm: '',
   bodyLogs: [],
@@ -96,16 +133,16 @@ export const DEFAULT_HEALTH_V2_STORE: HealthV2StoreData = {
   moodNote: '',
   moodLogs: [],
   habits: [
-    { id: 'h1', title: '早起喝温水', done: false },
-    { id: 'h2', title: '每日散步', done: false },
-    { id: 'h3', title: '阅读 20 分钟', done: false },
-    { id: 'h4', title: '午间拉伸', done: false },
-    { id: 'h5', title: '睡前整理', done: false },
+    { id: 'h1', title: '早起喝温水', done: false, frequency: '每天', targetCount: 1, enabled: true, reminderEnabled: true, reminderTime: '08:00' },
+    { id: 'h2', title: '每日散步', done: false, frequency: '每天', targetCount: 1, enabled: true, reminderEnabled: false, reminderTime: '18:30' },
+    { id: 'h3', title: '阅读 20 分钟', done: false, frequency: '每天', targetCount: 1, enabled: true, reminderEnabled: true, reminderTime: '20:00' },
+    { id: 'h4', title: '午间拉伸', done: false, frequency: '每天', targetCount: 1, enabled: true, reminderEnabled: false, reminderTime: '13:00' },
+    { id: 'h5', title: '睡前整理', done: false, frequency: '每天', targetCount: 1, enabled: true, reminderEnabled: false, reminderTime: '22:00' },
   ],
   medsEnabled: false,
   medPlans: [
-    { id: 'm1', name: '维生素 D', time: '08:00', taken: false },
-    { id: 'm2', name: '日常益生菌', time: '20:00', taken: false },
+    { id: 'm1', name: '维生素 D', time: '08:00', taken: false, enabled: true, status: 'pending' },
+    { id: 'm2', name: '日常益生菌', time: '20:00', taken: false, enabled: true, status: 'pending' },
   ],
   medLogs: [],
   cycleEnabled: false,
@@ -115,6 +152,7 @@ export const DEFAULT_HEALTH_V2_STORE: HealthV2StoreData = {
   cycleStatus: '未记录',
   cycleSymptoms: [],
   cycleLogs: [],
+  sharedGoals: [],
 };
 
 export function formatNowClock(): string {
@@ -122,6 +160,39 @@ export function formatNowClock(): string {
   const hh = String(now.getHours()).padStart(2, '0');
   const mm = String(now.getMinutes()).padStart(2, '0');
   return `今天 ${hh}:${mm}`;
+}
+
+function hydrateHealthV2(parsed: Partial<HealthV2StoreData>): HealthV2StoreData {
+  return {
+    ...DEFAULT_HEALTH_V2_STORE,
+    ...parsed,
+    dietMealsEnabled: {
+      ...DEFAULT_HEALTH_V2_STORE.dietMealsEnabled,
+      ...(parsed.dietMealsEnabled || {}),
+    },
+    dietNutritionGoals: {
+      ...DEFAULT_HEALTH_V2_STORE.dietNutritionGoals,
+      ...(parsed.dietNutritionGoals || {}),
+    },
+    habits: Array.isArray(parsed.habits) && parsed.habits.length > 0
+      ? parsed.habits.map((h) => ({
+          frequency: '每天',
+          targetCount: 1,
+          enabled: true,
+          reminderEnabled: false,
+          reminderTime: '20:00',
+          ...h,
+        }))
+      : DEFAULT_HEALTH_V2_STORE.habits,
+    medPlans: Array.isArray(parsed.medPlans) && parsed.medPlans.length > 0
+      ? parsed.medPlans.map((m) => ({
+          enabled: true,
+          status: m.taken ? 'taken' : 'pending',
+          ...m,
+        }))
+      : DEFAULT_HEALTH_V2_STORE.medPlans,
+    sharedGoals: Array.isArray(parsed.sharedGoals) ? parsed.sharedGoals : [],
+  };
 }
 
 export function useHealthV2Store(userId: string | null | undefined) {
@@ -135,17 +206,7 @@ export function useHealthV2Store(userId: string | null | undefined) {
         setData(DEFAULT_HEALTH_V2_STORE);
         return;
       }
-      const parsed = JSON.parse(raw) as Partial<HealthV2StoreData>;
-      setData({
-        ...DEFAULT_HEALTH_V2_STORE,
-        ...parsed,
-        habits: Array.isArray(parsed.habits) && parsed.habits.length > 0
-          ? parsed.habits
-          : DEFAULT_HEALTH_V2_STORE.habits,
-        medPlans: Array.isArray(parsed.medPlans) && parsed.medPlans.length > 0
-          ? parsed.medPlans
-          : DEFAULT_HEALTH_V2_STORE.medPlans,
-      });
+      setData(hydrateHealthV2(JSON.parse(raw) as Partial<HealthV2StoreData>));
     } catch {
       setData(DEFAULT_HEALTH_V2_STORE);
     }
@@ -161,17 +222,7 @@ export function useHealthV2Store(userId: string | null | undefined) {
           setData(DEFAULT_HEALTH_V2_STORE);
           return;
         }
-        const parsed = JSON.parse(raw) as Partial<HealthV2StoreData>;
-        setData({
-          ...DEFAULT_HEALTH_V2_STORE,
-          ...parsed,
-          habits: Array.isArray(parsed.habits) && parsed.habits.length > 0
-            ? parsed.habits
-            : DEFAULT_HEALTH_V2_STORE.habits,
-          medPlans: Array.isArray(parsed.medPlans) && parsed.medPlans.length > 0
-            ? parsed.medPlans
-            : DEFAULT_HEALTH_V2_STORE.medPlans,
-        });
+        setData(hydrateHealthV2(JSON.parse(raw) as Partial<HealthV2StoreData>));
       } catch {
         // 忽略本地扩展存储读取异常
       }

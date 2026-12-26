@@ -15,12 +15,15 @@ import { useSharedTypography } from '../ui/sharedTypography';
 import { chatColors } from './chatDesign';
 
 export type CallKind = 'audio' | 'video';
+export type CallDirection = 'outgoing' | 'incoming';
+export type CallOutcome = 'completed' | 'cancelled' | 'missed' | 'declined';
 
 export interface ChatCallOverlayProps {
   visible: boolean;
   initialKind: CallKind;
+  direction?: CallDirection;
   peerName: string;
-  onHangup: (summary: { kind: CallKind; durationSec: number }) => void;
+  onHangup: (summary: { kind: CallKind; durationSec: number; outcome: CallOutcome }) => void;
 }
 
 function formatCallClock(sec: number): string {
@@ -30,11 +33,17 @@ function formatCallClock(sec: number): string {
 }
 
 /**
- * 语音通话 / 视频通话全套交互界面（严格还原 Figma `Chat P5` `311:8085` / `311:8169` 与 `P6.3` 静音/最小化）。
+ * 语音通话 / 视频通话全套交互界面（完整还原 Figma `Chat P5` + `Chat P6.3`）：
+ * - `311:8029` / `311:8113` 语音/视频呼出
+ * - `311:8057` / `311:8141` 语音/视频来电（拒绝 + 接听）
+ * - `311:8085` / `311:8169` / `311:8197` 语音/视频通话中 & 视频关闭
+ * - `323:1891` / `323:1913` / `323:1937` / `323:1993` 静音与悬浮最小化
+ * - `311:8225` / `323:2049` 通话已结束 / 未接通态 + 「返回聊天」按钮
  */
 export default function ChatCallOverlay({
   visible,
   initialKind,
+  direction = 'outgoing',
   peerName,
   onHangup,
 }: ChatCallOverlayProps) {
@@ -44,7 +53,8 @@ export default function ChatCallOverlay({
   const insets = useSafeAreaInsets();
 
   const [kind, setKind] = useState<CallKind>(initialKind);
-  const [phase, setPhase] = useState<'calling' | 'connected'>('calling');
+  const [phase, setPhase] = useState<'incoming' | 'calling' | 'connected' | 'ended'>('calling');
+  const [outcome, setOutcome] = useState<CallOutcome>('cancelled');
   const [elapsedSec, setElapsedSec] = useState(0);
   const [muted, setMuted] = useState(false);
   const [speakerOn, setSpeakerOn] = useState(false);
@@ -56,7 +66,8 @@ export default function ChatCallOverlay({
     if (!visible) return;
     const initTimer = setTimeout(() => {
       setKind(initialKind);
-      setPhase('calling');
+      setPhase(direction === 'incoming' ? 'incoming' : 'calling');
+      setOutcome('cancelled');
       setElapsedSec(0);
       setMuted(false);
       setSpeakerOn(initialKind === 'video');
@@ -64,16 +75,19 @@ export default function ChatCallOverlay({
       setMinimized(false);
     }, 0);
 
-    // 模拟呼叫状态进入通话计时预览（实时音视频信令接入后替换此状态机）
-    const connectTimer = setTimeout(() => {
-      setPhase('connected');
-    }, 1800);
+    // 呼出模式：1.8s 后进入通话计时预览（实时音视频信令接入后替换为信令事件）
+    const connectTimer =
+      direction === 'outgoing'
+        ? setTimeout(() => {
+            setPhase((curr) => (curr === 'calling' ? 'connected' : curr));
+          }, 1800)
+        : null;
 
     return () => {
       clearTimeout(initTimer);
-      clearTimeout(connectTimer);
+      if (connectTimer) clearTimeout(connectTimer);
     };
-  }, [visible, initialKind]);
+  }, [visible, initialKind, direction]);
 
   useEffect(() => {
     if (!visible || phase !== 'connected') return;
@@ -86,15 +100,36 @@ export default function ChatCallOverlay({
   if (!visible) return null;
 
   const initialChar = (peerName || '友').trim().slice(0, 1).toUpperCase();
-  const statusText = phase === 'calling' ? '正在等待对方接受邀请…' : formatCallClock(elapsedSec);
+  const isVideo = kind === 'video';
+  const statusText =
+    phase === 'incoming'
+      ? isVideo
+        ? '视频通话邀请'
+        : '语音通话邀请'
+      : phase === 'calling'
+        ? '正在等待对方接受邀请…'
+        : phase === 'ended'
+          ? outcome === 'completed'
+            ? '通话已结束'
+            : outcome === 'declined'
+              ? '已拒绝通话'
+              : '未接通'
+          : formatCallClock(elapsedSec);
 
-  const handleEnd = () => {
+  const handleTransitionToEnded = (nextOutcome: CallOutcome) => {
     haptic.medium();
-    onHangup({ kind, durationSec: elapsedSec });
+    setMinimized(false);
+    setOutcome(nextOutcome);
+    setPhase('ended');
+  };
+
+  const handleReturnToChat = () => {
+    haptic.light();
+    onHangup({ kind, durationSec: elapsedSec, outcome });
   };
 
   // Figma P6.3 最小化悬浮胶囊（`323:1937` / `323:1993`）
-  if (minimized) {
+  if (minimized && phase !== 'ended') {
     return (
       <View
         pointerEvents="box-none"
@@ -125,39 +160,51 @@ export default function ChatCallOverlay({
     );
   }
 
-  const isVideo = kind === 'video';
   const remoteCanvasBg = isDark ? '#1e242d' : '#d6dee8';
   const localPreviewBg = isDark ? '#323a46' : '#a9b6c7';
   const avatarBoxBg = isDark ? '#2b394a' : '#dfe8f3';
   const avatarTextColor = isDark ? '#8db7e5' : '#4b6d91';
+  const showVideoCanvas = isVideo && (phase === 'calling' || phase === 'connected');
 
   return (
-    <Modal visible transparent={false} animationType="slide" onRequestClose={handleEnd}>
+    <Modal
+      visible
+      transparent={false}
+      animationType="slide"
+      onRequestClose={() => {
+        if (phase === 'ended') handleReturnToChat();
+        else handleTransitionToEnded(phase === 'connected' ? 'completed' : 'cancelled');
+      }}
+    >
       <View
         style={[
           styles.root,
-          { backgroundColor: isVideo ? remoteCanvasBg : palette.pageBg },
+          { backgroundColor: showVideoCanvas ? remoteCanvasBg : palette.pageBg },
         ]}
       >
-        {/* 顶部栏：最小化按钮 */}
+        {/* 顶部栏：通话中/呼出时展示最小化按钮 */}
         <View style={[styles.topBar, { paddingTop: Math.max(insets.top + 10, 20) }]}>
-          <Pressable
-            onPress={() => {
-              haptic.light();
-              setMinimized(true);
-            }}
-            accessibilityRole="button"
-            accessibilityLabel="最小化通话"
-            style={({ pressed }) => [pressed && styles.pressed]}
-          >
-            <GlassSurface dark={isDark} radius={22} style={styles.miniBtn}>
-              <Ionicons name="contract-outline" size={20} color={palette.primaryText} />
-            </GlassSurface>
-          </Pressable>
+          {phase === 'calling' || phase === 'connected' ? (
+            <Pressable
+              onPress={() => {
+                haptic.light();
+                setMinimized(true);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="最小化通话"
+              style={({ pressed }) => [pressed && styles.pressed]}
+            >
+              <GlassSurface dark={isDark} radius={22} style={styles.miniBtn}>
+                <Ionicons name="contract-outline" size={20} color={palette.primaryText} />
+              </GlassSurface>
+            </Pressable>
+          ) : (
+            <View style={styles.miniBtnSpacer} />
+          )}
           <View style={styles.miniBtnSpacer} />
         </View>
 
-        {isVideo ? (
+        {showVideoCanvas ? (
           <>
             {/* 视频通话居中大标题与计时（Figma `311:8169`） */}
             <View style={styles.videoHeaderInfo}>
@@ -203,7 +250,7 @@ export default function ChatCallOverlay({
             </View>
           </>
         ) : (
-          /* 语音通话居中大头像 + 昵称 + 计时（Figma `311:8085`） */
+          /* 语音通话 / 来电 / 通话结束居中大头像 + 昵称 + 状态（Figma `311:8057` / `311:8085` / `311:8225`） */
           <View style={styles.audioCenter}>
             <View style={[styles.audioAvatarBox, { backgroundColor: avatarBoxBg }]}>
               <Text style={[styles.audioAvatarChar, font('500'), { color: avatarTextColor }]}>
@@ -216,172 +263,237 @@ export default function ChatCallOverlay({
             <Text style={[styles.statusLabel, font('400'), { color: palette.secondaryText }]}>
               {statusText}
             </Text>
+            {phase === 'ended' && (
+              <Text style={[styles.endedDurationLabel, font('400'), { color: palette.mutedText }]}>
+                {elapsedSec > 0 ? `通话时长 ${formatCallClock(elapsedSec)}` : '对方未接听或已取消'}
+              </Text>
+            )}
           </View>
         )}
 
-        {/* 底部控制按钮组（Figma `311:8085` / `311:8169`：3 个 64×64 玻璃圆钮 + 底部红色挂断） */}
-        <View style={[styles.controlsWrap, { paddingBottom: Math.max(insets.bottom + 28, 40) }]}>
-          <View style={styles.controlRow}>
-            <View style={styles.controlItem}>
+        {/* 底部控制区：按来电 / 结束 / 通话中三种状态分别渲染 */}
+        {phase === 'incoming' ? (
+          /* Figma `311:8057` / `311:8141` 来电邀请：拒绝 + 接听双圆钮 */
+          <View style={[styles.incomingControlsWrap, { paddingBottom: Math.max(insets.bottom + 40, 52) }]}>
+            <View style={styles.incomingAction}>
               <Pressable
-                onPress={() => {
-                  haptic.selection();
-                  setMuted((v) => !v);
-                }}
+                onPress={() => handleTransitionToEnded('declined')}
                 accessibilityRole="button"
-                accessibilityLabel={muted ? '取消静音' : '静音'}
-                style={({ pressed }) => [pressed && styles.pressed]}
+                accessibilityLabel="拒绝通话"
+                style={({ pressed }) => [styles.hangupCircle, pressed && styles.pressed]}
               >
-                <GlassSurface
-                  dark={isDark}
-                  radius={32}
-                  style={[
-                    styles.controlCircle,
-                    muted && { backgroundColor: palette.primaryText },
-                  ]}
-                >
-                  <Ionicons
-                    name={muted ? 'mic-off' : 'mic-outline'}
-                    size={26}
-                    color={muted ? palette.pageBg : palette.primaryText}
-                  />
-                </GlassSurface>
+                <Ionicons
+                  name="call"
+                  size={28}
+                  color="#ffffff"
+                  style={{ transform: [{ rotate: '135deg' }] }}
+                />
               </Pressable>
-              <Text style={[styles.controlLabel, font('400'), { color: palette.primaryText }]}>
-                {muted ? '已静音' : '静音'}
+              <Text style={[styles.controlLabel, font('500'), { color: palette.primaryText }]}>
+                拒绝
               </Text>
             </View>
 
-            {isVideo ? (
-              <>
-                <View style={styles.controlItem}>
-                  <Pressable
-                    onPress={() => {
-                      haptic.selection();
-                      setCameraOn((v) => !v);
-                    }}
-                    accessibilityRole="button"
-                    accessibilityLabel={cameraOn ? '关闭摄像头' : '开启摄像头'}
-                    style={({ pressed }) => [pressed && styles.pressed]}
-                  >
-                    <GlassSurface
-                      dark={isDark}
-                      radius={32}
-                      style={[
-                        styles.controlCircle,
-                        !cameraOn && { backgroundColor: palette.primaryText },
-                      ]}
-                    >
-                      <Ionicons
-                        name={cameraOn ? 'videocam-outline' : 'videocam-off'}
-                        size={26}
-                        color={!cameraOn ? palette.pageBg : palette.primaryText}
-                      />
-                    </GlassSurface>
-                  </Pressable>
-                  <Text style={[styles.controlLabel, font('400'), { color: palette.primaryText }]}>
-                    {cameraOn ? '摄像头' : '已关闭'}
-                  </Text>
-                </View>
-
-                <View style={styles.controlItem}>
-                  <Pressable
-                    onPress={() => {
-                      haptic.light();
-                      setFrontCamera((v) => !v);
-                    }}
-                    accessibilityRole="button"
-                    accessibilityLabel="翻转镜头"
-                    style={({ pressed }) => [pressed && styles.pressed]}
-                  >
-                    <GlassSurface dark={isDark} radius={32} style={styles.controlCircle}>
-                      <Ionicons
-                        name="camera-reverse-outline"
-                        size={26}
-                        color={palette.primaryText}
-                      />
-                    </GlassSurface>
-                  </Pressable>
-                  <Text style={[styles.controlLabel, font('400'), { color: palette.primaryText }]}>
-                    翻转镜头
-                  </Text>
-                </View>
-              </>
-            ) : (
-              <>
-                <View style={styles.controlItem}>
-                  <Pressable
-                    onPress={() => {
-                      haptic.selection();
-                      setSpeakerOn((v) => !v);
-                    }}
-                    accessibilityRole="button"
-                    accessibilityLabel={speakerOn ? '关闭扬声器' : '开启扬声器'}
-                    style={({ pressed }) => [pressed && styles.pressed]}
-                  >
-                    <GlassSurface
-                      dark={isDark}
-                      radius={32}
-                      style={[
-                        styles.controlCircle,
-                        speakerOn && { backgroundColor: palette.primaryText },
-                      ]}
-                    >
-                      <Ionicons
-                        name={speakerOn ? 'volume-high' : 'volume-medium-outline'}
-                        size={26}
-                        color={speakerOn ? palette.pageBg : palette.primaryText}
-                      />
-                    </GlassSurface>
-                  </Pressable>
-                  <Text style={[styles.controlLabel, font('400'), { color: palette.primaryText }]}>
-                    扬声器
-                  </Text>
-                </View>
-
-                <View style={styles.controlItem}>
-                  <Pressable
-                    onPress={() => {
-                      haptic.light();
-                      setKind('video');
-                      setSpeakerOn(true);
-                    }}
-                    accessibilityRole="button"
-                    accessibilityLabel="切换视频通话"
-                    style={({ pressed }) => [pressed && styles.pressed]}
-                  >
-                    <GlassSurface dark={isDark} radius={32} style={styles.controlCircle}>
-                      <Ionicons name="videocam-outline" size={26} color={palette.primaryText} />
-                    </GlassSurface>
-                  </Pressable>
-                  <Text style={[styles.controlLabel, font('400'), { color: palette.primaryText }]}>
-                    视频通话
-                  </Text>
-                </View>
-              </>
-            )}
+            <View style={styles.incomingAction}>
+              <Pressable
+                onPress={() => {
+                  haptic.success();
+                  setPhase('connected');
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="接听通话"
+                style={({ pressed }) => [styles.acceptCircle, pressed && styles.pressed]}
+              >
+                <Ionicons name={isVideo ? 'videocam' : 'call'} size={28} color="#ffffff" />
+              </Pressable>
+              <Text style={[styles.controlLabel, font('500'), { color: palette.primaryText }]}>
+                接听
+              </Text>
+            </View>
           </View>
-
-          {/* 红色挂断按钮 */}
-          <View style={styles.hangupWrap}>
+        ) : phase === 'ended' ? (
+          /* Figma `311:8225` / `323:2049` 通话已结束 / 未接通：返回聊天胶囊按钮 */
+          <View style={[styles.endedFooter, { paddingBottom: Math.max(insets.bottom + 36, 48) }]}>
             <Pressable
-              onPress={handleEnd}
+              onPress={handleReturnToChat}
               accessibilityRole="button"
-              accessibilityLabel="挂断"
-              style={({ pressed }) => [styles.hangupCircle, pressed && styles.pressed]}
+              accessibilityLabel="返回聊天"
+              style={({ pressed }) => [pressed && styles.pressed]}
             >
-              <Ionicons
-                name="call"
-                size={28}
-                color="#ffffff"
-                style={{ transform: [{ rotate: '135deg' }] }}
-              />
+              <GlassSurface dark={isDark} radius={26} style={styles.returnChatBtn}>
+                <Text style={[styles.returnChatText, font('600'), { color: palette.primaryText }]}>
+                  返回聊天
+                </Text>
+              </GlassSurface>
             </Pressable>
-            <Text style={[styles.controlLabel, font('400'), { color: palette.primaryText }]}>
-              挂断
-            </Text>
           </View>
-        </View>
+        ) : (
+          /* Figma `311:8085` / `311:8169` 通话中：3 个 64×64 玻璃圆钮 + 底部红色挂断 */
+          <View style={[styles.controlsWrap, { paddingBottom: Math.max(insets.bottom + 28, 40) }]}>
+            <View style={styles.controlRow}>
+              <View style={styles.controlItem}>
+                <Pressable
+                  onPress={() => {
+                    haptic.selection();
+                    setMuted((v) => !v);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={muted ? '取消静音' : '静音'}
+                  style={({ pressed }) => [pressed && styles.pressed]}
+                >
+                  <GlassSurface
+                    dark={isDark}
+                    radius={32}
+                    style={[
+                      styles.controlCircle,
+                      muted && { backgroundColor: palette.primaryText },
+                    ]}
+                  >
+                    <Ionicons
+                      name={muted ? 'mic-off' : 'mic-outline'}
+                      size={26}
+                      color={muted ? palette.pageBg : palette.primaryText}
+                    />
+                  </GlassSurface>
+                </Pressable>
+                <Text style={[styles.controlLabel, font('400'), { color: palette.primaryText }]}>
+                  {muted ? '已静音' : '静音'}
+                </Text>
+              </View>
+
+              {isVideo ? (
+                <>
+                  <View style={styles.controlItem}>
+                    <Pressable
+                      onPress={() => {
+                        haptic.selection();
+                        setCameraOn((v) => !v);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={cameraOn ? '关闭摄像头' : '开启摄像头'}
+                      style={({ pressed }) => [pressed && styles.pressed]}
+                    >
+                      <GlassSurface
+                        dark={isDark}
+                        radius={32}
+                        style={[
+                          styles.controlCircle,
+                          !cameraOn && { backgroundColor: palette.primaryText },
+                        ]}
+                      >
+                        <Ionicons
+                          name={cameraOn ? 'videocam-outline' : 'videocam-off'}
+                          size={26}
+                          color={!cameraOn ? palette.pageBg : palette.primaryText}
+                        />
+                      </GlassSurface>
+                    </Pressable>
+                    <Text style={[styles.controlLabel, font('400'), { color: palette.primaryText }]}>
+                      {cameraOn ? '摄像头' : '已关闭'}
+                    </Text>
+                  </View>
+
+                  <View style={styles.controlItem}>
+                    <Pressable
+                      onPress={() => {
+                        haptic.light();
+                        setFrontCamera((v) => !v);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel="翻转镜头"
+                      style={({ pressed }) => [pressed && styles.pressed]}
+                    >
+                      <GlassSurface dark={isDark} radius={32} style={styles.controlCircle}>
+                        <Ionicons
+                          name="camera-reverse-outline"
+                          size={26}
+                          color={palette.primaryText}
+                        />
+                      </GlassSurface>
+                    </Pressable>
+                    <Text style={[styles.controlLabel, font('400'), { color: palette.primaryText }]}>
+                      翻转镜头
+                    </Text>
+                  </View>
+                </>
+              ) : (
+                <>
+                  <View style={styles.controlItem}>
+                    <Pressable
+                      onPress={() => {
+                        haptic.selection();
+                        setSpeakerOn((v) => !v);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={speakerOn ? '关闭扬声器' : '开启扬声器'}
+                      style={({ pressed }) => [pressed && styles.pressed]}
+                    >
+                      <GlassSurface
+                        dark={isDark}
+                        radius={32}
+                        style={[
+                          styles.controlCircle,
+                          speakerOn && { backgroundColor: palette.primaryText },
+                        ]}
+                      >
+                        <Ionicons
+                          name={speakerOn ? 'volume-high' : 'volume-medium-outline'}
+                          size={26}
+                          color={speakerOn ? palette.pageBg : palette.primaryText}
+                        />
+                      </GlassSurface>
+                    </Pressable>
+                    <Text style={[styles.controlLabel, font('400'), { color: palette.primaryText }]}>
+                      扬声器
+                    </Text>
+                  </View>
+
+                  <View style={styles.controlItem}>
+                    <Pressable
+                      onPress={() => {
+                        haptic.light();
+                        setKind('video');
+                        setSpeakerOn(true);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel="切换视频通话"
+                      style={({ pressed }) => [pressed && styles.pressed]}
+                    >
+                      <GlassSurface dark={isDark} radius={32} style={styles.controlCircle}>
+                        <Ionicons name="videocam-outline" size={26} color={palette.primaryText} />
+                      </GlassSurface>
+                    </Pressable>
+                    <Text style={[styles.controlLabel, font('400'), { color: palette.primaryText }]}>
+                      视频通话
+                    </Text>
+                  </View>
+                </>
+              )}
+            </View>
+
+            {/* 红色挂断按钮 */}
+            <View style={styles.hangupWrap}>
+              <Pressable
+                onPress={() =>
+                  handleTransitionToEnded(phase === 'connected' ? 'completed' : 'cancelled')
+                }
+                accessibilityRole="button"
+                accessibilityLabel="挂断"
+                style={({ pressed }) => [styles.hangupCircle, pressed && styles.pressed]}
+              >
+                <Ionicons
+                  name="call"
+                  size={28}
+                  color="#ffffff"
+                  style={{ transform: [{ rotate: '135deg' }] }}
+                />
+              </Pressable>
+              <Text style={[styles.controlLabel, font('400'), { color: palette.primaryText }]}>
+                挂断
+              </Text>
+            </View>
+          </View>
+        )}
       </View>
     </Modal>
   );
@@ -404,7 +516,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  miniBtnSpacer: { width: 44 },
+  miniBtnSpacer: { width: 44, height: 44 },
   audioCenter: {
     alignItems: 'center',
     justifyContent: 'center',
@@ -436,6 +548,12 @@ const styles = StyleSheet.create({
     marginTop: 6,
     fontVariant: ['tabular-nums'],
   },
+  endedDurationLabel: {
+    fontSize: 14,
+    lineHeight: 20,
+    marginTop: 8,
+    fontVariant: ['tabular-nums'],
+  },
   localPreview: {
     position: 'absolute',
     right: 20,
@@ -458,6 +576,29 @@ const styles = StyleSheet.create({
   controlsWrap: {
     paddingHorizontal: 32,
     gap: 28,
+  },
+  incomingControlsWrap: {
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+    alignItems: 'center',
+    paddingHorizontal: 36,
+  },
+  incomingAction: {
+    alignItems: 'center',
+    gap: 10,
+  },
+  endedFooter: {
+    alignItems: 'center',
+    paddingHorizontal: 32,
+  },
+  returnChatBtn: {
+    height: 52,
+    paddingHorizontal: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  returnChatText: {
+    fontSize: 16,
   },
   controlRow: {
     flexDirection: 'row',
@@ -493,6 +634,14 @@ const styles = StyleSheet.create({
     height: 64,
     borderRadius: 32,
     backgroundColor: '#ff3b30',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  acceptCircle: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: '#34c759',
     alignItems: 'center',
     justifyContent: 'center',
   },

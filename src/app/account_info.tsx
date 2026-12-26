@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -33,6 +33,7 @@ import {
 } from '../hooks/profile/useProfileCache';
 import SettingsPage, { Group, useSettingsSplit } from '../components/settings/SettingsPage';
 import SemanticIcon from '../components/ui/SemanticIcon';
+import AvatarCropModal from '../components/profile/AvatarCropModal';
 import { useSharedTypography } from '../components/ui/sharedTypography';
 import { getInitialChar, profileColors, profileType } from '../components/profile/profileDesign';
 
@@ -76,7 +77,24 @@ export default function AccountInfoScreen() {
 
   const [activeModal, setActiveModal] = useState<'nickname' | 'syncId' | null>(null);
   const [avatarSheetVisible, setAvatarSheetVisible] = useState(false);
+  const [avatarCropVisible, setAvatarCropVisible] = useState(false);
+  const [avatarToast, setAvatarToast] = useState<{ kind: 'uploading' | 'success' | 'error'; text: string } | null>(null);
+  const avatarToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [coverSheetVisible, setCoverSheetVisible] = useState(false);
+
+  const flashAvatarToast = useCallback((kind: 'uploading' | 'success' | 'error', text: string, autoClearMs = 2000) => {
+    if (avatarToastTimerRef.current) clearTimeout(avatarToastTimerRef.current);
+    setAvatarToast({ kind, text });
+    if (autoClearMs > 0) {
+      avatarToastTimerRef.current = setTimeout(() => {
+        setAvatarToast(null);
+        avatarToastTimerRef.current = null;
+      }, autoClearMs);
+    }
+  }, []);
+  useEffect(() => () => {
+    if (avatarToastTimerRef.current) clearTimeout(avatarToastTimerRef.current);
+  }, []);
   const [localAvatarUri, setLocalAvatarUri] = useState<string | null>(null);
   const [localCoverUri, setLocalCoverUri] = useState<string | null>(null);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
@@ -396,7 +414,26 @@ export default function AccountInfoScreen() {
     }
   };
 
-  const handlePickAvatar = async () => {
+  const applySelectedAvatarUri = async (sourceUri: string) => {
+    if (!user?.id) return;
+    setAvatarCropVisible(false);
+    setUploadingAvatar(true);
+    flashAvatarToast('uploading', '正在上传头像…', 0);
+    try {
+      const savedUri = persistPickedImage(sourceUri, 'profile_avatar', user.id);
+      setLocalAvatarUri(savedUri);
+      await AsyncStorage.setItem(`@profile_avatar_${user.id}`, savedUri);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      flashAvatarToast('success', '头像已更新', 2200);
+    } catch {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      flashAvatarToast('error', '头像上传失败，请重试。', 2600);
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
+  const handlePickAvatarSystem = async () => {
     setAvatarSheetVisible(false);
     if (!user?.id) return;
     try {
@@ -412,17 +449,15 @@ export default function AccountInfoScreen() {
         quality: 0.75,
       });
       if (res.canceled || !res.assets?.[0]?.uri) return;
-      const savedUri = persistPickedImage(res.assets[0].uri, 'profile_avatar', user.id);
-      setUploadingAvatar(true);
-      setLocalAvatarUri(savedUri);
-      await AsyncStorage.setItem(`@profile_avatar_${user.id}`, savedUri);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      Alert.alert('头像已更新', '新头像已保存并同步到个人主页。');
+      await applySelectedAvatarUri(res.assets[0].uri);
     } catch {
-      Alert.alert('更换失败', '请稍后重试选择照片。');
-    } finally {
-      setUploadingAvatar(false);
+      flashAvatarToast('error', '头像上传失败，请重试。', 2600);
     }
+  };
+
+  const handlePickAvatar = () => {
+    setAvatarSheetVisible(false);
+    setAvatarCropVisible(true);
   };
 
   const handlePickCover = async () => {
@@ -647,6 +682,41 @@ export default function AccountInfoScreen() {
           </Text>
         </>
       )}
+
+      {/* Figma P2.4 `396:15219` 图片选择 + `395:779` 裁剪预览 */}
+      <AvatarCropModal
+        visible={avatarCropVisible}
+        onClose={() => setAvatarCropVisible(false)}
+        onConfirmUri={(uri) => {
+          void applySelectedAvatarUri(uri);
+        }}
+        onFallbackSystemPicker={() => {
+          void handlePickAvatarSystem();
+        }}
+      />
+
+      {/* Figma P2.4 `395:808` 上传中 / `395:830` 已更新 / `395:852` 上传失败 胶囊提示 */}
+      {avatarToast ? (
+        <View style={styles.avatarToastWrap} pointerEvents="none">
+          <GlassSurface dark={isDark} radius={22} style={styles.avatarToastPill}>
+            {avatarToast.kind === 'uploading' ? (
+              <ActivityIndicator size="small" color={palette.accent} />
+            ) : null}
+            <Text
+              style={[
+                styles.avatarToastText,
+                font('500'),
+                {
+                  color:
+                    avatarToast.kind === 'error' ? palette.danger : palette.primaryText,
+                },
+              ]}
+            >
+              {avatarToast.text}
+            </Text>
+          </GlassSurface>
+        </View>
+      ) : null}
 
       {/* Figma P2.4 `395:717` 更换头像底部 Liquid Glass 卡片 */}
       <Modal
@@ -929,4 +999,16 @@ const styles = StyleSheet.create({
   modalBtn: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   modalBtnText: { fontSize: 16 },
   modalDivider: { width: StyleSheet.hairlineWidth, height: '100%' },
+  avatarToastWrap: {
+    alignItems: 'center',
+    marginTop: 12,
+  },
+  avatarToastPill: {
+    height: 42,
+    paddingHorizontal: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  avatarToastText: { fontSize: 14 },
 });

@@ -1,7 +1,7 @@
 // --- START OF FILE src/app/bind_partner.tsx ---
 import type { FriendProfile } from '../hooks/chat/useChatList';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { View, Text, StyleSheet, FlatList, Pressable, Alert, ActivityIndicator, useWindowDimensions } from 'react-native';
+import { View, Text, StyleSheet, FlatList, Pressable, Alert, ActivityIndicator, Modal, ScrollView, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
@@ -14,6 +14,7 @@ import { useHealthData } from '../hooks/useHealthData';
 import { buildProfileCacheKey } from '../hooks/profile/useProfileCache';
 import { supabase } from '../services/supabase';
 import { sendPushNotification } from '../services/pushService';
+import FigmaSwitch from '../components/ui/FigmaSwitch';
 import GlassSurface from '../components/ui/GlassSurface';
 import SemanticIcon from '../components/ui/SemanticIcon';
 import { getDeviceLayout } from '../components/ui/adaptiveLayout';
@@ -24,6 +25,30 @@ import {
   profileColors,
   profileType,
 } from '../components/profile/profileDesign';
+
+const PARTNER_SHARING_MODULES: readonly { key: string; label: string }[] = [
+  { key: 'activity', label: '步数与活动' },
+  { key: 'sleep', label: '睡眠' },
+  { key: 'water', label: '饮水' },
+  { key: 'diet', label: '饮食' },
+  { key: 'body', label: '身体测量' },
+  { key: 'mental', label: '心理健康' },
+  { key: 'habits', label: '生活习惯' },
+  { key: 'medication', label: '用药' },
+  { key: 'cycle', label: '经期管理' },
+];
+
+const DEFAULT_SHARING_PERMS: Record<string, boolean> = {
+  water: true,
+  diet: true,
+  activity: false,
+  sleep: false,
+  body: false,
+  mental: false,
+  habits: false,
+  medication: false,
+  cycle: false,
+};
 
 interface PartnerIdentity { userId: string | null; epoch: number }
 interface PartnerPageData {
@@ -398,8 +423,8 @@ export default function BindPartnerScreen() {
             sendPushNotification(friendId, '', '向你发来了搭子邀请', { type: 'chat', targetId: user!.id });
 
             commitPageStateRef.current!(origin, { loading: false });
+            setPendingInvite({ friendId, friendName });
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-            Alert.alert('邀请已发送', '邀请卡片已发送，请等待对方在聊天中同意！', [{ text: '好的', onPress: () => router.back() }]);
           });
       }}
     ]);
@@ -454,36 +479,216 @@ export default function BindPartnerScreen() {
     ]);
   };
 
+  const [pendingInvite, setPendingInvite] = useState<{ friendId: string; friendName: string } | null>(null);
+  const [sharingModalVisible, setSharingModalVisible] = useState(false);
+  const [sharingPerms, setSharingPerms] = useState<Record<string, boolean>>(DEFAULT_SHARING_PERMS);
+
+  const prefsStorageKey = `@health_v2_prefs_${user?.id || 'guest'}`;
+
+  useEffect(() => {
+    let cancelled = false;
+    AsyncStorage.getItem(prefsStorageKey)
+      .then((raw) => {
+        if (cancelled || !raw) return;
+        const parsed = JSON.parse(raw) as { sharingPerms?: Record<string, boolean> };
+        if (parsed?.sharingPerms) {
+          setSharingPerms({ ...DEFAULT_SHARING_PERMS, ...parsed.sharingPerms });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [prefsStorageKey]);
+
+  const handleSaveSharingPerms = async (nextPerms: Record<string, boolean>) => {
+    setSharingPerms(nextPerms);
+    try {
+      const raw = await AsyncStorage.getItem(prefsStorageKey);
+      const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+      await AsyncStorage.setItem(
+        prefsStorageKey,
+        JSON.stringify({ ...parsed, sharingPerms: nextPerms }),
+      );
+    } catch {}
+  };
+
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: palette.background }]} edges={['left', 'right']}>
       <BindPartnerContent
         friends={visibleFriends}
         boundPartnerId={visibleBoundPartnerId}
+        pendingInvite={visibleBoundPartnerId ? null : pendingInvite}
+        sharingEnabledCount={Object.values(sharingPerms).filter(Boolean).length}
         loading={visibleLoading}
         onBack={() => router.back()}
         onBindPartner={handleBindPartner}
         onUnbind={handleUnbind}
+        onOpenSharingPerms={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          setSharingModalVisible(true);
+        }}
+      />
+
+      {/* Figma P2.5 `401:19307` 搭子空间 / 健康共享权限 */}
+      <PartnerSharingPermsModal
+        visible={sharingModalVisible}
+        perms={sharingPerms}
+        onClose={() => setSharingModalVisible(false)}
+        onSave={async (next) => {
+          await handleSaveSharingPerms(next);
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          setSharingModalVisible(false);
+        }}
       />
     </SafeAreaView>
+  );
+}
+
+function PartnerSharingPermsModal({
+  visible,
+  perms,
+  onClose,
+  onSave,
+}: {
+  visible: boolean;
+  perms: Record<string, boolean>;
+  onClose: () => void;
+  onSave: (next: Record<string, boolean>) => void;
+}) {
+  const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
+  const font = useSharedTypography();
+  const insets = useSafeAreaInsets();
+  const [draft, setDraft] = useState<Record<string, boolean>>(perms);
+
+  useEffect(() => {
+    if (!visible) return;
+    const t = setTimeout(() => setDraft(perms), 0);
+    return () => clearTimeout(t);
+  }, [visible, perms]);
+
+  if (!visible) return null;
+
+  return (
+    <Modal visible transparent={false} animationType="slide" onRequestClose={onClose}>
+      <View style={[styles.container, { backgroundColor: palette.pageBg }]}>
+        <View
+          style={[
+            styles.sharingHeader,
+            { paddingTop: Math.max(insets.top + 8, 16) },
+          ]}
+        >
+          <Pressable onPress={onClose} style={({ pressed }) => [pressed && styles.pressed]}>
+            <GlassSurface dark={isDark} radius={22} style={styles.circleBtn}>
+              <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
+            </GlassSurface>
+          </Pressable>
+          <Pressable
+            onPress={() => onSave(draft)}
+            style={({ pressed }) => [pressed && styles.pressed]}
+          >
+            <GlassSurface dark={isDark} radius={22} style={styles.savePill}>
+              <Text style={[styles.savePillText, font('600'), { color: palette.accent }]}>保存</Text>
+            </GlassSurface>
+          </Pressable>
+        </View>
+
+        <ScrollView
+          contentContainerStyle={[
+            styles.sharingScroll,
+            { paddingBottom: Math.max(insets.bottom + 36, 48) },
+          ]}
+          showsVerticalScrollIndicator={false}
+        >
+          <Text style={[profileType.subPageTitle, font('700'), { color: palette.primaryText }]}>
+            共享权限
+          </Text>
+          <Text style={[profileType.caption, font('400'), styles.sharingSub, { color: palette.secondaryText }]}>
+            选择允许搭子查看的健康数据
+          </Text>
+
+          <Text style={[styles.sharingGroupLabel, font('600'), { color: palette.secondaryText }]}>
+            共享项目
+          </Text>
+          <View style={[styles.sharingCard, { backgroundColor: palette.cardBg }]}>
+            {PARTNER_SHARING_MODULES.map((mod, idx) => (
+              <View
+                key={mod.key}
+                style={[
+                  styles.sharingRow,
+                  idx < PARTNER_SHARING_MODULES.length - 1 && {
+                    borderBottomWidth: StyleSheet.hairlineWidth,
+                    borderBottomColor: palette.separator,
+                  },
+                ]}
+              >
+                <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
+                  {mod.label}
+                </Text>
+                <FigmaSwitch
+                  value={Boolean(draft[mod.key])}
+                  onValueChange={(val) => {
+                    Haptics.selectionAsync();
+                    setDraft((prev) => ({ ...prev, [mod.key]: val }));
+                  }}
+                  accessibilityLabel={`共享${mod.label}`}
+                />
+              </View>
+            ))}
+          </View>
+
+          <Text style={[profileType.caption, font('400'), styles.sharingHint, { color: palette.secondaryText }]}>
+            仅共享已开启的类别，可随时撤销。
+          </Text>
+
+          <Pressable
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+              const allOff: Record<string, boolean> = {};
+              PARTNER_SHARING_MODULES.forEach((m) => {
+                allOff[m.key] = false;
+              });
+              setDraft(allOff);
+            }}
+            style={({ pressed }) => [
+              styles.stopAllCard,
+              { backgroundColor: palette.cardBg },
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={[profileType.rowTitle, font('500'), { color: palette.danger }]}>
+              停止全部共享
+            </Text>
+          </Pressable>
+        </ScrollView>
+      </View>
+    </Modal>
   );
 }
 
 interface BindPartnerContentProps {
   friends: FriendProfile[];
   boundPartnerId: string | null;
+  pendingInvite: { friendId: string; friendName: string } | null;
+  sharingEnabledCount: number;
   loading: boolean;
   onBack: () => void;
   onBindPartner: (friendId: string, friendName: string) => void;
   onUnbind: () => void;
+  onOpenSharingPerms: () => void;
 }
 
 function BindPartnerContent({
   friends,
   boundPartnerId,
+  pendingInvite,
+  sharingEnabledCount,
   loading,
   onBack,
   onBindPartner,
   onUnbind,
+  onOpenSharingPerms,
 }: BindPartnerContentProps) {
   const { isDark } = useAppTheme();
   const palette = isDark ? profileColors.dark : profileColors.light;
@@ -528,6 +733,27 @@ function BindPartnerContent({
 
           <View style={[styles.manageCard, { backgroundColor: palette.cardBg }]}>
             <Pressable
+              style={({ pressed }) => [
+                styles.manageRowSplit,
+                { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.separator },
+                pressed && styles.pressed,
+              ]}
+              onPress={onOpenSharingPerms}
+              accessibilityRole="button"
+              accessibilityLabel={`健康共享权限，已开启 ${sharingEnabledCount} 项`}
+            >
+              <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
+                健康共享权限
+              </Text>
+              <View style={styles.manageRight}>
+                <Text style={[profileType.caption, font('400'), { color: palette.secondaryText }]}>
+                  已开启 {sharingEnabledCount} 项
+                </Text>
+                <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+              </View>
+            </Pressable>
+
+            <Pressable
               style={({ pressed }) => [styles.manageRow, pressed && styles.pressed]}
               onPress={onUnbind}
               accessibilityRole="button"
@@ -539,6 +765,24 @@ function BindPartnerContent({
             </Pressable>
           </View>
         </>
+      ) : pendingInvite ? (
+        /* Figma P2.5 `401:19291` 搭子空间 / 等待接受 */
+        <View style={[styles.relationCard, { backgroundColor: palette.cardBg }]}>
+          <Text style={[styles.relationName, font('600'), { color: palette.primaryText }]}>
+            {pendingInvite.friendName}
+          </Text>
+          <Text style={[profileType.body, font('400'), styles.relationState, { color: palette.accent }]}>
+            已发送搭子邀请
+          </Text>
+          <Text style={[profileType.caption, font('400'), styles.relationNote, { color: palette.secondaryText }]}>
+            健康数据默认不共享
+          </Text>
+          <View style={[styles.pendingPill, { backgroundColor: palette.pageBg }]}>
+            <Text style={[profileType.caption, font('500'), { color: palette.secondaryText }]}>
+              等待对方接受邀请
+            </Text>
+          </View>
+        </View>
       ) : (
         <View style={[styles.relationCard, { backgroundColor: palette.cardBg }]}>
           <Text style={[styles.relationName, font('600'), { color: palette.primaryText }]}>
@@ -694,6 +938,71 @@ const styles = StyleSheet.create({
   },
   manageRow: {
     height: 56,
+    justifyContent: 'center',
+  },
+  manageRowSplit: {
+    height: 56,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  manageRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  pendingPill: {
+    marginTop: 14,
+    alignSelf: 'flex-start',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 14,
+  },
+  sharingHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingBottom: 10,
+  },
+  savePill: {
+    height: 44,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  savePillText: { fontSize: 16 },
+  sharingScroll: {
+    paddingHorizontal: 20,
+    paddingTop: 4,
+  },
+  sharingSub: { marginTop: 4, marginBottom: 18 },
+  sharingGroupLabel: {
+    fontSize: 13,
+    lineHeight: 18,
+    marginBottom: 8,
+    paddingLeft: 4,
+  },
+  sharingCard: {
+    borderRadius: 18,
+    paddingHorizontal: 16,
+    overflow: 'hidden',
+  },
+  sharingRow: {
+    height: 54,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  sharingHint: {
+    marginTop: 10,
+    paddingHorizontal: 4,
+  },
+  stopAllCard: {
+    marginTop: 20,
+    height: 54,
+    borderRadius: 18,
+    alignItems: 'center',
     justifyContent: 'center',
   },
   listHeading: {

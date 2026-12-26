@@ -20,6 +20,7 @@ import { haptic } from '../../constants/haptics';
 import GlassSurface from '../../components/ui/GlassSurface';
 import SemanticIcon from '../../components/ui/SemanticIcon';
 import SpringGlassPressable from '../../components/ui/SpringGlassPressable';
+import HealthGoalAndManageModals, { type HealthModalKind } from '../../components/health/HealthGoalAndManageModals';
 import { getDeviceLayout } from '../../components/ui/adaptiveLayout';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import {
@@ -102,9 +103,10 @@ export default function HealthDetailScreen() {
     clearDateAnomalyNotice,
   } = useHealthData()!;
 
-  const { data: v2 } = useHealthV2Store(user?.id);
+  const { data: v2, updateData: updateV2 } = useHealthV2Store(user?.id);
 
   const [segment, setSegment] = useState<HealthSegment>('summary');
+  const [sharedGoalModal, setSharedGoalModal] = useState<HealthModalKind>(null);
   const [todayLabel] = useState(() => formatHealthDateLabel(new Date()));
   const [summaryPrefs, setSummaryPrefs] = useState<Record<string, boolean> | null>(null);
 
@@ -679,20 +681,48 @@ export default function HealthDetailScreen() {
                     </Pressable>
                   </View>
 
-                  <Text
-                    style={[
-                      healthType.sectionTitle,
-                      font('700'),
-                      styles.sectionHeading,
-                      { color: palette.primaryText },
+                  <View style={styles.sharedGoalHeaderRow}>
+                    <Text
+                      style={[
+                        healthType.sectionTitle,
+                        font('700'),
+                        styles.sectionHeading,
+                        { color: palette.primaryText },
+                      ]}
+                    >
+                      共同目标
+                    </Text>
+                    <Pressable
+                      onPress={() => {
+                        haptic.light();
+                        setSharedGoalModal('sharedGoals');
+                      }}
+                      style={({ pressed }) => [styles.sharedGoalManageBtn, pressed && styles.pressed]}
+                    >
+                      <Text style={[healthType.body, font('500'), { color: palette.accent }]}>
+                        管理与创建
+                      </Text>
+                    </Pressable>
+                  </View>
+                  <Pressable
+                    onPress={() => {
+                      haptic.light();
+                      setSharedGoalModal('sharedGoals');
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="查看与管理共同目标"
+                    style={({ pressed }) => [
+                      styles.shareHeroCard,
+                      { backgroundColor: palette.cardBg },
+                      pressed && styles.pressed,
                     ]}
                   >
-                    共同目标
-                  </Text>
-                  <View style={[styles.shareHeroCard, { backgroundColor: palette.cardBg }]}>
-                    <Text style={[styles.shareCardTitle, font('600'), { color: palette.primaryText }]}>
-                      每日饮水目标
-                    </Text>
+                    <View style={styles.sharedGoalCardTop}>
+                      <Text style={[styles.shareCardTitle, font('600'), { color: palette.primaryText }]}>
+                        每日饮水目标
+                      </Text>
+                      <Text style={[healthType.caption, font('500'), { color: palette.accent }]}>查看</Text>
+                    </View>
 
                     <View style={styles.goalCompareRow}>
                       <Text style={[styles.goalCompareLabel, font('400'), { color: palette.secondaryText }]}>
@@ -727,7 +757,34 @@ export default function HealthDetailScreen() {
                         {partnerWaterPercent}%
                       </Text>
                     </View>
-                  </View>
+                  </Pressable>
+
+                  {v2.sharedGoals.slice(0, 2).map((goal) => (
+                    <Pressable
+                      key={goal.id}
+                      onPress={() => {
+                        haptic.light();
+                        setSharedGoalModal('sharedGoals');
+                      }}
+                      style={({ pressed }) => [
+                        styles.shareHeroCard,
+                        { backgroundColor: palette.cardBg, marginTop: 10 },
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <View style={styles.sharedGoalCardTop}>
+                        <Text style={[styles.shareCardTitle, font('600'), { color: palette.primaryText }]}>
+                          {goal.title}
+                        </Text>
+                        <Text style={[healthType.caption, font('500'), { color: palette.secondaryText }]}>
+                          {goal.status === 'pending' ? '等待同意' : '进行中'}
+                        </Text>
+                      </View>
+                      <Text style={[healthType.caption, font('400'), { color: palette.secondaryText }]}>
+                        我的每日目标：{goal.myTargetText}
+                      </Text>
+                    </Pressable>
+                  ))}
 
                   <Text
                     style={[
@@ -879,12 +936,40 @@ export default function HealthDetailScreen() {
           </GlassSurface>
         </SpringGlassPressable>
       </View>
+
+      <HealthGoalAndManageModals
+        dark={isDark}
+        modal={sharedGoalModal}
+        onClose={() => setSharedGoalModal(null)}
+        onNavigateModal={setSharedGoalModal}
+        v2={v2}
+        updateV2={updateV2}
+        maxWater={safeMaxWater}
+        waterPercent={waterPercent}
+        partnerWaterPercent={partnerWaterPercent}
+      />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1, position: 'relative' },
+  sharedGoalHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  sharedGoalManageBtn: {
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+    marginTop: 10,
+  },
+  sharedGoalCardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
   topBar: {
     position: 'absolute',
     left: 0,

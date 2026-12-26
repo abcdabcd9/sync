@@ -3,7 +3,8 @@ import type { LocalChatMessage } from '../hooks/chat/useChatMessages';
 import type { ChatActionMessage } from './ChatContextMenu';
 import type { ChatInputHandle } from './ChatInputBar';
 import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { View, Text, StyleSheet, FlatList, Keyboard, Modal, ActivityIndicator, Alert } from 'react-native';
+import { View, Text, StyleSheet, FlatList, Keyboard, Modal, ActivityIndicator, Alert, Pressable } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import GlassSurface from './ui/GlassSurface';
 import SemanticIcon from './ui/SemanticIcon';
@@ -34,6 +35,7 @@ import ChatInputBar from './ChatInputBar';
 import InteractiveMediaViewer from './InteractiveMediaViewer';
 import ChatContextMenu from './ChatContextMenu';
 import ChatCallOverlay, { type CallKind } from './chat/ChatCallOverlay';
+import ChatMediaPickerSheet from './chat/ChatMediaPickerSheet';
 import { useCinema } from '../hooks/useCinema';
 import { useOwnerKey } from '../hooks/useOwnerKey';
 
@@ -112,7 +114,23 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   //    绝不能仅依赖 useEffect 的后续清理（首帧仍会闪现旧账号消息）。
   const { ownerKey: currentOwnerKey } = useOwnerKey();
   const isOwnerMismatch = messagesOwnerKey !== currentOwnerKey;
-  const { pickAndSendMedia } = useMediaUpload({ targetId, user, saveAndSend, patchMessage, deleteMessage });
+  const { pickAndSendMedia, sendMediaAssets } = useMediaUpload({ targetId, user, saveAndSend, patchMessage, deleteMessage });
+  const [mediaPickerVisible, setMediaPickerVisible] = useState(false);
+  const [moreMenuVisible, setMoreMenuVisible] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState<{ kind: 'recall' | 'delete'; id: string } | null>(null);
+  const [toastText, setToastText] = useState<string | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showChatToast = useCallback((msg: string) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToastText(msg);
+    toastTimerRef.current = setTimeout(() => {
+      setToastText(null);
+      toastTimerRef.current = null;
+    }, 1800);
+  }, []);
+  useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+  }, []);
   const { startRecord, stopAndSendRecord, cancelRecord, stopRecordForTranscribe, audioRecorder } = useAudioRecorder({ targetId, user, saveAndSend, patchMessage });
 
   // ===== 会话偏好（背景） + 收藏 =====
@@ -512,6 +530,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     await Clipboard.setStringAsync(text!);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     setActionMessage(null);
+    showChatToast('已复制');
   };
 
   const handleSaveToAlbum = async (rawValue: string | null | undefined) => {
@@ -560,14 +579,31 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     const added = favorites.addFavorite(msg, { peerId: targetId, peerName: targetName || '' });
     if (added) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      showChatToast('已收藏');
     } else {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-      Alert.alert('已收藏', '这条消息已经在你的收藏里了。');
+      showChatToast('已在收藏中');
     }
     setActionMessage(null);
-  }, [actionMessage, favorites, targetId, targetName]);
-  const handleDelete = useCallback(async (id: string) => { setActionMessage(null); await deleteMessage(id); }, [deleteMessage]);
-  const handleRecallMsg = useCallback(async (id: string) => { setActionMessage(null); await revokeMessage(id); }, [revokeMessage]);
+  }, [actionMessage, favorites, targetId, targetName, showChatToast]);
+  const handleDelete = useCallback((id: string) => {
+    setActionMessage(null);
+    setConfirmDialog({ kind: 'delete', id });
+  }, []);
+  const handleRecallMsg = useCallback((id: string) => {
+    setActionMessage(null);
+    setConfirmDialog({ kind: 'recall', id });
+  }, []);
+  const handleConfirmDialogAction = useCallback(async () => {
+    const current = confirmDialog;
+    setConfirmDialog(null);
+    if (!current) return;
+    if (current.kind === 'recall') {
+      await revokeMessage(current.id);
+    } else {
+      await deleteMessage(current.id);
+    }
+  }, [confirmDialog, revokeMessage, deleteMessage]);
 
   const [callState, setCallState] = useState<{ visible: boolean; kind: CallKind }>({
     visible: false,
@@ -675,6 +711,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
                     onLongPressMessage={handleLongPressMessage} onJoinCinema={(roomId) => router.push({ pathname: '/cinema', params: { roomId } })}
                     onAcceptPartner={handleAcceptPartner} onRejectPartner={handleRejectPartner}
                     onResendMessage={handleResendMessage}
+                    onRedialCall={handleStartCall}
                   />
                 </View>
               );
@@ -696,7 +733,10 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
             onStartRecord={() => { setPlayingAudioId(null); setAudioPlayback(null); startRecord(); }} onStopRecord={stopAndSendRecord} onCancelRecord={cancelRecord}
             onStopRecordForTranscribe={stopRecordForTranscribe}
             onSendRecordedAudio={handleSendRecordedAudio}
-            onPickMedia={pickAndSendMedia} onNudge={handleNudge} audioRecorder={audioRecorder}
+            onPickMedia={() => {
+              Keyboard.dismiss();
+              setMediaPickerVisible(true);
+            }} onNudge={handleNudge} audioRecorder={audioRecorder}
             onStartCall={handleStartCall}
             onBottomInsetChange={setBottomInputInset}
           />
@@ -734,15 +774,165 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         </SpringGlassPressable>
 
         <SpringGlassPressable
-          onPress={openChatSettings}
-          accessibilityLabel="聊天设置"
-          accessibilityHint="打开聊天设置页面"
+          onPress={() => {
+            Keyboard.dismiss();
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            setMoreMenuVisible((v) => !v);
+          }}
+          accessibilityLabel="更多菜单"
+          accessibilityHint="打开单聊更多菜单"
         >
           <GlassSurface dark={isDark} radius={22} style={styles.headerCircleBtn}>
             <SemanticIcon name="ellipsis" size={20} color={chatTheme.primaryText} />
           </GlassSurface>
         </SpringGlassPressable>
       </View>
+
+      {/* Figma `308:1283` 单聊右上角更多菜单浮层 */}
+      <Modal
+        visible={moreMenuVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setMoreMenuVisible(false)}
+      >
+        <Pressable style={StyleSheet.absoluteFill} onPress={() => setMoreMenuVisible(false)}>
+          <View style={[styles.moreMenuAnchor, { top: headerTopOffset + 52 }]}>
+            <GlassSurface dark={isDark} radius={20} style={styles.moreMenuCard}>
+              {[
+                {
+                  label: '联系人详情',
+                  icon: 'personCircle' as const,
+                  onPress: () => {
+                    setMoreMenuVisible(false);
+                    router.push({
+                      pathname: '/contact_profile',
+                      params: { id: targetId, nickname: targetName || '' },
+                    });
+                  },
+                },
+                {
+                  label: '聊天设置',
+                  icon: 'settings' as const,
+                  onPress: () => {
+                    setMoreMenuVisible(false);
+                    openChatSettings();
+                  },
+                },
+                {
+                  label: '搜索聊天记录',
+                  icon: 'search' as const,
+                  onPress: () => {
+                    setMoreMenuVisible(false);
+                    router.push({
+                      pathname: '/chat/chat_search',
+                      params: { targetId, targetName: targetName || '' },
+                    });
+                  },
+                },
+                {
+                  label: '消息收藏',
+                  icon: 'starOutline' as const,
+                  onPress: () => {
+                    setMoreMenuVisible(false);
+                    router.push('/chat/favorites');
+                  },
+                },
+              ].map((entry, idx, arr) => (
+                <Pressable
+                  key={entry.label}
+                  onPress={() => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    entry.onPress();
+                  }}
+                  style={({ pressed }) => [
+                    styles.moreMenuRow,
+                    idx < arr.length - 1 && {
+                      borderBottomWidth: StyleSheet.hairlineWidth,
+                      borderBottomColor: chatTheme.divider,
+                    },
+                    pressed && { opacity: 0.65 },
+                  ]}
+                >
+                  <Text style={[styles.moreMenuLabel, { color: chatTheme.primaryText }]}>
+                    {entry.label}
+                  </Text>
+                  <SemanticIcon name={entry.icon} size={18} color={chatTheme.primaryText} />
+                </Pressable>
+              ))}
+            </GlassSurface>
+          </View>
+        </Pressable>
+      </Modal>
+
+      {/* Figma `304:1203` / `304:1259` 复制成功 / 收藏成功 胶囊轻提示 */}
+      {toastText ? (
+        <View pointerEvents="none" style={[styles.toastHost, { top: headerTopOffset + 60 }]}>
+          <GlassSurface dark={isDark} radius={22} style={styles.toastPill}>
+            <Ionicons name="checkmark" size={16} color={chatTheme.accent} />
+            <Text style={[styles.toastText, { color: chatTheme.primaryText }]}>{toastText}</Text>
+          </GlassSurface>
+        </View>
+      ) : null}
+
+      {/* Figma `304:1315` 撤回确认 & `304:1427` 删除确认 Liquid Glass 居中确认卡片 */}
+      <Modal
+        visible={confirmDialog !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setConfirmDialog(null)}
+      >
+        <Pressable style={styles.confirmBackdrop} onPress={() => setConfirmDialog(null)}>
+          <Pressable style={styles.confirmBoxWrap} onPress={() => {}}>
+            <GlassSurface dark={isDark} radius={24} style={styles.confirmCard}>
+              <Text style={[styles.confirmTitle, { color: chatTheme.primaryText }]}>
+                {confirmDialog?.kind === 'recall' ? '撤回这条消息？' : '删除这条消息？'}
+              </Text>
+              <Text style={[styles.confirmDesc, { color: chatTheme.secondaryText }]}>
+                {confirmDialog?.kind === 'recall'
+                  ? '撤回后，双方将看到撤回提示。'
+                  : '仅从你的聊天记录中删除。'}
+              </Text>
+              <View style={[styles.confirmDivider, { backgroundColor: chatTheme.divider }]} />
+              <View style={styles.confirmActions}>
+                <Pressable
+                  onPress={() => setConfirmDialog(null)}
+                  style={({ pressed }) => [styles.confirmBtn, pressed && { opacity: 0.6 }]}
+                >
+                  <Text style={[styles.confirmCancelText, { color: chatTheme.primaryText }]}>
+                    取消
+                  </Text>
+                </Pressable>
+                <View style={[styles.confirmVertSep, { backgroundColor: chatTheme.divider }]} />
+                <Pressable
+                  onPress={handleConfirmDialogAction}
+                  style={({ pressed }) => [styles.confirmBtn, pressed && { opacity: 0.6 }]}
+                >
+                  <Text
+                    style={[
+                      styles.confirmDestructiveText,
+                      {
+                        color:
+                          confirmDialog?.kind === 'delete'
+                            ? chatTheme.danger
+                            : chatTheme.accent,
+                      },
+                    ]}
+                  >
+                    {confirmDialog?.kind === 'recall' ? '撤回' : '删除'}
+                  </Text>
+                </Pressable>
+              </View>
+            </GlassSurface>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      <ChatMediaPickerSheet
+        visible={mediaPickerVisible}
+        onClose={() => setMediaPickerVisible(false)}
+        onSendAssets={sendMediaAssets}
+        onFallbackSystemPicker={pickAndSendMedia}
+      />
 
       <Modal visible={previewState.visible} transparent={true} animationType="none" onRequestClose={() => setPreviewState((p) => ({ ...p, visible: false }))}>
         {previewState.visible && (
@@ -758,15 +948,24 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         visible={callState.visible}
         initialKind={callState.kind}
         peerName={targetName || '好友'}
-        onHangup={({ kind, durationSec }) => {
+        onHangup={({ kind, durationSec, outcome }) => {
           setCallState((prev) => ({ ...prev, visible: false }));
           const label = kind === 'video' ? '视频通话' : '语音通话';
-          const text = durationSec > 0 ? `${label} ${formatDuration(durationSec)}` : `${label}已取消`;
+          const text =
+            outcome === 'completed' && durationSec > 0
+              ? `${label} ${formatDuration(durationSec)}`
+              : outcome === 'missed'
+                ? kind === 'video'
+                  ? '未接视频来电'
+                  : '未接语音来电'
+                : outcome === 'declined'
+                  ? `已拒绝${label}`
+                  : `${label}已取消`;
           saveAndSend({
             id: Crypto.randomUUID(),
             type: 'action',
             text,
-            isMe: true,
+            isMe: outcome !== 'missed',
             timestamp: Date.now(),
           });
         }}
@@ -807,5 +1006,84 @@ const styles = StyleSheet.create({
   loadingContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   timeDividerContainer: { alignItems: 'center', justifyContent: 'center', marginVertical: 10, width: '100%' },
   timeDividerText: { fontSize: 12, textAlign: 'center', fontWeight: '500' },
+  moreMenuAnchor: {
+    position: 'absolute',
+    right: 16,
+    width: 196,
+    zIndex: 100,
+  },
+  moreMenuCard: {
+    paddingHorizontal: 16,
+    paddingVertical: 4,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 12 },
+    shadowOpacity: 0.2,
+    shadowRadius: 24,
+    elevation: 12,
+  },
+  moreMenuRow: {
+    height: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  moreMenuLabel: { fontSize: 16, fontWeight: '500' },
+  toastHost: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+    zIndex: 90,
+  },
+  toastPill: {
+    height: 40,
+    paddingHorizontal: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.14,
+    shadowRadius: 16,
+    elevation: 6,
+  },
+  toastText: { fontSize: 14, fontWeight: '500' },
+  confirmBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.34)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 32,
+  },
+  confirmBoxWrap: { width: '100%', maxWidth: 310 },
+  confirmCard: {
+    paddingTop: 22,
+    overflow: 'hidden',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 14 },
+    shadowOpacity: 0.22,
+    shadowRadius: 28,
+    elevation: 12,
+  },
+  confirmTitle: {
+    fontSize: 17,
+    fontWeight: '600',
+    textAlign: 'center',
+    paddingHorizontal: 20,
+  },
+  confirmDesc: {
+    fontSize: 13,
+    lineHeight: 18,
+    textAlign: 'center',
+    marginTop: 8,
+    marginBottom: 20,
+    paddingHorizontal: 20,
+  },
+  confirmDivider: { height: StyleSheet.hairlineWidth, width: '100%' },
+  confirmActions: { flexDirection: 'row', height: 48 },
+  confirmBtn: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  confirmVertSep: { width: StyleSheet.hairlineWidth, height: '100%' },
+  confirmCancelText: { fontSize: 16, fontWeight: '400' },
+  confirmDestructiveText: { fontSize: 16, fontWeight: '600' },
 });
 // --- END OF FILE src/components/ChatRoomInner.tsx ---

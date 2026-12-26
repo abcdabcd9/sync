@@ -23,12 +23,15 @@ import { useHealthData } from '../../hooks/useHealthData';
 import {
   formatNowClock,
   useHealthV2Store,
+  type HabitItem,
   type HealthCategoryKey,
   type HealthLogEntry,
+  type MedPlanItem,
 } from '../../hooks/health/useHealthV2Store';
 import { haptic } from '../../constants/haptics';
 import WaterProgress from '../../components/WaterProgress';
 import MealDetailSheet from '../../components/MealDetailSheet';
+import HealthGoalAndManageModals, { type HealthModalKind } from '../../components/health/HealthGoalAndManageModals';
 import GlassSurface from '../../components/ui/GlassSurface';
 import SemanticIcon from '../../components/ui/SemanticIcon';
 import { getDeviceLayout } from '../../components/ui/adaptiveLayout';
@@ -280,6 +283,9 @@ export default function HealthCategoryDetailScreen() {
 
   const [range, setRange] = useState<TimeRange>('week');
   const [addModalVisible, setAddModalVisible] = useState(false);
+  const [figmaModal, setFigmaModal] = useState<HealthModalKind>(null);
+  const [selectedHabit, setSelectedHabit] = useState<HabitItem | null>(null);
+  const [selectedMedPlan, setSelectedMedPlan] = useState<MedPlanItem | null>(null);
   const [showAllRecords, setShowAllRecords] = useState(false);
   const [scrollEnabled, setScrollEnabled] = useState(true);
 
@@ -760,7 +766,7 @@ export default function HealthCategoryDetailScreen() {
                   <Text style={[styles.kvTitleBold, font('600'), { color: palette.primaryText }]}>
                     每日目标 {safeMaxWater.toLocaleString()} mL
                   </Text>
-                  <Pressable onPress={() => router.push('/settings/health')}>
+                  <Pressable onPress={() => { haptic.light(); setFigmaModal('waterGoal'); }}>
                     <Text style={[styles.linkText, font('500'), { color: palette.accent }]}>目标设置</Text>
                   </Pressable>
                 </View>
@@ -783,7 +789,7 @@ export default function HealthCategoryDetailScreen() {
                   <Text style={[styles.kvTitleBold, font('600'), { color: palette.primaryText }]}>
                     每日三餐记录
                   </Text>
-                  <Pressable onPress={() => router.push('/settings/health')}>
+                  <Pressable onPress={() => { haptic.light(); setFigmaModal('dietGoal'); }}>
                     <Text style={[styles.linkText, font('500'), { color: palette.accent }]}>目标设置</Text>
                   </Pressable>
                 </View>
@@ -823,7 +829,7 @@ export default function HealthCategoryDetailScreen() {
                   <Text style={[styles.kvTitleBold, font('600'), { color: palette.primaryText }]}>
                     每日目标 {v2.stepGoal.toLocaleString()} 步
                   </Text>
-                  <Pressable onPress={() => router.push('/settings/health')}>
+                  <Pressable onPress={() => { haptic.light(); setFigmaModal('activityGoal'); }}>
                     <Text style={[styles.linkText, font('500'), { color: palette.accent }]}>目标设置</Text>
                   </Pressable>
                 </View>
@@ -848,7 +854,7 @@ export default function HealthCategoryDetailScreen() {
                   <Text style={[styles.kvTitleBold, font('600'), { color: palette.primaryText }]}>
                     每日目标 {v2.sleepGoalHours} 小时
                   </Text>
-                  <Pressable onPress={() => router.push('/settings/health')}>
+                  <Pressable onPress={() => { haptic.light(); setFigmaModal('sleepGoal'); }}>
                     <Text style={[styles.linkText, font('500'), { color: palette.accent }]}>目标设置</Text>
                   </Pressable>
                 </View>
@@ -867,7 +873,7 @@ export default function HealthCategoryDetailScreen() {
               <>
                 <View style={[styles.kvRow, { borderBottomColor: palette.separator }]}>
                   <Text style={[styles.kvTitleBold, font('600'), { color: palette.primaryText }]}>身体数据</Text>
-                  <Pressable onPress={openAddModal}>
+                  <Pressable onPress={() => { haptic.light(); setFigmaModal('editBody'); }}>
                     <Text style={[styles.linkText, font('500'), { color: palette.accent }]}>编辑数据</Text>
                   </Pressable>
                 </View>
@@ -911,11 +917,11 @@ export default function HealthCategoryDetailScreen() {
               <>
                 <View style={[styles.kvRow, { borderBottomColor: palette.separator }]}>
                   <Text style={[styles.kvTitleBold, font('600'), { color: palette.primaryText }]}>今日习惯</Text>
-                  <Pressable onPress={openAddModal}>
+                  <Pressable onPress={() => { haptic.light(); setFigmaModal('manageHabits'); }}>
                     <Text style={[styles.linkText, font('500'), { color: palette.accent }]}>管理</Text>
                   </Pressable>
                 </View>
-                {v2.habits.map((h, idx) => (
+                {v2.habits.filter((h) => h.enabled !== false).map((h, idx, arr) => (
                   <Pressable
                     key={h.id}
                     onPress={() => {
@@ -928,7 +934,7 @@ export default function HealthCategoryDetailScreen() {
                       }));
                     }}
                     style={({ pressed }) => [
-                      idx < v2.habits.length - 1 ? styles.kvRow : styles.kvRowLast,
+                      idx < arr.length - 1 ? styles.kvRow : styles.kvRowLast,
                       { borderBottomColor: palette.separator },
                       pressed && styles.pressed,
                     ]}
@@ -954,37 +960,20 @@ export default function HealthCategoryDetailScreen() {
               <>
                 <View style={[styles.kvRow, { borderBottomColor: palette.separator }]}>
                   <Text style={[styles.kvTitleBold, font('600'), { color: palette.primaryText }]}>今日计划</Text>
-                  <Pressable onPress={openAddModal}>
+                  <Pressable onPress={() => { haptic.light(); setFigmaModal('manageMeds'); }}>
                     <Text style={[styles.linkText, font('500'), { color: palette.accent }]}>管理计划</Text>
                   </Pressable>
                 </View>
-                {v2.medPlans.map((m, idx) => (
+                {v2.medPlans.filter((m) => m.enabled !== false).map((m, idx, arr) => (
                   <Pressable
                     key={m.id}
                     onPress={() => {
-                      haptic.selection();
-                      const nextTaken = !m.taken;
-                      updateV2((prev) => ({
-                        ...prev,
-                        medsEnabled: true,
-                        medPlans: prev.medPlans.map((item) =>
-                          item.id === m.id ? { ...item, taken: nextTaken } : item,
-                        ),
-                        medLogs: nextTaken
-                          ? [
-                              {
-                                id: `ml_${Date.now()}`,
-                                label: m.name,
-                                time: formatNowClock(),
-                                valueText: '已服用',
-                              },
-                              ...prev.medLogs.slice(0, 29),
-                            ]
-                          : prev.medLogs,
-                      }));
+                      haptic.light();
+                      setSelectedMedPlan(m);
+                      setFigmaModal('recordMedStatus');
                     }}
                     style={({ pressed }) => [
-                      idx < v2.medPlans.length - 1 ? styles.kvRow : styles.kvRowLast,
+                      idx < arr.length - 1 ? styles.kvRow : styles.kvRowLast,
                       { borderBottomColor: palette.separator },
                       pressed && styles.pressed,
                     ]}
@@ -1001,10 +990,10 @@ export default function HealthCategoryDetailScreen() {
                       style={[
                         styles.kvValue,
                         font(m.taken ? '600' : '400'),
-                        { color: m.taken ? spec.color : palette.secondaryText },
+                        { color: m.taken ? spec.color : m.status === 'skipped' ? palette.mutedText : palette.secondaryText },
                       ]}
                     >
-                      {m.taken ? '已记录' : '待记录'}
+                      {m.status === 'skipped' ? '已跳过' : m.taken ? '已服用' : '去记录'}
                     </Text>
                   </Pressable>
                 ))}
@@ -1015,8 +1004,8 @@ export default function HealthCategoryDetailScreen() {
               <>
                 <View style={[styles.kvRow, { borderBottomColor: palette.separator }]}>
                   <Text style={[styles.kvTitleBold, font('600'), { color: palette.primaryText }]}>周期概览</Text>
-                  <Pressable onPress={openAddModal}>
-                    <Text style={[styles.linkText, font('500'), { color: palette.accent }]}>记录设置</Text>
+                  <Pressable onPress={() => { haptic.light(); setFigmaModal('addCycleDate'); }}>
+                    <Text style={[styles.linkText, font('500'), { color: palette.accent }]}>添加经期</Text>
                   </Pressable>
                 </View>
                 <View style={[styles.kvRow, { borderBottomColor: palette.separator }]}>
@@ -1430,6 +1419,26 @@ export default function HealthCategoryDetailScreen() {
 
               {category === 'cycle' && (
                 <>
+                  <Pressable
+                    onPress={() => {
+                      haptic.light();
+                      setAddModalVisible(false);
+                      setFigmaModal('addCycleDate');
+                    }}
+                    style={[
+                      styles.moodChip,
+                      {
+                        backgroundColor: spec.soft,
+                        borderColor: spec.color,
+                        alignSelf: 'flex-start',
+                        marginBottom: 8,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.moodChipText, font('600'), { color: spec.color }]}>
+                      记录经期开始 / 结束日期 →
+                    </Text>
+                  </Pressable>
                   <Text style={[styles.fieldLabel, font('500'), { color: palette.secondaryText }]}>
                     记录今日症状
                   </Text>
@@ -1490,6 +1499,23 @@ export default function HealthCategoryDetailScreen() {
           </View>
         </KeyboardAvoidingView>
       </Modal>
+
+      <HealthGoalAndManageModals
+        dark={isDark}
+        modal={figmaModal}
+        onClose={() => setFigmaModal(null)}
+        onNavigateModal={setFigmaModal}
+        v2={v2}
+        updateV2={updateV2}
+        maxWater={safeMaxWater}
+        updateMaxWater={updateMaxWater}
+        selectedHabit={selectedHabit}
+        onSelectHabit={setSelectedHabit}
+        selectedMedPlan={selectedMedPlan}
+        onSelectMedPlan={setSelectedMedPlan}
+        onOpenAddHabit={openAddModal}
+        onOpenAddMed={openAddModal}
+      />
     </View>
   );
 }
