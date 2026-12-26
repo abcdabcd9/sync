@@ -2,7 +2,6 @@
 import { useMemo } from 'react';
 import {
   ActivityIndicator,
-  Pressable,
   StyleSheet,
   Text,
   View,
@@ -11,6 +10,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import GlassSurface from './GlassSurface';
+import SpringGlassPressable from './SpringGlassPressable';
 import { glassControlColors, glassControlType, typeStyle } from './glassControls';
 import { useSharedTypography } from './sharedTypography';
 
@@ -77,16 +77,13 @@ export default function GlassButton({
   const blocked = disabled || loading;
 
   return (
-    <Pressable
+    <SpringGlassPressable
       onPress={blocked ? undefined : onPress}
       disabled={blocked}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? label}
       accessibilityState={{ disabled: blocked, selected: active }}
-      style={({ pressed }) => [
-        { opacity: blocked ? 0.4 : pressed ? 0.72 : 1 },
-        style,
-      ]}
+      style={style}
     >
       <GlassSurface
         dark={dark}
@@ -122,7 +119,7 @@ export default function GlassButton({
           )}
         </View>
       </GlassSurface>
-    </Pressable>
+    </SpringGlassPressable>
   );
 }
 

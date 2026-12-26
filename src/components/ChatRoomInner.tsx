@@ -3,10 +3,11 @@ import type { LocalChatMessage } from '../hooks/chat/useChatMessages';
 import type { ChatActionMessage } from './ChatContextMenu';
 import type { ChatInputHandle } from './ChatInputBar';
 import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { View, Text, StyleSheet, FlatList, Keyboard, Modal, ActivityIndicator, Alert, Pressable } from 'react-native';
+import { View, Text, StyleSheet, FlatList, Keyboard, Modal, ActivityIndicator, Alert } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import GlassSurface from './ui/GlassSurface';
 import SemanticIcon from './ui/SemanticIcon';
+import SpringGlassPressable from './ui/SpringGlassPressable';
 import { chatColors } from './chat/chatDesign';
 import * as Haptics from 'expo-haptics';
 import * as Crypto from 'expo-crypto';
@@ -705,44 +706,42 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       {/* 顶部悬浮 Liquid Glass 导航栏：叠放于消息流之上，上滑时消息自然穿透到玻璃胶囊后方 */}
       <View style={[styles.header, { top: headerTopOffset }]} pointerEvents="box-none">
         {!isTabletMode ? (
-          <Pressable
-            onPress={onBack}
-            accessibilityRole="button"
+          <SpringGlassPressable
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              onBack?.();
+            }}
             accessibilityLabel="返回"
-            style={({ pressed }) => [pressed && styles.pressed]}
           >
             <GlassSurface dark={isDark} radius={22} style={styles.headerCircleBtn}>
               <SemanticIcon name="chevronBack" size={20} color={chatTheme.primaryText} />
             </GlassSurface>
-          </Pressable>
+          </SpringGlassPressable>
         ) : (
           <View style={styles.headerSpacer} pointerEvents="none" />
         )}
 
-        <Pressable
+        <SpringGlassPressable
+          scaleTo={0.94}
           onPress={openChatSettings}
-          accessibilityRole="button"
           accessibilityLabel={`${targetName || '好友'}，查看聊天设置`}
-          style={({ pressed }) => [pressed && styles.pressed]}
         >
           <GlassSurface dark={isDark} radius={22} style={styles.headerTitlePill}>
             <Text numberOfLines={1} style={[styles.headerTitle, { color: chatTheme.primaryText }]}>
               {targetName || '好友'}
             </Text>
           </GlassSurface>
-        </Pressable>
+        </SpringGlassPressable>
 
-        <Pressable
+        <SpringGlassPressable
           onPress={openChatSettings}
-          accessibilityRole="button"
           accessibilityLabel="聊天设置"
           accessibilityHint="打开聊天设置页面"
-          style={({ pressed }) => [pressed && styles.pressed]}
         >
           <GlassSurface dark={isDark} radius={22} style={styles.headerCircleBtn}>
             <SemanticIcon name="ellipsis" size={20} color={chatTheme.primaryText} />
           </GlassSurface>
-        </Pressable>
+        </SpringGlassPressable>
       </View>
 
       <Modal visible={previewState.visible} transparent={true} animationType="none" onRequestClose={() => setPreviewState((p) => ({ ...p, visible: false }))}>
@@ -804,7 +803,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   headerTitle: { fontSize: 16, fontWeight: '600' },
-  pressed: { opacity: 0.7 },
   chatArea: { flex: 1, position: 'relative' }, listContent: { paddingHorizontal: 16 },
   loadingContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   timeDividerContainer: { alignItems: 'center', justifyContent: 'center', marginVertical: 10, width: '100%' },

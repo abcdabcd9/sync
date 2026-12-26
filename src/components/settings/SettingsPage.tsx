@@ -2,7 +2,6 @@ import type { ReactNode } from 'react';
 import type { StyleProp, TextStyle, ViewStyle } from 'react-native';
 import React, { createContext, useContext } from 'react';
 import {
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -17,6 +16,7 @@ import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
 import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
+import SpringGlassPressable from '../ui/SpringGlassPressable';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
 import { useSharedTypography } from '../ui/sharedTypography';
 import {
@@ -191,16 +191,14 @@ export default function SettingsPage({
             },
           ]}
         >
-          <Pressable
+          <SpringGlassPressable
             onPress={handleBack}
-            accessibilityRole="button"
             accessibilityLabel="返回"
-            style={({ pressed }) => [pressed && styles.pressed]}
           >
             <GlassSurface dark={isDark} radius={22} style={styles.circleBtn}>
               <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
             </GlassSurface>
-          </Pressable>
+          </SpringGlassPressable>
 
           {centeredNavTitle ? (
             <GlassSurface dark={isDark} radius={22} style={styles.centeredTitlePill}>
@@ -335,5 +333,4 @@ const styles = StyleSheet.create({
     marginTop: 20,
     paddingHorizontal: 8,
   },
-  pressed: { opacity: 0.68 },
 });

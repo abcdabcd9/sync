@@ -1,9 +1,11 @@
 import { createContext, useContext, useMemo, useRef, type ComponentRef, type ReactNode } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Platform, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { BlurTargetView } from 'expo-blur';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { haptic } from '../../constants/haptics';
 import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
+import SpringGlassPressable from '../ui/SpringGlassPressable';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
 import { useSharedTypography } from '../ui/sharedTypography';
 import { browserChromeColors, browserChromeType, browserPageGeometry } from './browserDesign';
@@ -78,22 +80,24 @@ export default function BrowserPageFrame({
           right: Math.max(geometry.chromeInset, insets.right),
         }]}
       >
-        <Pressable testID="browser-subpage-back" onPress={onBack} accessibilityRole="button" accessibilityLabel="返回">
+        <SpringGlassPressable
+          testID="browser-subpage-back"
+          onPress={() => {
+            haptic.light();
+            onBack();
+          }}
+          accessibilityLabel="返回"
+        >
           <GlassSurface dark={dark} blurTarget={blurTarget} radius={22} style={styles.back}>
             <SemanticIcon name="chevronBack" size={22} color={colors.primaryText} />
           </GlassSurface>
-        </Pressable>
+        </SpringGlassPressable>
         {onClear && (
-          <Pressable
+          <SpringGlassPressable
             onPress={onClear}
             disabled={clearDisabled}
-            accessibilityRole="button"
             accessibilityLabel="清空"
             testID="browser-clear"
-            style={({ pressed }) => [
-              clearDisabled && styles.disabled,
-              pressed && !clearDisabled && styles.pressed,
-            ]}
           >
             <GlassSurface dark={dark} blurTarget={blurTarget} radius={22} style={styles.back}>
               <SemanticIcon
@@ -102,7 +106,7 @@ export default function BrowserPageFrame({
                 color={clearDisabled ? colors.secondaryText : colors.primaryText}
               />
             </GlassSurface>
-          </Pressable>
+          </SpringGlassPressable>
         )}
       </View>
     </View>
@@ -121,6 +125,4 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  pressed: { opacity: 0.7 },
-  disabled: { opacity: 0.45 },
 });

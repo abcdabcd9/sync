@@ -1,6 +1,5 @@
 import React, { type ReactNode } from 'react';
 import {
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -11,8 +10,10 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
+import { haptic } from '../../constants/haptics';
 import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
+import SpringGlassPressable from '../ui/SpringGlassPressable';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
 import { useSharedTypography } from '../ui/sharedTypography';
 import { chatColors, chatType, getChatLayoutGeometry } from './chatDesign';
@@ -65,16 +66,17 @@ export default function ChatSubPageFrame({
         },
       ]}
     >
-      <Pressable
-        onPress={handleBack}
-        accessibilityRole="button"
+      <SpringGlassPressable
+        onPress={() => {
+          haptic.light();
+          handleBack();
+        }}
         accessibilityLabel="返回"
-        style={({ pressed }) => [pressed && styles.pressed]}
       >
         <GlassSurface dark={dark} radius={22} style={styles.circleBtn}>
           <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
         </GlassSurface>
-      </Pressable>
+      </SpringGlassPressable>
       <View style={styles.rightWrap} pointerEvents="box-none">{rightSlot}</View>
     </View>
   );
@@ -161,5 +163,4 @@ const styles = StyleSheet.create({
     marginTop: 6,
     marginBottom: 18,
   },
-  pressed: { opacity: 0.7 },
 });

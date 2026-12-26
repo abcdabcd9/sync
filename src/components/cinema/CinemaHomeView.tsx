@@ -12,9 +12,11 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { WatchRecord } from '../../hooks/browser/watchHistoryLogic';
+import { haptic } from '../../constants/haptics';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
 import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
+import SpringGlassPressable from '../ui/SpringGlassPressable';
 import { useSharedTypography } from '../ui/sharedTypography';
 import { cinemaHomePlaceholderAssets } from './cinemaHomeAssets';
 import {
@@ -406,12 +408,14 @@ export default function CinemaHomeView({
         style={[styles.floatingHeaderActions, { top: topPad, right: geometry.inset }]}
       >
         {onDownloads && (
-          <Pressable
+          <SpringGlassPressable
             testID="cinema-home-downloads-btn"
-            onPress={onDownloads}
-            accessibilityRole="button"
+            onPress={() => {
+              haptic.light();
+              onDownloads();
+            }}
             accessibilityLabel="离线下载与本地视频"
-            style={({ pressed }) => [styles.actionBtnWrap, pressed && styles.pressed]}
+            style={styles.actionBtnWrap}
           >
             <GlassSurface dark={dark} radius={22} style={styles.historyBtn}>
               <SemanticIcon name="download" size={21} color={palette.primaryText} />
@@ -429,19 +433,21 @@ export default function CinemaHomeView({
                 </Text>
               </View>
             )}
-          </Pressable>
+          </SpringGlassPressable>
         )}
-        <Pressable
+        <SpringGlassPressable
           testID="cinema-home-history-btn"
-          onPress={onHistory}
-          accessibilityRole="button"
+          onPress={() => {
+            haptic.light();
+            onHistory();
+          }}
           accessibilityLabel="观看历史"
-          style={({ pressed }) => [styles.actionBtnWrap, pressed && styles.pressed]}
+          style={styles.actionBtnWrap}
         >
           <GlassSurface dark={dark} radius={22} style={styles.historyBtn}>
             <SemanticIcon name="history" size={22} color={palette.primaryText} />
           </GlassSurface>
-        </Pressable>
+        </SpringGlassPressable>
       </View>
     </View>
   );
