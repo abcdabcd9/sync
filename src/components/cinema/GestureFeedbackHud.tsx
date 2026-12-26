@@ -1,5 +1,6 @@
 import React, { forwardRef, useImperativeHandle, useRef, useState } from 'react';
 import { Animated, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import SemanticIcon from '../ui/SemanticIcon';
 import { useSharedTypography } from '../ui/sharedTypography';
 
@@ -20,6 +21,7 @@ const BAR_HEIGHT = 124;
  */
 const GestureFeedbackHud = forwardRef<GestureFeedbackHandle>(function GestureFeedbackHud(_, ref) {
   const type = useSharedTypography();
+  const insets = useSafeAreaInsets();
   const [visibleKind, setVisibleKind] = useState<GestureHudKind | null>(null);
   const [percent, setPercent] = useState(0);
 
@@ -79,13 +81,17 @@ const GestureFeedbackHud = forwardRef<GestureFeedbackHandle>(function GestureFee
   if (!visibleKind) return null;
 
   const isBrightness = visibleKind === 'brightness';
+  // 避开横屏左右侧刘海 / 灵动岛安全区（无论左旋或右旋横屏都不遮挡）
+  const horizontalPos = isBrightness
+    ? { left: Math.max(28, insets.left + 16) }
+    : { right: Math.max(28, insets.right + 16) };
 
   return (
     <Animated.View
       pointerEvents="none"
       style={[
         styles.anchor,
-        isBrightness ? styles.anchorLeft : styles.anchorRight,
+        horizontalPos,
         { opacity },
       ]}
     >
@@ -122,8 +128,6 @@ const styles = StyleSheet.create({
     marginTop: -96,
     zIndex: 35,
   },
-  anchorLeft: { left: 28 },
-  anchorRight: { right: 28 },
   pill: {
     width: 48,
     paddingVertical: 14,
