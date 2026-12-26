@@ -154,9 +154,6 @@ export default function ChatCallOverlay({
               <Ionicons name="contract-outline" size={20} color={palette.primaryText} />
             </GlassSurface>
           </Pressable>
-          <Text style={[styles.previewBadge, font('400'), { color: palette.secondaryText }]}>
-            {isVideo ? '视频通话 · 实时音视频接入中' : '语音通话 · 实时音视频接入中'}
-          </Text>
           <View style={styles.miniBtnSpacer} />
         </View>
 
@@ -408,7 +405,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   miniBtnSpacer: { width: 44 },
-  previewBadge: { fontSize: 12 },
   audioCenter: {
     alignItems: 'center',
     justifyContent: 'center',

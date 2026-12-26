@@ -276,12 +276,12 @@ export default function SettingsScreen() {
                 >
                   {sec.title}
                 </Text>
-                <View style={[styles.tabletGroupCard, { backgroundColor: palette.cardBg }]}>
+                <View>
                   {sec.items.map((item, idx) => {
                     const isSelected = selectedRoute === item.route;
                     const isLast = idx === sec.items.length - 1;
                     return (
-                      <View key={item.title} style={styles.tabletRowWrap}>
+                      <View key={item.title}>
                         <Pressable
                           onPress={() => {
                             haptic.light();
@@ -305,24 +305,17 @@ export default function SettingsScreen() {
                           >
                             {item.title}
                           </Text>
-                          <View style={styles.rowRight}>
-                            {item.value ? (
-                              <Text
-                                style={[
-                                  profileType.rowValue,
-                                  font('400'),
-                                  { color: isSelected ? palette.accent : palette.secondaryText },
-                                ]}
-                              >
-                                {item.value}
-                              </Text>
-                            ) : null}
-                            <SemanticIcon
-                              name="chevronRight"
-                              size={12}
-                              color={isSelected ? palette.accent : palette.mutedText}
-                            />
-                          </View>
+                          {item.value ? (
+                            <Text
+                              style={[
+                                profileType.rowValue,
+                                font('400'),
+                                { color: isSelected ? palette.accent : palette.secondaryText },
+                              ]}
+                            >
+                              {item.value}
+                            </Text>
+                          ) : null}
                         </Pressable>
                         {!isLast && !isSelected ? (
                           <View
@@ -336,23 +329,22 @@ export default function SettingsScreen() {
               </View>
             ))}
 
-            <View style={[styles.tabletGroupCard, styles.tabletLogoutCard, { backgroundColor: palette.cardBg }]}>
-              <Pressable
-                style={({ pressed }) => [
-                  styles.tabletLogoutRow,
-                  isIdentityTransitioning && styles.disabled,
-                  pressed && styles.pressed,
-                ]}
-                disabled={isIdentityTransitioning}
-                onPress={isIdentityTransitioning ? undefined : handleSignOut}
-                accessibilityRole="button"
-                accessibilityLabel={isIdentityTransitioning ? '正在退出' : '退出登录'}
-              >
-                <Text style={[profileType.rowTitle, font('500'), { color: palette.danger }]}>
-                  {isIdentityTransitioning ? '正在退出…' : '退出登录'}
-                </Text>
-              </Pressable>
-            </View>
+            <View style={[styles.tabletLogoutDivider, { backgroundColor: palette.separator }]} />
+            <Pressable
+              style={({ pressed }) => [
+                styles.tabletLogoutRow,
+                isIdentityTransitioning && styles.disabled,
+                pressed && styles.pressed,
+              ]}
+              disabled={isIdentityTransitioning}
+              onPress={isIdentityTransitioning ? undefined : handleSignOut}
+              accessibilityRole="button"
+              accessibilityLabel={isIdentityTransitioning ? '正在退出' : '退出登录'}
+            >
+              <Text style={[profileType.rowTitle, font('400'), { color: palette.danger }]}>
+                {isIdentityTransitioning ? '正在退出…' : '退出登录'}
+              </Text>
+            </Pressable>
           </ScrollView>
         </View>
 
@@ -460,41 +452,34 @@ const styles = StyleSheet.create({
   tabletGroup: {
     marginBottom: 18,
   },
-  tabletGroupCard: {
-    borderRadius: 16,
-    overflow: 'hidden',
-  },
   tabletSectionLabel: {
     fontSize: 13,
     lineHeight: 20,
-    marginBottom: 6,
-    paddingHorizontal: 4,
-  },
-  tabletRowWrap: {
+    marginBottom: 4,
     paddingHorizontal: 4,
   },
   tabletItemRow: {
-    height: 48,
+    height: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 12,
-    marginVertical: 2,
-    borderRadius: 12,
+    paddingHorizontal: 10,
+    marginHorizontal: -6,
+    borderRadius: 10,
   },
   tabletRowDivider: {
     height: 1,
-    marginLeft: 12,
-    marginRight: 12,
+    marginLeft: 4,
+    marginRight: 4,
   },
-  tabletLogoutCard: {
-    marginTop: 6,
+  tabletLogoutDivider: {
+    height: 1,
+    marginBottom: 8,
   },
   tabletLogoutRow: {
-    height: 48,
-    alignItems: 'center',
+    height: 44,
     justifyContent: 'center',
-    paddingHorizontal: 12,
+    paddingHorizontal: 4,
   },
   tabletDetailHost: {
     flex: 1,

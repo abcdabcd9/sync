@@ -1135,40 +1135,7 @@ export default function HealthCategoryDetailScreen() {
               </View>
             </>
           )}
-          {/* 饮水二级页底部快捷滑动补充区（位于近期记录下方，首屏严格对齐 Figma 185:693） */}
-          {category === 'water' && (
-            <>
-              <Text style={[healthType.sectionTitle, font('700'), styles.sectionHeading, { color: palette.primaryText }]}>
-                快捷调节饮水量
-              </Text>
-              <View style={[styles.surfaceCard, { backgroundColor: palette.cardBg }]}>
-                <WaterProgress
-                  waterAmount={waterAmount}
-                  maxWater={maxWater}
-                  onSetWater={(next) => {
-                    const diff = next - waterAmount;
-                    setWaterDirect(next);
-                    if (diff > 0) {
-                      updateV2((prev) => ({
-                        ...prev,
-                        waterLogs: [
-                          {
-                            id: `w_${Date.now()}`,
-                            label: '饮水',
-                            time: formatNowClock(),
-                            valueText: `+${diff} mL`,
-                          },
-                          ...prev.waterLogs.slice(0, 29),
-                        ],
-                      }));
-                    }
-                  }}
-                  onMaxWaterChange={updateMaxWater}
-                  setScrollEnabled={setScrollEnabled}
-                />
-              </View>
-            </>
-          )}
+          {/* 饮水二级页严格按 Figma 185:693 呈现：主图卡 → 目标与概览 → 近期记录；滑动调节放入「添加记录」弹窗内 */}
         </View>
       </ScrollView>
 
@@ -1215,25 +1182,53 @@ export default function HealthCategoryDetailScreen() {
 
             <View style={styles.modalBody}>
               {category === 'water' && (
-                <View style={styles.quickGrid}>
-                  {[150, 200, 300, 500].map((ml) => (
-                    <Pressable
-                      key={ml}
-                      onPress={() => {
-                        handleQuickAddWater(ml);
-                        setAddModalVisible(false);
+                <View style={styles.waterModalContent}>
+                  <View style={styles.quickGrid}>
+                    {[150, 200, 300, 500].map((ml) => (
+                      <Pressable
+                        key={ml}
+                        onPress={() => {
+                          handleQuickAddWater(ml);
+                          setAddModalVisible(false);
+                        }}
+                        style={({ pressed }) => [
+                          styles.quickWaterPill,
+                          { backgroundColor: spec.soft, borderColor: spec.color },
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Text style={[styles.quickWaterText, font('600'), { color: spec.color }]}>
+                          +{ml} mL
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                  <View style={styles.waterSliderWrap}>
+                    <WaterProgress
+                      waterAmount={waterAmount}
+                      maxWater={maxWater}
+                      onSetWater={(next) => {
+                        const diff = next - waterAmount;
+                        setWaterDirect(next);
+                        if (diff > 0) {
+                          updateV2((prev) => ({
+                            ...prev,
+                            waterLogs: [
+                              {
+                                id: `w_${Date.now()}`,
+                                label: '饮水',
+                                time: formatNowClock(),
+                                valueText: `+${diff} mL`,
+                              },
+                              ...prev.waterLogs.slice(0, 29),
+                            ],
+                          }));
+                        }
                       }}
-                      style={({ pressed }) => [
-                        styles.quickWaterPill,
-                        { backgroundColor: spec.soft, borderColor: spec.color },
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <Text style={[styles.quickWaterText, font('600'), { color: spec.color }]}>
-                        +{ml} mL
-                      </Text>
-                    </Pressable>
-                  ))}
+                      onMaxWaterChange={updateMaxWater}
+                      setScrollEnabled={setScrollEnabled}
+                    />
+                  </View>
                 </View>
               )}
 
@@ -1748,6 +1743,8 @@ const styles = StyleSheet.create({
   modalTitle: { fontSize: 17 },
   modalBtnText: { fontSize: 16 },
   modalBody: { padding: 18 },
+  waterModalContent: { gap: 14 },
+  waterSliderWrap: { marginTop: 4 },
   quickGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
