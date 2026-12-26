@@ -39,6 +39,7 @@ export default function FloatingPlayer() {
     currentUrl,
     customTitle,
     episodePageUrl,
+    currentEpisodeLabel,
     isLocalMedia,
     closePlayer,
     isPlaying,
@@ -67,6 +68,7 @@ export default function FloatingPlayer() {
       currentUrl={currentUrl}
       customTitle={customTitle}
       episodePageUrl={episodePageUrl}
+      currentEpisodeLabel={currentEpisodeLabel}
       isLocalMedia={isLocalMedia}
       closePlayer={closePlayer}
       isPlaying={isPlaying}
@@ -81,6 +83,7 @@ interface FloatingPlayerContentProps {
   currentUrl: string;
   customTitle: string | null;
   episodePageUrl: string | null;
+  currentEpisodeLabel: string;
   isLocalMedia: boolean;
   closePlayer: () => void;
   isPlaying: boolean;
@@ -128,6 +131,7 @@ function FloatingPlayerContent({
   currentUrl,
   customTitle,
   episodePageUrl,
+  currentEpisodeLabel,
   isLocalMedia,
   closePlayer,
   isPlaying,
@@ -145,6 +149,9 @@ function FloatingPlayerContent({
   const displayTitle =
     (isLocalMedia ? customTitle?.trim() : (resolvedWebTitle || customTitle?.trim())) ||
     '同步放映厅';
+  const statusText = isPlaying ? '正在播放' : '已暂停';
+  const episodePrefix = isLocalMedia ? '本地视频' : (currentEpisodeLabel?.trim() || '');
+  const subtitleText = episodePrefix ? `${episodePrefix} · ${statusText}` : statusText;
   const [failedPosterUrl, setFailedPosterUrl] = useState<string | null>(null);
   const retriedPageRef = useRef<string | null>(null);
   const activePosterUrl =
@@ -425,7 +432,7 @@ function FloatingPlayerContent({
                 numberOfLines={1}
                 style={[styles.subtitle, type('400'), { color: palette.secondaryText }]}
               >
-                {isPlaying ? '正在播放' : '已暂停'}
+                {subtitleText}
               </Text>
             </View>
             <Pressable
