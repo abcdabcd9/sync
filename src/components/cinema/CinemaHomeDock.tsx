@@ -35,6 +35,8 @@ export interface CinemaHomeDockProps {
   items: CinemaHomeDockItem[];
   blurTarget?: RefObject<ComponentRef<typeof View> | null>;
   phoneBottom?: number;
+  /** 外部横向分页实时进度（0..N-1），使 Dock 高亮胶囊与页面滑动 1:1 同屏同步 */
+  pagerProgress?: Animated.Value;
 }
 
 interface DockScrubBridge {
@@ -82,6 +84,7 @@ export default function CinemaHomeDock({
   items,
   blurTarget,
   phoneBottom,
+  pagerProgress,
 }: CinemaHomeDockProps) {
   const palette = dark ? cinemaHomeColors.dark : cinemaHomeColors.light;
   const type = useSharedTypography();
@@ -108,9 +111,10 @@ export default function CinemaHomeDock({
   // Dock 内部左右滑动（scrub）状态：滑动时高亮胶囊实时跟手，跨格触感反馈，松手切换 Tab
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const hoverIndexRef = useRef<number | null>(null);
+  const [pagerHighlightIndex, setPagerHighlightIndex] = useState<number | null>(null);
   const isScrubbingRef = useRef(false);
   const dragOriginXRef = useRef(0);
-  const activeDisplayIndex = hoverIndex ?? selectedIndex;
+  const activeDisplayIndex = hoverIndex ?? pagerHighlightIndex ?? selectedIndex;
 
   const [phoneScrubBridge] = useState<DockScrubBridge>(() => ({
     shouldCapture: () => false,
@@ -131,6 +135,34 @@ export default function CinemaHomeDock({
 
   const phoneSlotWidth =
     !tablet && phoneInnerWidth > 0 && items.length > 0 ? phoneInnerWidth / items.length : 0;
+
+  // 页面横滑与 Dock 栏胶囊 1:1 实时同屏同步（不干扰 Dock 内部滑动手势）
+  useEffect(() => {
+    if (!pagerProgress) return;
+    const subId = pagerProgress.addListener(({ value }) => {
+      if (isScrubbingRef.current || items.length === 0) return;
+      const clamped = Math.max(0, Math.min(items.length - 1, value));
+      const nearest = Math.round(clamped);
+      setPagerHighlightIndex((prev) => (prev === nearest ? prev : nearest));
+
+      if (!tablet && phoneSlotWidth > 0) {
+        phonePillX.setValue(clamped * phoneSlotWidth);
+      } else if (tablet) {
+        const floorIdx = Math.floor(clamped);
+        const ceilIdx = Math.min(items.length - 1, floorIdx + 1);
+        const frac = clamped - floorIdx;
+        const a = tabletSlotLayouts[floorIdx];
+        const b = tabletSlotLayouts[ceilIdx];
+        if (a && b) {
+          tabletPillX.setValue(a.x + (b.x - a.x) * frac);
+          tabletPillW.setValue(a.width + (b.width - a.width) * frac);
+        }
+      }
+    });
+    return () => {
+      pagerProgress.removeListener(subId);
+    };
+  }, [pagerProgress, tablet, phoneSlotWidth, items.length, phonePillX, tabletPillX, tabletPillW, tabletSlotLayouts]);
 
   useEffect(() => {
     if (tablet || phoneSlotWidth <= 0 || isScrubbingRef.current) return;

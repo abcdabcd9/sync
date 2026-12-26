@@ -23,6 +23,7 @@ type ExpoTabBarProps = Parameters<NonNullable<ComponentProps<typeof Tabs>['tabBa
 type CustomTabBarProps = Pick<ExpoTabBarProps, 'state' | 'descriptors'> & {
   emitter?: ExpoTabBarProps['emitter'];
   navigateToTab?: ExpoTabBarProps['navigateToTab'];
+  pagerProgress?: Animated.Value;
   // Older navigation callers supply this emitter. Expo Router also supports the route fallback below.
   navigation?: Pick<ExpoTabBarProps['emitter'], 'emit'>;
 };
@@ -32,6 +33,7 @@ export default function CustomTabBar({
   descriptors,
   emitter,
   navigateToTab,
+  pagerProgress,
   navigation,
 }: CustomTabBarProps) {
   const { isDark, colors: palette } = useAppTheme();
@@ -159,6 +161,7 @@ export default function CustomTabBar({
   if (useLiquidDock) {
     return <CinemaHomeDock dark={isDark} blurTarget={cinemaHomeBlurTarget ?? undefined}
       phoneBottom={iPhone ? legacyDockBottom.ios : androidPhone ? legacyDockBottom.android : undefined}
+      pagerProgress={pagerProgress}
       items={items.map((item) => ({
         key: item.route.key, label: item.label,
         icon: item.semanticIcon,

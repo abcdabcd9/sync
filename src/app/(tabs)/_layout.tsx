@@ -6,8 +6,10 @@ import React, {
   useEffect,
   useMemo,
   useRef,
+  useState,
 } from 'react';
 import {
+  Animated,
   Platform,
   ScrollView,
   StyleSheet,
@@ -57,6 +59,7 @@ export default function TabsLayout() {
   const pagerRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const isUserSwipingRef = useRef(false);
   const lastSyncedIdxRef = useRef(0);
+  const [pagerProgress] = useState(() => new Animated.Value(0));
   const { isDark } = useAppTheme();
   const { width: winWidth } = useWindowDimensions();
 
@@ -71,21 +74,33 @@ export default function TabsLayout() {
     return idx >= 0 ? idx : 0;
   }, [currentRouteName]);
 
-  // 路由从外部变更或屏幕旋转/分屏宽度变化时，精准对齐原生分页位置
+  // 路由从外部变更或屏幕旋转/分屏宽度变化时，精准对齐原生分页位置与 Dock 进度
   useEffect(() => {
     if (winWidth <= 0) return;
     if (isUserSwipingRef.current && lastSyncedIdxRef.current === activePrimaryIdx) return;
     lastSyncedIdxRef.current = activePrimaryIdx;
+    pagerProgress.setValue(activePrimaryIdx);
     pagerRef.current?.scrollTo({
       x: activePrimaryIdx * winWidth,
       animated: false,
     });
-  }, [activePrimaryIdx, winWidth]);
+  }, [activePrimaryIdx, winWidth, pagerProgress]);
+
+  const handleScroll = useCallback(
+    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (winWidth <= 0 || !isUserSwipingRef.current) return;
+      const raw = e.nativeEvent.contentOffset.x / winWidth;
+      const clamped = Math.max(0, Math.min(PRIMARY_TABS.length - 1, raw));
+      pagerProgress.setValue(clamped);
+    },
+    [winWidth, pagerProgress],
+  );
 
   const commitPageIndex = useCallback(
     (rawOffsetX: number) => {
       if (winWidth <= 0) return;
       const idx = Math.max(0, Math.min(PRIMARY_TABS.length - 1, Math.round(rawOffsetX / winWidth)));
+      pagerProgress.setValue(idx);
       if (idx !== activePrimaryIdx) {
         const target = PRIMARY_TABS[idx];
         if (target) {
@@ -95,7 +110,7 @@ export default function TabsLayout() {
         }
       }
     },
-    [winWidth, activePrimaryIdx, navigation],
+    [winWidth, activePrimaryIdx, navigation, pagerProgress],
   );
 
   const handleScrollBeginDrag = useCallback(() => {
@@ -130,6 +145,7 @@ export default function TabsLayout() {
       if (targetIdx >= 0 && winWidth > 0) {
         isUserSwipingRef.current = false;
         lastSyncedIdxRef.current = targetIdx;
+        pagerProgress.setValue(targetIdx);
         pagerRef.current?.scrollTo({
           x: targetIdx * winWidth,
           animated: false,
@@ -137,7 +153,7 @@ export default function TabsLayout() {
       }
       navigation.navigate(targetRoute.name);
     },
-    [state.routes, winWidth, navigation],
+    [state.routes, winWidth, navigation, pagerProgress],
   );
 
   // 为 CustomTabBar 组装兼容的 state 与 descriptors（补齐中文标题）
@@ -189,6 +205,7 @@ export default function TabsLayout() {
             scrollEventThrottle={16}
             decelerationRate="fast"
             keyboardShouldPersistTaps="handled"
+            onScroll={handleScroll}
             onScrollBeginDrag={handleScrollBeginDrag}
             onScrollEndDrag={handleScrollEndDrag}
             onMomentumScrollEnd={handleMomentumScrollEnd}
@@ -213,6 +230,7 @@ export default function TabsLayout() {
             descriptors={tabBarDescriptors as unknown as CustomTabBarProps['descriptors']}
             navigation={navigation as unknown as CustomTabBarProps['navigation']}
             navigateToTab={handleNavigateToTab}
+            pagerProgress={pagerProgress}
           />
         </View>
       </NavigationContent>
