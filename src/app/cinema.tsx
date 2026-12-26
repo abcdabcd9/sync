@@ -1033,13 +1033,16 @@ export default function CinemaScreen() {
     };
   }, [isImmersive, isPlaying]);
 
-  const hideUI = useCallback(() => {
-    if (speedLongPressRef.current || isScrubbing.current) return;
+  const hideUI = useCallback((force = false) => {
+    if (!force && (speedLongPressRef.current || isScrubbing.current)) return;
     if (hideTimer.current) clearTimeout(hideTimer.current);
     setShowMoreMenu(false);
+    setShowFullscreenSpeed(false);
+    setShowEpisodeDrawer(false);
+    setShowFullscreenInvite(false);
     // 🎛️ 立即同步 ref：单击隐藏后立刻标记为不可见，下一次单击即按「显示」处理；
     //    普通模式由 CinemaOrdinaryPlayer 自行淡出，直接置 false 消除双重动画延迟；
-    //    全屏模式淡出完成后卸载玻璃控制层，彻底释放隐藏态 GPU 模糊层。
+    //    全屏模式淡出完成后卸载玻璃控制层（长按倍速按钮期间保持透明挂载以防触摸中断，松手后立即卸载）。
     controlsVisibleRef.current = false;
     if (!immersiveRef.current) {
       setControlsVisible(false);
@@ -1051,7 +1054,7 @@ export default function CinemaScreen() {
       useNativeDriver: true,
       isInteraction: false,
     }).start(({ finished }) => {
-      if (finished && !controlsVisibleRef.current) {
+      if (finished && !controlsVisibleRef.current && !speedLongPressRef.current) {
         setControlsVisible(false);
       }
     });
@@ -1506,6 +1509,10 @@ export default function CinemaScreen() {
       if (speedLongPressRef.current) return;
       rateBeforeHold.current = IS_IOS ? requestedIOSRate(player) : selectedRateRef.current;
       speedLongPressRef.current = true;
+      // 呼出控制栏/功能菜单状态下长按倍速 → 立即自动淡出隐藏控制栏与浮层，避免遮挡画面且不再常驻
+      if (controlsVisibleRef.current || moreMenuVisibleRef.current) {
+        hideUI(true);
+      }
       // 零重渲染命令式提示：避免触发 2600 行 CinemaScreen 同步重渲染与 AVPlayer 变速帧冲突
       speedBadgeRef.current?.show('2.0× 倍速播放中');
       applyPlaybackRate(2);
@@ -1513,7 +1520,7 @@ export default function CinemaScreen() {
     };
     if (delayMs <= 0) activate();
     else speedPressTimer.current = setTimeout(activate, delayMs);
-  }, [player, applyPlaybackRate]);
+  }, [player, applyPlaybackRate, hideUI]);
 
   const onSpeedPressIn = useCallback(() => startTemporarySpeed(250), [startTemporarySpeed]);
 
@@ -1528,8 +1535,10 @@ export default function CinemaScreen() {
     if (wasHolding) {
       speedBadgeRef.current?.hide();
       applyPlaybackRate(IS_IOS ? rateBeforeHold.current : selectedRateRef.current);
-      // 控制栏已可见时仅重置 5s 隐藏计时器，避免松手瞬间调用 showUI() 触发整页重渲染
-      if (controlsVisibleRef.current && !moreMenuVisibleRef.current && !isScrubbing.current) {
+      if (!controlsVisibleRef.current) {
+        // 长按期间已淡出隐藏控制层，松手后彻底卸载释放玻璃层
+        setControlsVisible(false);
+      } else if (!moreMenuVisibleRef.current && !isScrubbing.current) {
         if (hideTimer.current) clearTimeout(hideTimer.current);
         hideTimer.current = setTimeout(hideUI, 5000);
       }
