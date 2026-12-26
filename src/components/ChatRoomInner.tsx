@@ -25,7 +25,7 @@ import { useAudioRecorder } from '../hooks/chat/useAudioRecorder';
 import { useChatPrefs } from '../hooks/chat/useChatPrefs';
 import { useChatFavorites } from '../hooks/chat/useChatFavorites';
 import { getSignedUrl, toStoragePath } from '../hooks/chat/useSignedMediaUrl';
-import { downloadToSandbox, isLocalUri, normalizeFileUri, resolveLocalMedia } from '../services/mediaCache';
+import { downloadToSandbox, isLocalUri, normalizeFileUri, persistMedia, resolveLocalMedia } from '../services/mediaCache';
 import { sendPushNotification } from '../services/pushService';
 import MessageBubble from './MessageBubble';
 import ChatInputBar from './ChatInputBar';
@@ -565,6 +565,50 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     });
   }, [router, targetId, targetName]);
 
+  const handleSendRecordedAudio = useCallback(
+    async (tempUri: string, durationSec: number) => {
+      if (!user?.id || !targetId || !tempUri) return;
+      const msgId = Crypto.randomUUID();
+      const localUri = await persistMedia(tempUri, msgId, 'audio');
+      saveAndSend({
+        id: msgId,
+        type: 'audio',
+        mediaUrl: localUri || tempUri,
+        localUri: localUri || tempUri,
+        duration: Math.max(1, durationSec),
+        isMe: true,
+        timestamp: Date.now(),
+      });
+      const audioResult = await uploadToSupabase(tempUri, 'audio', user.id);
+      if (!audioResult?.path) {
+        patchMessage(msgId, { status: 'failed' });
+        return;
+      }
+      const { error: insertError } = await supabase!.from('messages').insert({
+        id: msgId,
+        user_id: user.id,
+        receiver_id: targetId,
+        type: 'audio',
+        media_url: audioResult.path,
+        duration: Math.max(1, durationSec),
+      });
+      if (insertError) {
+        patchMessage(msgId, { status: 'failed' });
+        return;
+      }
+      const sandboxUri = localUri || (await resolveLocalMedia(msgId, 'audio'));
+      patchMessage(msgId, {
+        remotePath: audioResult.path,
+        localUri: sandboxUri || localUri || tempUri,
+      });
+      sendPushNotification(targetId, '', '[语音消息]', {
+        type: 'chat',
+        targetId: user.id,
+      });
+    },
+    [user, targetId, saveAndSend, patchMessage],
+  );
+
   const chatTheme = isDark ? chatColors.dark : chatColors.light;
   const effectiveBg =
     chatBackgroundColor === palette.background ? chatTheme.pageBg : chatBackgroundColor;
@@ -668,6 +712,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
           <ChatInputBar
             ref={chatInputRef} palette={palette} isChatLoaded={true} onSendText={handleSendText}
             onStartRecord={() => { setPlayingAudioId(null); startRecord(); }} onStopRecord={stopAndSendRecord} onCancelRecord={cancelRecord}
+            onSendRecordedAudio={handleSendRecordedAudio}
             onPickMedia={pickAndSendMedia} onNudge={handleNudge} audioRecorder={audioRecorder}
             onStartCall={handleStartCall}
           />
