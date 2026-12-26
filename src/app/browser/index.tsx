@@ -567,7 +567,7 @@ export default function BrowserScreen() {
       }
       handleWebMessage(event);
     },
-    [bumpBlockedAdCount, handleWebMessage]
+    [bumpBlockedAdCount, handleWebMessage, actualLoadedUrl]
   );
 
   // 🎬 打开 / 关闭多资源选择弹窗（默认半屏）
