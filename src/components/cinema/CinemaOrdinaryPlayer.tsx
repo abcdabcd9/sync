@@ -701,10 +701,21 @@ export default function CinemaOrdinaryPlayer({
           onPress={onOpenMore}
           accessibilityRole="button"
           accessibilityLabel="更多"
+          accessibilityState={{ expanded: !!moreMenu?.visible }}
           style={({ pressed }) => [styles.toolbarItem, pressed && styles.pressed]}
         >
-          <SemanticIcon name="ellipsisCircle" size={21} color={palette.primaryText} />
-          <Text style={[typeStyle(glassControlType.playbackActionLabel), type('500'), { color: palette.primaryText }]}>
+          <SemanticIcon
+            name="ellipsisCircle"
+            size={21}
+            color={moreMenu?.visible ? accentColor : palette.primaryText}
+          />
+          <Text
+            style={[
+              typeStyle(glassControlType.playbackActionLabel),
+              type('500'),
+              { color: moreMenu?.visible ? accentColor : palette.primaryText },
+            ]}
+          >
             更多
           </Text>
         </Pressable>
@@ -759,20 +770,22 @@ export default function CinemaOrdinaryPlayer({
       )}
 
       {episodeDrawer && (
-        <EpisodeDrawer
-          visible={!!episodeDrawer.visible}
-          dark={isDark}
-          mediaTitle={mediaTitle}
-          currentEpisodeLabel={episodeLabel}
-          episodes={episodes}
-          currentIndex={currentEpisodeIndex}
-          bottomOffset={Math.max(geo.sheet.bottom, insets.bottom + 8)}
-          rightInset={horizontalInset}
-          availableWidth={availableWidth}
-          blurTarget={blurTarget}
-          onSelect={onSelectEpisode}
-          onClose={episodeDrawer.onClose}
-        />
+        <View style={styles.drawerOverlay} pointerEvents="box-none">
+          <EpisodeDrawer
+            visible={!!episodeDrawer.visible}
+            dark={isDark}
+            mediaTitle={mediaTitle}
+            currentEpisodeLabel={episodeLabel}
+            episodes={episodes}
+            currentIndex={currentEpisodeIndex}
+            bottomOffset={Math.max(geo.sheet.bottom, insets.bottom + 8)}
+            rightInset={horizontalInset}
+            availableWidth={availableWidth}
+            blurTarget={blurTarget}
+            onSelect={onSelectEpisode}
+            onClose={episodeDrawer.onClose}
+          />
+        </View>
       )}
     </View>
   );
@@ -961,6 +974,10 @@ const styles = StyleSheet.create({
     right: 0,
     alignItems: 'center',
     zIndex: 25,
+  },
+  drawerOverlay: {
+    ...StyleSheet.absoluteFill,
+    zIndex: 35,
   },
   toolbarPill: {
     flexDirection: 'row',

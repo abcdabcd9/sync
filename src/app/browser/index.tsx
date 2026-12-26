@@ -107,7 +107,10 @@ export default function BrowserScreen() {
 
   const openMenu = useCallback(() => {
     haptic.light();
-    setMenuVisible(true);
+    setMenuVisible((prev) => {
+      if (!prev) setPickerVisible(false);
+      return !prev;
+    });
   }, []);
 
   const closeMenu = useCallback(() => {
@@ -569,14 +572,20 @@ export default function BrowserScreen() {
     setPickerVisible(false);
   }, []);
 
-  // 🔍 嗅探按钮：有源直接开菜单；无源则静默深度扫描（命中后由 onMediaFound 自动弹窗）
+  // 🔍 嗅探按钮：弹窗已开时再点即关闭；未开时有源直接开菜单，无源则静默深度扫描
   const handleSniffPress = useCallback(() => {
+    if (pickerVisible) {
+      haptic.light();
+      closePicker();
+      return;
+    }
+    setMenuVisible(false);
     if (sniffedMediaList.length > 0) {
       openPicker();
       return;
     }
     if (webViewRef.current) triggerManualSniff(webViewRef);
-  }, [sniffedMediaList.length, triggerManualSniff, openPicker]);
+  }, [pickerVisible, closePicker, sniffedMediaList.length, triggerManualSniff, openPicker]);
 
   const handleDetectAgain = useCallback(() => {
     if (webViewRef.current) triggerManualSniff(webViewRef);

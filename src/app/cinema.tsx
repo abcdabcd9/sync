@@ -1356,8 +1356,19 @@ export default function CinemaScreen() {
     }
   }, [applyPlaybackRate]);
 
+  const toggleFullscreenPanel = useCallback(
+    (panel: 'speed' | 'more' | 'episodes' | 'invite') => {
+      Haptics.selectionAsync();
+      setShowFullscreenSpeed((prev) => (panel === 'speed' ? !prev : false));
+      setShowMoreMenu((prev) => (panel === 'more' ? !prev : false));
+      setShowEpisodeDrawer((prev) => (panel === 'episodes' ? !prev : false));
+      setShowFullscreenInvite((prev) => (panel === 'invite' ? !prev : false));
+    },
+    [],
+  );
+
   const onFullscreenSpeedPressOut = () => {
-    if (!finishSpeedGesture()) setShowFullscreenSpeed(true);
+    if (!finishSpeedGesture()) toggleFullscreenPanel('speed');
   };
 
   const onSpeedPressCancel = () => {
@@ -1968,13 +1979,31 @@ export default function CinemaScreen() {
             onScrubCancel={cancelScrub}
             onResync={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy); emitCommand('FORCE_SYNC', player?.currentTime || 0); Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); }}
             onSelectEpisode={switchEpisode}
-            onOpenAllEpisodes={() => setShowEpisodeDrawer(true)}
-            onChangeMedia={handleQuickBackToBrowser}
+            onOpenAllEpisodes={() => {
+              Haptics.selectionAsync();
+              setShowMoreMenu(false);
+              setShowEpisodeDrawer((prev) => !prev);
+            }}
+            onChangeMedia={() => {
+              setShowMoreMenu(false);
+              setShowEpisodeDrawer(false);
+              handleQuickBackToBrowser();
+            }}
             onSpeedPressIn={onSpeedPressIn}
             onSpeedPressOut={onSpeedPressOut}
             onSpeedPressCancel={onSpeedPressCancel}
-            onOpenMore={() => setShowMoreMenu(true)}
-            onEnterFullscreen={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium); setIsImmersive(true); showUI(); }}
+            onOpenMore={() => {
+              Haptics.selectionAsync();
+              setShowEpisodeDrawer(false);
+              setShowMoreMenu((prev) => !prev);
+            }}
+            onEnterFullscreen={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+              setShowMoreMenu(false);
+              setShowEpisodeDrawer(false);
+              setIsImmersive(true);
+              showUI();
+            }}
             // 🎬 P2.UI §5：画幅内控制层显隐（复用全屏同一套 5s 自动隐藏定时器）
             controlsVisible={controlsVisible}
             onVideoTap={() => { if (controlsVisibleRef.current) hideUI(); else showUI(); }}
@@ -2015,6 +2044,9 @@ export default function CinemaScreen() {
             opacity={controlsOpacity}
             interactive={controlsVisible && !showInput}
             episodePanelOpen={showEpisodeDrawer}
+            speedPanelOpen={showFullscreenSpeed}
+            morePanelOpen={showMoreMenu}
+            invitePanelOpen={showFullscreenInvite}
             onBack={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setIsImmersive(false); }}
             onTogglePlay={handleTogglePlay}
             onSeek={seekDirect}
@@ -2028,10 +2060,10 @@ export default function CinemaScreen() {
             onSpeedPressIn={onSpeedPressIn}
             onSpeedPressOut={onFullscreenSpeedPressOut}
             onSpeedPressCancel={onSpeedPressCancel}
-            onOpenSpeed={() => setShowFullscreenSpeed(true)}
-            onOpenInvite={() => setShowFullscreenInvite(true)}
-            onOpenEpisodes={() => setShowEpisodeDrawer(true)}
-            onOpenMore={() => { Haptics.selectionAsync(); setShowMoreMenu(true); }}
+            onOpenSpeed={() => toggleFullscreenPanel('speed')}
+            onOpenInvite={() => toggleFullscreenPanel('invite')}
+            onOpenEpisodes={() => toggleFullscreenPanel('episodes')}
+            onOpenMore={() => toggleFullscreenPanel('more')}
             onChangeMedia={handleQuickBackToBrowser}
             onExitFullscreen={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium); setIsImmersive(false); }}
             blurTarget={blurTargetRef}

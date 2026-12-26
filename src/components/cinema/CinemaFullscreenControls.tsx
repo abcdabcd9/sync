@@ -31,6 +31,9 @@ export interface CinemaFullscreenControlsProps {
   opacity?: Animated.Value;
   interactive?: boolean;
   episodePanelOpen?: boolean;
+  speedPanelOpen?: boolean;
+  morePanelOpen?: boolean;
+  invitePanelOpen?: boolean;
   onBack: () => void;
   onTogglePlay: () => void;
   onSeek?: (seconds: number) => void;
@@ -81,6 +84,9 @@ export default function CinemaFullscreenControls({
   opacity,
   interactive = true,
   episodePanelOpen = false,
+  speedPanelOpen = false,
+  morePanelOpen = false,
+  invitePanelOpen = false,
   onBack,
   onTogglePlay,
   onSeek,
@@ -234,9 +240,14 @@ export default function CinemaFullscreenControls({
             onPress={onOpenInvite}
             accessibilityRole="button"
             accessibilityLabel="邀请好友"
+            accessibilityState={{ expanded: invitePanelOpen }}
             style={({ pressed }) => [styles.pillIconBtn, pressed && styles.pressed]}
           >
-            <SemanticIcon name="invitePerson" size={20} color="#f5f5f7" />
+            <SemanticIcon
+              name="invitePerson"
+              size={20}
+              color={invitePanelOpen ? '#409cff' : '#f5f5f7'}
+            />
           </Pressable>
         </GlassSurface>
       </View>
@@ -414,7 +425,7 @@ export default function CinemaFullscreenControls({
                 <SemanticIcon
                   name="speed"
                   size={20}
-                  color={rate !== 1 ? '#409cff' : '#f5f5f7'}
+                  color={speedPanelOpen || rate !== 1 ? '#409cff' : '#f5f5f7'}
                 />
               </PlaybackSpeedButton>
 
@@ -422,18 +433,28 @@ export default function CinemaFullscreenControls({
                 onPress={onOpenEpisodes}
                 accessibilityRole="button"
                 accessibilityLabel="全部选集"
+                accessibilityState={{ expanded: episodePanelOpen }}
                 style={({ pressed }) => [styles.pillIconBtn, pressed && styles.pressed]}
               >
-                <SemanticIcon name="list" size={20} color="#f5f5f7" />
+                <SemanticIcon
+                  name="list"
+                  size={20}
+                  color={episodePanelOpen ? '#409cff' : '#f5f5f7'}
+                />
               </Pressable>
 
               <Pressable
                 onPress={onOpenMore}
                 accessibilityRole="button"
                 accessibilityLabel="更多设置"
+                accessibilityState={{ expanded: morePanelOpen }}
                 style={({ pressed }) => [styles.pillIconBtn, pressed && styles.pressed]}
               >
-                <SemanticIcon name="ellipsis" size={20} color="#f5f5f7" />
+                <SemanticIcon
+                  name="ellipsis"
+                  size={20}
+                  color={morePanelOpen ? '#409cff' : '#f5f5f7'}
+                />
               </Pressable>
             </GlassSurface>
 
