@@ -21,6 +21,8 @@ export function configurePreviewPlayer(player: VideoPlayer): void {
   player.loop = false;
   player.allowsExternalPlayback = false;
   player.audioMixingMode = 'mixWithOthers';
+  // 小方框预览仅需低清缩略帧（320×180），绝不抢占主播放器 1080p 高清 HLS 带宽
+  player.maxResolution = { width: 320, height: 180 };
   player.seekTolerance = { toleranceBefore: 2, toleranceAfter: 2 };
   player.bufferOptions = {
     preferredForwardBufferDuration: 1,

@@ -8,7 +8,7 @@ const THUMB_BUCKET_SEC = 2;
 const THUMB_THROTTLE_MS = 110;
 const PREVIEW_SEEK_THROTTLE_MS = 140;
 const MAX_CACHED_THUMBS = 24;
-const PREVIEW_IDLE_RELEASE_MS = 25_000;
+const PREVIEW_IDLE_RELEASE_MS = 4_000;
 
 function isLikelyHlsUrl(url: string | null | undefined): boolean {
   if (!url) return false;
