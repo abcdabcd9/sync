@@ -5,8 +5,8 @@ import type { ThemeColors } from '../types/settings';
 import React, { useState, useRef, useEffect, useCallback, forwardRef, useImperativeHandle } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, Animated, Keyboard, Platform,
-  StyleSheet, ScrollView, AppState, Pressable,
-  Alert, useWindowDimensions, type GestureResponderEvent
+  StyleSheet, ScrollView, AppState, Pressable, PanResponder,
+  Alert, useWindowDimensions, type GestureResponderEvent, type PanResponderGestureState,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAudioRecorderState } from 'expo-audio';
@@ -95,10 +95,46 @@ const transcribeAudioToText = async (audioUri: string): Promise<TranscribeOutcom
 };
 
 const PANEL_HEIGHT = 280;
-const TRIGGER_DY_THRESHOLD = -56;
+const TRIGGER_DY_THRESHOLD = -42;
 
 type VoiceStage = 'idle' | 'recording' | 'cancelling' | 'toText' | 'transcribing' | 'failed';
 type InputPanel = 'none' | 'emoji' | 'action';
+
+const isActiveVoiceStage = (stage: VoiceStage): boolean =>
+  stage === 'recording' || stage === 'cancelling' || stage === 'toText';
+
+interface VoiceGestureBridge {
+  canStart: () => boolean;
+  canMove: () => boolean;
+  onGrant: (evt: GestureResponderEvent) => void;
+  onMove: (evt: GestureResponderEvent, gestureState: PanResponderGestureState) => void;
+  onRelease: () => void;
+  onTerminate: () => void;
+}
+
+function updateVoiceGestureBridge(bridge: VoiceGestureBridge, next: VoiceGestureBridge) {
+  bridge.canStart = next.canStart;
+  bridge.canMove = next.canMove;
+  bridge.onGrant = next.onGrant;
+  bridge.onMove = next.onMove;
+  bridge.onRelease = next.onRelease;
+  bridge.onTerminate = next.onTerminate;
+}
+
+function createVoicePanResponder(bridge: VoiceGestureBridge) {
+  return PanResponder.create({
+    onStartShouldSetPanResponder: () => bridge.canStart(),
+    onStartShouldSetPanResponderCapture: () => bridge.canStart(),
+    onMoveShouldSetPanResponder: () => bridge.canMove(),
+    onMoveShouldSetPanResponderCapture: () => bridge.canMove(),
+    onPanResponderTerminationRequest: () => false,
+    onShouldBlockNativeResponder: () => true,
+    onPanResponderGrant: (evt) => bridge.onGrant(evt),
+    onPanResponderMove: (evt, gestureState) => bridge.onMove(evt, gestureState),
+    onPanResponderRelease: () => bridge.onRelease(),
+    onPanResponderTerminate: () => bridge.onTerminate(),
+  });
+}
 
 // Figma `287:645` / `287:701` 底部胶囊内 27 根竖条波形基线高度比例
 const WAVE_BASE_PATTERN = [
@@ -185,6 +221,7 @@ interface ChatInputBarProps {
   onStartRecord: () => void;
   onStopRecord: () => void | Promise<void>;
   onCancelRecord: () => void | Promise<void>;
+  onStopRecordForTranscribe?: () => Promise<string | null>;
   onSendRecordedAudio?: (audioUri: string, durationSec: number) => void | Promise<void>;
   onPickMedia: () => void | Promise<void>;
   onNudge?: () => void;
@@ -210,6 +247,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   onStartRecord,
   onStopRecord,
   onCancelRecord,
+  onStopRecordForTranscribe,
   onSendRecordedAudio,
   onPickMedia,
   onStartCall,
@@ -269,21 +307,30 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   const activePanelRef = useRef<InputPanel>('none');
   const [bottomPaddingAnim] = useState(() => new Animated.Value(restingPadding));
 
-  const callbacksRef = useRef({ onStartRecord, onStopRecord, onCancelRecord });
+  const callbacksRef = useRef({ onStartRecord, onStopRecord, onCancelRecord, onStopRecordForTranscribe });
   useEffect(() => {
-    callbacksRef.current = { onStartRecord, onStopRecord, onCancelRecord };
+    callbacksRef.current = { onStartRecord, onStopRecord, onCancelRecord, onStopRecordForTranscribe };
   });
 
-  const measureActionZones = () => {
-    setTimeout(() => {
-      cancelPillRef.current?.measure((_x, _y, w, h, px, py) => {
-        if (py > 0) uiZonesRef.current.cancel = { left: px, right: px + w, bottom: py + h };
+  const measureActionZones = useCallback(() => {
+    requestAnimationFrame(() => {
+      cancelPillRef.current?.measureInWindow((px, py, w, h) => {
+        if (w > 0 && h > 0) uiZonesRef.current.cancel = { left: px, right: px + w, bottom: py + h };
       });
-      toTextPillRef.current?.measure((_x, _y, w, h, px, py) => {
-        if (py > 0) uiZonesRef.current.toText = { left: px, right: px + w, bottom: py + h };
+      toTextPillRef.current?.measureInWindow((px, py, w, h) => {
+        if (w > 0 && h > 0) uiZonesRef.current.toText = { left: px, right: px + w, bottom: py + h };
       });
-    }, 60);
-  };
+    });
+  }, []);
+
+  const [voiceGestureBridge] = useState<VoiceGestureBridge>(() => ({
+    canStart: () => true,
+    canMove: () => false,
+    onGrant: () => {},
+    onMove: () => {},
+    onRelease: () => {},
+    onTerminate: () => {},
+  }));
 
   const setStage = useCallback((next: VoiceStage) => {
     if (voiceStageRef.current === next) return;
@@ -400,10 +447,10 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     setInputText('');
   };
 
-  const runTranscription = useCallback(async (audioUri: string, durationSec: number) => {
+  const runTranscription = useCallback(async (audioUri: string, durationSec: number, existingGen?: number) => {
     preservedAudioRef.current = { uri: audioUri, durationSec };
     setStage('transcribing');
-    const gen = bumpTranscribeGen();
+    const gen = existingGen ?? bumpTranscribeGen();
     const outcome = await transcribeAudioToText(audioUri);
     if (gen !== transcribeGenRef.current) return;
 
@@ -427,6 +474,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
 
   const handleVoiceGrant = (evt: GestureResponderEvent) => {
     voiceStartYRef.current = evt.nativeEvent.pageY;
+    uiZonesRef.current = { cancel: null, toText: null };
     if (activePanelRef.current !== 'none') {
       closeAll();
     }
@@ -451,25 +499,31 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     }, MAX_RECORD_MS);
   };
 
-  const handleVoiceMove = (evt: GestureResponderEvent) => {
+  const handleVoiceMove = (evt: GestureResponderEvent, gestureState: PanResponderGestureState) => {
     const stage = voiceStageRef.current;
-    if (stage !== 'recording' && stage !== 'cancelling' && stage !== 'toText') return;
+    if (!isActiveVoiceStage(stage)) return;
 
-    const moveX = evt.nativeEvent.pageX;
-    const moveY = evt.nativeEvent.pageY;
-    const dy = moveY - voiceStartYRef.current;
+    const rawPageX = evt.nativeEvent.pageX;
+    const rawPageY = evt.nativeEvent.pageY;
+    const moveX = rawPageX > 0 ? rawPageX : gestureState.moveX;
+    const moveY = rawPageY > 0 ? rawPageY : gestureState.moveY;
+    const dy =
+      Number.isFinite(gestureState.dy) && gestureState.dy !== 0
+        ? gestureState.dy
+        : moveY - voiceStartYRef.current;
     const zones = uiZonesRef.current;
 
-    if (dy < TRIGGER_DY_THRESHOLD) {
-      if (zones.cancel && zones.toText) {
-        if (moveX <= zones.cancel.right + 16) setStage('cancelling');
-        else if (moveX >= zones.toText.left - 16) setStage('toText');
-        else setStage('recording');
-      } else if (moveX < winWidth * 0.48) {
-        setStage('cancelling');
-      } else {
-        setStage('toText');
-      }
+    const enteredUpperZone =
+      dy < TRIGGER_DY_THRESHOLD ||
+      (zones.cancel !== null && moveY > 0 && moveY <= zones.cancel.bottom + 14);
+
+    if (enteredUpperZone) {
+      const midX =
+        zones.cancel && zones.toText
+          ? (zones.cancel.right + zones.toText.left) / 2
+          : winWidth / 2;
+      if (moveX <= midX) setStage('cancelling');
+      else setStage('toText');
     } else {
       setStage('recording');
     }
@@ -487,16 +541,26 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
       callbacksRef.current.onCancelRecord();
     } else if (finalStage === 'toText') {
       haptic.success();
-      try {
-        audioRecorder.stop();
-      } catch {}
-      const audioUri = audioRecorder.uri;
-      if (audioUri) {
-        runTranscription(audioUri, durationSec);
-      } else {
-        setFailedHint('识别失败，未获取到录音文件');
-        setStage('failed');
-      }
+      const gen = bumpTranscribeGen();
+      setStage('transcribing');
+      void (async () => {
+        let audioUri: string | null = null;
+        if (callbacksRef.current.onStopRecordForTranscribe) {
+          audioUri = await callbacksRef.current.onStopRecordForTranscribe();
+        } else {
+          try {
+            await audioRecorder.stop();
+          } catch {}
+          audioUri = audioRecorder.uri ?? null;
+        }
+        if (gen !== transcribeGenRef.current) return;
+        if (audioUri) {
+          await runTranscription(audioUri, durationSec, gen);
+        } else {
+          setFailedHint('识别失败，未获取到录音文件');
+          setStage('failed');
+        }
+      })();
     } else if (finalStage === 'recording') {
       bumpTranscribeGen();
       setStage('idle');
@@ -511,6 +575,21 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     setStage('idle');
     callbacksRef.current.onCancelRecord();
   };
+
+  // 🛡️ 使用持久 PanResponder 代理 + 独立无卸载触摸层，避免 iOS Fabric 在
+  //    切换「按住 说话」↔「波形」时因原生命中视图卸载而丢弃 touchesMoved/滑动失效。
+  useEffect(() => {
+    updateVoiceGestureBridge(voiceGestureBridge, {
+      canStart: () => voiceStageRef.current === 'idle',
+      canMove: () => isActiveVoiceStage(voiceStageRef.current),
+      onGrant: handleVoiceGrant,
+      onMove: handleVoiceMove,
+      onRelease: handleVoiceRelease,
+      onTerminate: handleVoiceTerminate,
+    });
+  });
+
+  const [voicePanResponder] = useState(() => createVoicePanResponder(voiceGestureBridge));
 
   const handleDiscardFailedAudio = () => {
     haptic.light();
@@ -596,19 +675,39 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
       >
         {/* ── Figma P3.2 行内语音状态区（紧贴输入栏正上方，无黑幕遮罩、无半圆底座） ── */}
 
-        {/* 1. 语音录制 (`287:645`) / 悬停转文字：水平 Liquid Glass「取消」「转文字」胶囊 + 居中提示 */}
-        {(voiceStage === 'recording' || voiceStage === 'toText') && (
+        {/* 1. 语音录制 (`287:645`) / 滑动取消 / 悬停转文字：始终同时保留水平 Liquid Glass「取消」「转文字」胶囊，无高度跳变 */}
+        {isActiveRecording && (
           <View style={styles.voiceTopSection} pointerEvents="none">
             <View style={styles.voiceActionRow} onLayout={measureActionZones}>
-              <View ref={cancelPillRef} style={styles.voiceActionSlot}>
-                <GlassSurface dark={isDark} radius={22} style={styles.voiceGlassPill}>
-                  <Text style={[styles.voicePillLabel, { color: dangerColor }]}>取消</Text>
-                </GlassSurface>
-              </View>
-              <View ref={toTextPillRef} style={styles.voiceActionSlot}>
+              <View ref={cancelPillRef} collapsable={false} style={styles.voiceActionSlot}>
                 <GlassSurface
                   dark={isDark}
                   radius={22}
+                  interactive={false}
+                  style={[
+                    styles.voiceGlassPill,
+                    voiceStage === 'cancelling' && {
+                      borderWidth: 1.5,
+                      borderColor: dangerColor,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.voicePillLabel,
+                      { color: dangerColor },
+                      voiceStage === 'cancelling' && styles.voicePillLabelStrong,
+                    ]}
+                  >
+                    取消
+                  </Text>
+                </GlassSurface>
+              </View>
+              <View ref={toTextPillRef} collapsable={false} style={styles.voiceActionSlot}>
+                <GlassSurface
+                  dark={isDark}
+                  radius={22}
+                  interactive={false}
                   style={[
                     styles.voiceGlassPill,
                     voiceStage === 'toText' && {
@@ -631,20 +730,22 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
             </View>
             <Text
               style={[
-                styles.voiceHintText,
-                { color: voiceStage === 'toText' ? accentColor : chatTheme.secondaryText },
+                voiceStage === 'cancelling' ? styles.voiceCancelHint : styles.voiceHintText,
+                {
+                  color:
+                    voiceStage === 'cancelling'
+                      ? dangerColor
+                      : voiceStage === 'toText'
+                        ? accentColor
+                        : chatTheme.secondaryText,
+                },
               ]}
             >
-              {voiceStage === 'toText' ? '松开转为文字' : '松开发送语音，上滑选择转文字或取消'}
-            </Text>
-          </View>
-        )}
-
-        {/* 2. 滑动取消 (`287:701`)：上方居中红字「松开手指，取消发送」 */}
-        {voiceStage === 'cancelling' && (
-          <View style={styles.voiceHintOnly} pointerEvents="none">
-            <Text style={[styles.voiceCancelHint, { color: dangerColor }]}>
-              松开手指，取消发送
+              {voiceStage === 'cancelling'
+                ? '松开手指，取消发送'
+                : voiceStage === 'toText'
+                  ? '松开转为文字'
+                  : '松开发送语音，上滑选择转文字或取消'}
             </Text>
           </View>
         )}
@@ -716,7 +817,16 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
             </GlassSurface>
           </Pressable>
 
-          <GlassSurface dark={isDark} radius={22} style={styles.inputPill}>
+          <GlassSurface
+            dark={isDark}
+            radius={22}
+            interactive={inputMode !== 'voice' && voiceStage !== 'transcribing'}
+            style={[
+              styles.inputPill,
+              (inputMode === 'voice' || voiceStage === 'transcribing' || voiceStage === 'failed') &&
+                styles.inputPillCentered,
+            ]}
+          >
             {voiceStage === 'transcribing' ? (
               <View style={styles.centeredPillState}>
                 <Text style={[styles.transcribingLabel, { color: chatTheme.secondaryText }]}>
@@ -733,15 +843,8 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                 <Text style={[styles.retryLabel, { color: accentColor }]}>重试识别</Text>
               </Pressable>
             ) : inputMode === 'voice' ? (
-              <View
-                style={styles.voicePillHost}
-                onStartShouldSetResponder={() => true}
-                onMoveShouldSetResponder={() => true}
-                onResponderGrant={handleVoiceGrant}
-                onResponderMove={handleVoiceMove}
-                onResponderRelease={handleVoiceRelease}
-                onResponderTerminate={handleVoiceTerminate}
-              >
+              <View style={styles.voicePillHost} collapsable={false}>
+                {/* 视觉层全部 pointerEvents="none"，绝不成为原生命中视图 */}
                 {isActiveRecording ? (
                   <View style={styles.recordingInlineRow} pointerEvents="none">
                     <InlineVoiceWaveform
@@ -753,22 +856,34 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                     </Text>
                   </View>
                 ) : (
-                  <View style={styles.voiceIdleRow}>
+                  <View style={styles.voiceIdleRow} pointerEvents="none">
                     <Text style={[styles.voiceRecordText, { color: chatTheme.primaryText }]}>
                       按住 说话
                     </Text>
-                    <Pressable
-                      onPress={() => {
-                        haptic.light();
-                        setInputMode('text');
-                      }}
-                      accessibilityRole="button"
-                      accessibilityLabel="切换键盘输入"
-                      style={({ pressed }) => [styles.voiceSwitchBtn, pressed && styles.pressed]}
-                    >
-                      <SemanticIcon name="keyboard" size={20} color={chatTheme.primaryText} />
-                    </Pressable>
                   </View>
+                )}
+
+                {/* 持久全尺寸触摸捕获层：录音期间不卸载，确保 iOS 滑动手势连续不中断 */}
+                <View
+                  collapsable={false}
+                  style={StyleSheet.absoluteFill}
+                  {...voicePanResponder.panHandlers}
+                />
+
+                {/* 键盘切换按钮作为兄弟叠放于最右侧，不干扰按住录音触摸层 */}
+                {!isActiveRecording && (
+                  <Pressable
+                    onPress={() => {
+                      haptic.light();
+                      setInputMode('text');
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="切换键盘输入"
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    style={({ pressed }) => [styles.voiceSwitchBtn, pressed && styles.pressed]}
+                  >
+                    <SemanticIcon name="keyboard" size={20} color={chatTheme.primaryText} />
+                  </Pressable>
                 )}
               </View>
             ) : (
@@ -891,6 +1006,12 @@ const styles = StyleSheet.create({
     paddingRight: 8,
     paddingVertical: 4,
   },
+  inputPillCentered: {
+    height: 44,
+    paddingLeft: 0,
+    paddingRight: 0,
+    paddingVertical: 0,
+  },
   pillTextInput: {
     flex: 1,
     fontSize: 16,
@@ -901,19 +1022,21 @@ const styles = StyleSheet.create({
   },
   voicePillHost: {
     flex: 1,
-    height: 36,
+    width: '100%',
+    height: 44,
+    position: 'relative',
+    alignItems: 'center',
     justifyContent: 'center',
   },
   voiceIdleRow: {
-    flex: 1,
-    flexDirection: 'row',
+    ...StyleSheet.absoluteFill,
     alignItems: 'center',
     justifyContent: 'center',
-    position: 'relative',
   },
   voiceSwitchBtn: {
     position: 'absolute',
-    right: 0,
+    right: 6,
+    top: 5,
     width: 34,
     height: 34,
     borderRadius: 17,
@@ -921,11 +1044,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   recordingInlineRow: {
-    flex: 1,
+    ...StyleSheet.absoluteFill,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingRight: 10,
+    paddingHorizontal: 16,
     gap: 12,
   },
   inlineWaveWrap: {
@@ -950,10 +1073,10 @@ const styles = StyleSheet.create({
   },
   centeredPillState: {
     flex: 1,
-    height: 36,
+    width: '100%',
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingRight: 8,
   },
   transcribingLabel: {
     fontSize: 15,
@@ -998,7 +1121,7 @@ const styles = StyleSheet.create({
   },
   voiceHintText: {
     fontSize: 13,
-    lineHeight: 18,
+    lineHeight: 20,
     textAlign: 'center',
   },
   voiceCancelHint: {
@@ -1025,7 +1148,12 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '500',
   },
-  voiceRecordText: { fontSize: 15, fontWeight: '600' },
+  voiceRecordText: {
+    fontSize: 15,
+    fontWeight: '600',
+    textAlign: 'center',
+    includeFontPadding: false,
+  },
   pillTrailing: { flexDirection: 'row', alignItems: 'center', gap: 4, marginLeft: 4 },
   inlineIconBtn: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
   sendButton: { width: 32, height: 32, borderRadius: 16, justifyContent: 'center', alignItems: 'center' },

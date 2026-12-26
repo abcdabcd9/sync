@@ -109,8 +109,8 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   //    绝不能仅依赖 useEffect 的后续清理（首帧仍会闪现旧账号消息）。
   const { ownerKey: currentOwnerKey } = useOwnerKey();
   const isOwnerMismatch = messagesOwnerKey !== currentOwnerKey;
-  const { uploading, uploadProgress, pickAndSendMedia } = useMediaUpload({ targetId, user, saveAndSend, patchMessage, deleteMessage });
-  const { isRecording, recordingDuration, startRecord, stopAndSendRecord, cancelRecord, audioRecorder } = useAudioRecorder({ targetId, user, saveAndSend, patchMessage });
+  const { pickAndSendMedia } = useMediaUpload({ targetId, user, saveAndSend, patchMessage, deleteMessage });
+  const { startRecord, stopAndSendRecord, cancelRecord, stopRecordForTranscribe, audioRecorder } = useAudioRecorder({ targetId, user, saveAndSend, patchMessage });
 
   // ===== 会话偏好（背景） + 收藏 =====
   const prefs = useChatPrefs(user);
@@ -664,17 +664,6 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         <View style={styles.loadingContainer}><ActivityIndicator size="small" color={chatTheme.secondaryText} /></View>
       ) : (
         <View style={[styles.chatArea, { backgroundColor: effectiveBg }]}>
-          {uploading && (
-            <View style={[styles.uploadBar, { backgroundColor: palette.chatBorder }]}>
-              <View style={[styles.uploadBarFill, { width: `${Math.round(uploadProgress * 100)}%`, backgroundColor: palette.primary }]} />
-              <Text style={[styles.uploadBarText, { color: palette.textSecondary }]}>正在上传 {Math.round(uploadProgress * 100)}%</Text>
-            </View>
-          )}
-          {isRecording && (
-            <View style={[styles.uploadBar, { backgroundColor: palette.chatBorder }]}>
-              <Text style={[styles.uploadBarText, { color: palette.primary }]}>正在录音 {formatDuration(recordingDuration)}</Text>
-            </View>
-          )}
           <FlatList
             ref={flatListRef} data={messages} keyExtractor={(item) => item.id}
             renderItem={({ item, index }) => {
@@ -715,6 +704,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
           <ChatInputBar
             ref={chatInputRef} palette={palette} isChatLoaded={true} onSendText={handleSendText}
             onStartRecord={() => { setPlayingAudioId(null); startRecord(); }} onStopRecord={stopAndSendRecord} onCancelRecord={cancelRecord}
+            onStopRecordForTranscribe={stopRecordForTranscribe}
             onSendRecordedAudio={handleSendRecordedAudio}
             onPickMedia={pickAndSendMedia} onNudge={handleNudge} audioRecorder={audioRecorder}
             onStartCall={handleStartCall}
@@ -781,9 +771,6 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.7 },
   chatArea: { flex: 1, position: 'relative' }, listContent: { paddingHorizontal: 16, paddingTop: 20, paddingBottom: 40 },
   loadingContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  uploadBar: { height: 22, justifyContent: 'center', overflow: 'hidden' },
-  uploadBarFill: { position: 'absolute', left: 0, top: 0, bottom: 0 },
-  uploadBarText: { fontSize: 11, textAlign: 'center', fontWeight: '500' },
   timeDividerContainer: { alignItems: 'center', justifyContent: 'center', marginVertical: 10, width: '100%' },
   timeDividerText: { fontSize: 12, textAlign: 'center', fontWeight: '500' },
 });

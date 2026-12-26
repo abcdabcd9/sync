@@ -21,6 +21,8 @@ type SurfaceProps = {
    * Android 才会启用真实模糊；否则一律半透明材质兜底。
    */
   androidBlur?: AndroidBlurSurface;
+  /** iOS 26 原生 Liquid Glass 是否启用系统交互手势（拖拽/按住手势容器可显式设为 false 避免手势竞争）。 */
+  interactive?: boolean;
 };
 
 // The dependency can resolve in JS while the running binary lacks its native view.
@@ -109,7 +111,7 @@ export function useReduceMotionPreference() {
   return reduced;
 }
 
-export default function GlassSurface({ children, dark, style, radius = 40, blurTarget, androidBlur }: SurfaceProps) {
+export default function GlassSurface({ children, dark, style, radius = 40, blurTarget, androidBlur, interactive = true }: SurfaceProps) {
   // 🧊 §11：初始值必须为 false —— 首帧即按真实能力渲染，仅当用户开启降低透明度/高对比度时降级。
   //    通过模块级单例共享无障碍状态，零重复原生桥接开销。
   const [opaque, setOpaque] = useState(cachedOpaqueGlass);
@@ -136,7 +138,7 @@ export default function GlassSurface({ children, dark, style, radius = 40, blurT
   };
   if (NativeGlassView && !opaque) {
     return (
-      <NativeGlassView style={shell} isInteractive
+      <NativeGlassView style={shell} isInteractive={interactive}
         glassEffectStyle="regular" colorScheme={dark ? 'dark' : 'light'}>
         {children}
       </NativeGlassView>
