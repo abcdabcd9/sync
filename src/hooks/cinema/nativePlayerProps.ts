@@ -14,4 +14,26 @@ export function setPlayerVolume(player: VideoPlayer, volume: number): void {
 export function setPlayerScrubbingMode(player: VideoPlayer, options: ScrubbingModeOptions): void {
   player.scrubbingModeOptions = options;
 }
+
+export function configurePreviewPlayer(player: VideoPlayer): void {
+  player.muted = true;
+  player.volume = 0;
+  player.loop = false;
+  player.allowsExternalPlayback = false;
+  player.audioMixingMode = 'mixWithOthers';
+  player.seekTolerance = { toleranceBefore: 2, toleranceAfter: 2 };
+  player.bufferOptions = {
+    preferredForwardBufferDuration: 1,
+    waitsToMinimizeStalling: false,
+    minBufferForPlayback: 0.5,
+  };
+  player.scrubbingModeOptions = {
+    scrubbingModeEnabled: true,
+    increaseCodecOperatingRate: true,
+    enableDynamicScheduling: true,
+    useDecodeOnlyFlag: true,
+    allowSkippingMediaCodecFlush: true,
+  };
+  player.pause();
+}
 // --- END OF FILE src/hooks/cinema/nativePlayerProps.ts ---

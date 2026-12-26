@@ -79,6 +79,7 @@ export interface CinemaOrdinaryPlayerProps {
   scrubbing?: boolean;
   scrubDeltaSec?: number;
   seekThumbnail?: VideoThumbnail | null;
+  seekPreviewPlayer?: VideoPlayer | null;
   onVideoTap?: () => void;
   onVideoLongPressStart?: () => void;
   onVideoLongPressEnd?: () => void;
@@ -143,6 +144,7 @@ export default function CinemaOrdinaryPlayer({
   scrubbing = false,
   scrubDeltaSec,
   seekThumbnail,
+  seekPreviewPlayer,
   onVideoTap,
   onVideoLongPressStart,
   onVideoLongPressEnd,
@@ -458,6 +460,7 @@ export default function CinemaOrdinaryPlayer({
                   deltaSec={scrubDeltaSec}
                   trackWidth={trackWidth}
                   thumbnail={seekThumbnail}
+                  previewPlayer={seekPreviewPlayer}
                 />
               </>
             )}

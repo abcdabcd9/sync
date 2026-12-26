@@ -1,8 +1,7 @@
-import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import React, { useState } from 'react';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
-import type { VideoThumbnail } from 'expo-video';
-import { LinearGradient } from 'expo-linear-gradient';
+import { VideoView, type VideoPlayer, type VideoThumbnail } from 'expo-video';
 import SemanticIcon from '../ui/SemanticIcon';
 import { useSharedTypography } from '../ui/sharedTypography';
 
@@ -13,10 +12,12 @@ export interface SeekPreviewBubbleProps {
   duration: number;
   /** 相对于开始拖动时的偏移秒数（可选） */
   deltaSec?: number;
-  /** 进度条总宽度（px），用于让气泡精准跟随滑块并夹紧不越界 */
+  /** 进度条总宽度（px），用于让预览卡片精准跟随滑块并夹紧不越界 */
   trackWidth: number;
-  /** 原生视频帧缩略图（MP4 / 本地视频可用，HLS 时主画幅实时追帧则不显示冗余黑框） */
+  /** 原生离屏帧缩略图（本地视频 / MP4 优先使用） */
   thumbnail?: VideoThumbnail | null;
+  /** 独立静音副播放器（在线 HLS 流在小方框内实时展示目标画面，不触碰主观看画面） */
+  previewPlayer?: VideoPlayer | null;
   /** 是否处于紧凑模式（普通竖屏画幅内空间较小） */
   compact?: boolean;
 }
@@ -34,10 +35,10 @@ function formatClock(seconds: number): string {
 }
 
 /**
- * 进度条滑块上方跟随式快进/快退预览气泡（Apple TV / 主流影视播放器风格）：
- * - 有原生帧缩略图时：16:9 圆角画框 + 底部时间叠加 + 偏移角标；
- * - 流媒体追帧模式时：精炼液态暗色时间胶囊（主画幅同步实时刷新目标画面）；
- * - 自动按 trackWidth 左右夹紧，永不裁切出屏。
+ * 进度条滑块上方跟随式快进预览小方框（主流影视播放器风格）：
+ * - 上方为 16:9 圆角画面小方框，独立渲染目标时刻视频帧（绝不修改主观看画面）；
+ * - 下方紧贴数字时间条（当前目标时刻 / 总时长 + 快进偏移秒数）与滑块指向箭头；
+ * - 自动按 trackWidth 左右夹紧，不会裁切出屏。
  */
 export default function SeekPreviewBubble({
   targetTime,
@@ -45,22 +46,31 @@ export default function SeekPreviewBubble({
   deltaSec,
   trackWidth,
   thumbnail,
+  previewPlayer,
   compact = false,
 }: SeekPreviewBubbleProps) {
   const type = useSharedTypography();
+  const [frameReady, setFrameReady] = useState(false);
+  const [trackedPlayer, setTrackedPlayer] = useState(previewPlayer);
+  if (previewPlayer !== trackedPlayer) {
+    setTrackedPlayer(previewPlayer);
+    setFrameReady(false);
+  }
+
   if (trackWidth <= 0 || !Number.isFinite(duration) || duration <= 0) return null;
 
   const ratio = Math.max(0, Math.min(1, targetTime / duration));
-  const hasThumb = Boolean(thumbnail);
-  const cardWidth = hasThumb ? (compact ? 124 : 152) : (compact ? 128 : 148);
-  const thumbHeight = compact ? 70 : 86;
+  const cardWidth = compact ? 132 : 164;
+  const frameHeight = compact ? 74 : 92;
 
   const anchorX = trackWidth * ratio;
   const clampedLeft = Math.max(0, Math.min(trackWidth - cardWidth, anchorX - cardWidth / 2));
-  const pointerLeft = Math.max(12, Math.min(cardWidth - 18, anchorX - clampedLeft - 5));
+  const pointerLeft = Math.max(14, Math.min(cardWidth - 20, anchorX - clampedLeft - 5));
 
   const showDelta = typeof deltaSec === 'number' && Number.isFinite(deltaSec) && deltaSec !== 0;
   const deltaText = showDelta ? `${deltaSec > 0 ? '+' : ''}${Math.round(deltaSec)}s` : '';
+  const hasThumb = Boolean(thumbnail);
+  const showSpinner = !hasThumb && (!previewPlayer || !frameReady);
 
   return (
     <View
@@ -74,53 +84,60 @@ export default function SeekPreviewBubble({
         },
       ]}
     >
-      {hasThumb ? (
-        <View style={styles.thumbCard}>
-          <View style={[styles.thumbFrame, { height: thumbHeight }]}>
+      <View style={styles.card}>
+        {/* 上方 16:9 画面预览小方框 */}
+        <View style={[styles.frameBox, { height: frameHeight }]}>
+          {hasThumb ? (
             <Image
               source={thumbnail!}
               contentFit="cover"
               style={StyleSheet.absoluteFill}
             />
-            <LinearGradient
-              pointerEvents="none"
-              colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.72)']}
-              style={styles.thumbScrim}
+          ) : previewPlayer ? (
+            <VideoView
+              player={previewPlayer}
+              style={StyleSheet.absoluteFill}
+              nativeControls={false}
+              contentFit="cover"
+              surfaceType="textureView"
+              useExoShutter={false}
+              allowsVideoFrameAnalysis={false}
+              allowsPictureInPicture={false}
+              onFirstFrameRender={() => setFrameReady(true)}
             />
-            <View style={styles.thumbOverlayRow}>
-              <Text style={[styles.thumbTime, type('600')]}>
-                {formatClock(targetTime)}
-              </Text>
-              {showDelta && (
-                <Text style={[styles.thumbDelta, type('600')]}>
-                  {deltaText}
-                </Text>
-              )}
+          ) : null}
+
+          {showSpinner && (
+            <View style={styles.loadingMask}>
+              <ActivityIndicator size="small" color="rgba(255,255,255,0.72)" />
             </View>
-          </View>
+          )}
         </View>
-      ) : (
-        <View style={styles.pill}>
+
+        {/* 下方数字时间条 */}
+        <View style={styles.timeStrip}>
           {showDelta && (
             <SemanticIcon
               name={deltaSec! >= 0 ? 'fastForward' : 'rewind'}
-              size={12}
+              size={11}
               color="#409cff"
             />
           )}
-          <Text style={[styles.pillTime, type('600')]}>
+          <Text style={[styles.timeNow, type('600')]}>
             {formatClock(targetTime)}
           </Text>
-          <Text style={[styles.pillTotal, type('400')]}>
-            / {formatClock(duration)}
-          </Text>
+          {!compact && (
+            <Text style={[styles.timeTotal, type('400')]}>
+              / {formatClock(duration)}
+            </Text>
+          )}
           {showDelta && (
-            <Text style={[styles.pillDelta, type('600')]}>
+            <Text style={[styles.timeDelta, type('600')]}>
               {deltaText}
             </Text>
           )}
         </View>
-      )}
+      </View>
       <View style={[styles.pointer, { left: pointerLeft }]} />
     </View>
   );
@@ -131,92 +148,66 @@ const styles = StyleSheet.create({
     position: 'absolute',
     zIndex: 40,
   },
-  thumbCard: {
+  card: {
     borderRadius: 12,
     overflow: 'hidden',
-    backgroundColor: '#121418',
+    backgroundColor: 'rgba(18, 20, 24, 0.92)',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.24)',
+    borderColor: 'rgba(255, 255, 255, 0.22)',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.42,
+    shadowOpacity: 0.44,
     shadowRadius: 16,
     elevation: 10,
   },
-  thumbFrame: {
+  frameBox: {
     width: '100%',
-    justifyContent: 'flex-end',
+    backgroundColor: '#0e1014',
+    overflow: 'hidden',
   },
-  thumbScrim: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-    height: 36,
+  loadingMask: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(14, 16, 20, 0.72)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  thumbOverlayRow: {
+  timeStrip: {
     flexDirection: 'row',
-    alignItems: 'baseline',
-    justifyContent: 'space-between',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
     paddingHorizontal: 8,
-    paddingBottom: 6,
+    paddingVertical: 6,
+    backgroundColor: 'rgba(20, 22, 26, 0.90)',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(255, 255, 255, 0.12)',
   },
-  thumbTime: {
+  timeNow: {
     color: '#ffffff',
     fontSize: 12,
     lineHeight: 16,
     fontVariant: ['tabular-nums'],
   },
-  thumbDelta: {
-    color: '#409cff',
-    fontSize: 11,
-    lineHeight: 15,
-    fontVariant: ['tabular-nums'],
-  },
-  pill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    backgroundColor: 'rgba(20, 22, 26, 0.86)',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255, 255, 255, 0.18)',
-    borderRadius: 16,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.32,
-    shadowRadius: 12,
-    elevation: 8,
-  },
-  pillTime: {
-    color: '#ffffff',
-    fontSize: 13,
-    lineHeight: 17,
-    fontVariant: ['tabular-nums'],
-  },
-  pillTotal: {
+  timeTotal: {
     color: 'rgba(255, 255, 255, 0.56)',
     fontSize: 11,
     lineHeight: 15,
     fontVariant: ['tabular-nums'],
   },
-  pillDelta: {
+  timeDelta: {
     color: '#409cff',
     fontSize: 11,
     lineHeight: 15,
     fontVariant: ['tabular-nums'],
   },
   pointer: {
-    position: 'absolute',
-    bottom: -4,
-    width: 8,
-    height: 8,
-    backgroundColor: 'rgba(20, 22, 26, 0.86)',
+    width: 10,
+    height: 10,
+    marginTop: -5,
+    backgroundColor: 'rgba(20, 22, 26, 0.92)',
     borderRightWidth: StyleSheet.hairlineWidth,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255, 255, 255, 0.18)',
+    borderColor: 'rgba(255, 255, 255, 0.22)',
     transform: [{ rotate: '45deg' }],
   },
 });

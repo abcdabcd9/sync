@@ -446,13 +446,14 @@ export default function CinemaScreen() {
   const [inputText, setInputText] = useState('');
   const [showInput, setShowInput] = useState(false);
   const [indicatorText, setIndicatorText] = useState('');
-  // ⏭️ 实时进度条拖动/横向快进预览态（挂载在进度条上方，取代旧屏中快进方块）
+  // ⏭️ 进度条上方独立小方框预览态（绝不修改主观看画面，松手后才对主播放器执行一次真实 seek）
   const {
     thumbnail: seekThumbnail,
+    previewPlayer: seekPreviewPlayer,
     startSeekPreview,
     updateSeekPreview,
     stopSeekPreview,
-  } = useSeekFramePreview(safePlayer, currentUrl);
+  } = useSeekFramePreview(safePlayer, currentUrl, episodePageUrl);
   const seekPreviewRef = useRef({
     startSeekPreview,
     updateSeekPreview,
@@ -1206,9 +1207,10 @@ export default function CinemaScreen() {
     wasPlayingRef.current = player.playing || (IS_IOS && isIOSRateTransitionActive(player));
     if (IS_IOS) cancelIOSRateTransition(player);
     if (wasPlayingRef.current) player.pause();
-    scrubStartSecRef.current = Number.isFinite(player.currentTime) ? player.currentTime : 0;
+    const startSec = Number.isFinite(player.currentTime) ? player.currentTime : 0;
+    scrubStartSecRef.current = startSec;
     setScrubUi({ active: true, deltaSec: 0 });
-    seekPreviewRef.current.startSeekPreview();
+    seekPreviewRef.current.startSeekPreview(startSec);
   }, [player, setScrubbing]);
 
   const previewScrub = useCallback((seconds: number) => {
@@ -1642,7 +1644,7 @@ export default function CinemaScreen() {
             setScrubbing(true);
             scrubStartSecRef.current = initialTime.current;
             setScrubUi({ active: true, deltaSec: 0 });
-            seekPreviewRef.current.startSeekPreview();
+            seekPreviewRef.current.startSeekPreview(initialTime.current);
           } else { return; }
         }
 
@@ -2244,6 +2246,7 @@ export default function CinemaScreen() {
             scrubbing={Boolean(scrubUi?.active)}
             scrubDeltaSec={scrubUi?.deltaSec}
             seekThumbnail={seekThumbnail}
+            seekPreviewPlayer={seekPreviewPlayer}
             onVideoTap={handleVideoSurfaceTap}
             // ⏩ P2.UI §6：视频右侧长按临时 2x（复用倍速按钮的长按机制，松手恢复原倍速）
             onVideoLongPressStart={onVideoLongPressStart}
@@ -2285,6 +2288,7 @@ export default function CinemaScreen() {
               scrubbing={Boolean(scrubUi?.active)}
               scrubDeltaSec={scrubUi?.deltaSec}
               seekThumbnail={seekThumbnail}
+              seekPreviewPlayer={seekPreviewPlayer}
               scrubOnly={!controlsVisible && Boolean(scrubUi?.active)}
               episodePanelOpen={showEpisodeDrawer}
               speedPanelOpen={showFullscreenSpeed}

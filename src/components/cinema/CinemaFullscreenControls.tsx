@@ -8,7 +8,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import type { VideoThumbnail } from 'expo-video';
+import type { VideoPlayer, VideoThumbnail } from 'expo-video';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
@@ -40,8 +40,10 @@ export interface CinemaFullscreenControlsProps {
   scrubbing?: boolean;
   /** 当前拖动相对起点的偏移秒数 */
   scrubDeltaSec?: number;
-  /** 实时帧缩略图（本地/MP4 可用；HLS 走主画幅原生追帧） */
+  /** 实时帧缩略图（本地/MP4 离屏抽帧） */
   seekThumbnail?: VideoThumbnail | null;
+  /** 独立小方框预览副播放器（HLS 实时帧，不触碰主画面） */
+  seekPreviewPlayer?: VideoPlayer | null;
   /** 控制层隐藏状态下横向快进时仅显示底部精简进度条与预览，不弹出顶栏和工具按钮 */
   scrubOnly?: boolean;
   onBack: () => void;
@@ -100,6 +102,7 @@ export default function CinemaFullscreenControls({
   scrubbing = false,
   scrubDeltaSec,
   seekThumbnail,
+  seekPreviewPlayer,
   scrubOnly = false,
   onBack,
   onTogglePlay,
@@ -395,6 +398,7 @@ export default function CinemaFullscreenControls({
               deltaSec={scrubDeltaSec}
               trackWidth={trackWidth}
               thumbnail={seekThumbnail}
+              previewPlayer={seekPreviewPlayer}
             />
           )}
         </View>
