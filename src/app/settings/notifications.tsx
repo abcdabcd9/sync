@@ -1,20 +1,26 @@
-// --- START OF FILE src/app/settings/notifications.tsx ---
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Linking, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Notifications from 'expo-notifications';
-import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
 import { useAppSettings } from '../../hooks/useAppSettings';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
 import SwitchRow from '../../components/settings/SwitchRow';
+import SemanticIcon from '../../components/ui/SemanticIcon';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
+import { profileColors, profileType } from '../../components/profile/profileDesign';
+
+const VIBRATE_PREF_KEY = '@app_settings_notify_vibrate';
 
 export default function NotificationSettingsScreen() {
-  const { colors } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
+  const font = useSharedTypography();
   const { settings, updateSetting } = useAppSettings();
 
-  // 系统级通知权限（granted / denied / undetermined）
   const [permission, setPermission] = useState('undetermined');
+  const [notifyVibrate, setNotifyVibrate] = useState(true);
 
   const refreshPermission = useCallback(async () => {
     try {
@@ -29,12 +35,24 @@ export default function NotificationSettingsScreen() {
     let cancelled = false;
     (async () => {
       await refreshPermission();
-      if (cancelled) return;
+      try {
+        const saved = await AsyncStorage.getItem(VIBRATE_PREF_KEY);
+        if (!cancelled && saved !== null) {
+          setNotifyVibrate(saved !== 'false');
+        }
+      } catch {
+        // 忽略本地读取异常
+      }
     })();
     return () => {
       cancelled = true;
     };
   }, [refreshPermission]);
+
+  const handleToggleVibrate = (next: boolean) => {
+    setNotifyVibrate(next);
+    AsyncStorage.setItem(VIBRATE_PREF_KEY, next ? 'true' : 'false').catch(() => {});
+  };
 
   const handleRequestPermission = async () => {
     haptic.light();
@@ -58,39 +76,60 @@ export default function NotificationSettingsScreen() {
   };
 
   const permissionLabel =
-    permission === 'granted' ? '已开启' : permission === 'denied' ? '已关闭' : '未设置';
+    permission === 'granted' ? '已开启' : permission === 'denied' ? '已关闭' : '未开启';
   const permissionColor =
-    permission === 'granted' ? colors.primary : permission === 'denied' ? '#FF3B30' : colors.textSecondary;
+    permission === 'granted'
+      ? palette.accent
+      : permission === 'denied'
+        ? palette.danger
+        : palette.secondaryText;
 
   return (
     <SettingsPage
       title="通知"
-      footer="应用内开关仅保存偏好，系统级通知权限需在系统设置中授权。"
+      subtitle="管理应用通知与提醒偏好。"
+      footer="通知显示取决于系统授权。"
     >
-      <GroupTitle>系统权限</GroupTitle>
+      <GroupTitle style={styles.firstTitle}>系统权限</GroupTitle>
       <Group>
-        <TouchableOpacity
-          style={styles.row}
-          onPress={permission === 'granted' ? () => Linking.openSettings() : handleRequestPermission}
-          activeOpacity={0.6}
-        >
-          <View style={[styles.iconBox, { backgroundColor: '#FF3B30' }]}>
-            <Ionicons name="notifications" size={16} color="#FFF" />
-          </View>
-          <View style={styles.textWrap}>
-            <Text style={[styles.title, { color: colors.textPrimary }]}>允许通知</Text>
-            <Text style={[styles.desc, { color: colors.textSecondary }]}>
-              {permission === 'granted'
-                ? '点击前往系统设置管理'
-                : '点击申请系统通知权限'}
+        <View style={styles.rowWrap}>
+          <Pressable
+            style={({ pressed }) => [
+              styles.row,
+              { borderBottomWidth: 1, borderBottomColor: palette.separator },
+              pressed && styles.pressed,
+            ]}
+            onPress={permission === 'granted' ? () => Linking.openSettings() : handleRequestPermission}
+            accessibilityRole="button"
+            accessibilityLabel={`通知权限，${permissionLabel}`}
+          >
+            <Text style={[profileType.rowTitle, font('400'), styles.textWrap, { color: palette.primaryText }]}>
+              通知权限
             </Text>
-          </View>
-          <Text style={[styles.value, { color: permissionColor }]}>{permissionLabel}</Text>
-          <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
-        </TouchableOpacity>
+            <Text style={[profileType.rowValue, font('500'), { color: permissionColor }]}>
+              {permissionLabel}
+            </Text>
+          </Pressable>
+        </View>
+        <View style={styles.rowWrap}>
+          <Pressable
+            style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+            onPress={() => {
+              haptic.light();
+              Linking.openSettings();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="打开系统设置"
+          >
+            <Text style={[profileType.rowTitle, font('400'), styles.textWrap, { color: palette.accent }]}>
+              打开系统设置
+            </Text>
+            <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+          </Pressable>
+        </View>
       </Group>
 
-      <GroupTitle>消息提醒</GroupTitle>
+      <GroupTitle>通知类别</GroupTitle>
       <Group>
         <SwitchRow
           title="新消息通知"
@@ -100,22 +139,28 @@ export default function NotificationSettingsScreen() {
           isFirst
         />
         <SwitchRow
-          title="健康搭子打卡提醒"
-          desc="搭子完成打卡时提醒"
+          title="搭子通知"
+          desc="搭子完成打卡或互动时提醒"
           value={settings.notifyPartner}
           onValueChange={(v) => updateSetting('notifyPartner', v)}
         />
         <SwitchRow
-          title="声音与振动"
-          desc="提醒时播放提示音并振动"
+          title="声音"
+          desc="提醒时播放提示音"
           value={settings.notifySound}
           onValueChange={(v) => updateSetting('notifySound', v)}
+        />
+        <SwitchRow
+          title="振动"
+          desc="提醒时触发设备振动"
+          value={notifyVibrate}
+          onValueChange={handleToggleVibrate}
           isLast
         />
       </Group>
 
       {Platform.OS === 'android' && (
-        <Text style={[styles.hint, { color: colors.textSecondary }]}>
+        <Text style={[styles.hint, font('400'), { color: palette.secondaryText }]}>
           Android 上通知渠道由系统管理，如需调整请前往系统设置。
         </Text>
       )}
@@ -124,19 +169,16 @@ export default function NotificationSettingsScreen() {
 }
 
 const styles = StyleSheet.create({
+  firstTitle: { marginTop: 4 },
+  rowWrap: { paddingHorizontal: 16 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 52,
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    gap: 12,
+    minHeight: 56,
+    paddingVertical: 10,
+    gap: 10,
   },
-  iconBox: { width: 28, height: 28, borderRadius: 8, justifyContent: 'center', alignItems: 'center' },
   textWrap: { flex: 1 },
-  title: { fontSize: 16, fontWeight: '400' },
-  desc: { fontSize: 12, marginTop: 2 },
-  value: { fontSize: 15 },
-  hint: { fontSize: 12, lineHeight: 18, marginTop: 16, paddingHorizontal: 16 },
+  hint: { fontSize: 12, lineHeight: 18, marginTop: 14, paddingHorizontal: 8 },
+  pressed: { opacity: 0.68 },
 });
-// --- END OF FILE src/app/settings/notifications.tsx ---

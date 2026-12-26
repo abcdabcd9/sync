@@ -38,10 +38,18 @@ export interface MediaUploadOptions {
   deleteMessage?: (id: string) => void;
 }
 
+export interface LocalPickedAsset {
+  uri: string;
+  type: 'image' | 'video';
+  width?: number;
+  height?: number;
+}
+
 export interface MediaUploadApi {
   uploading: boolean;
   uploadProgress: number;
   pickAndSendMedia: () => Promise<void>;
+  sendMediaAssets: (assets: LocalPickedAsset[]) => Promise<void>;
   uploadToSupabase: typeof uploadToSupabase;
   createSignedMediaUrl: typeof createSignedMediaUrl;
 }
@@ -106,7 +114,7 @@ export async function createSignedMediaUrl(
     try {
       const { data: sessionData } = await supabase!.auth.getSession();
       sessionUid = sessionData?.session?.user?.id ?? null;
-    } catch (_) {}
+    } catch {}
     console.warn(
       `生成签名 URL 失败: ${(e as { message?: string } | null | undefined)?.message || e} | 路径归属 uid: ${pathOwner} | 当前会话 uid: ${sessionUid}`
       + (pathOwner && sessionUid && pathOwner !== sessionUid
@@ -221,7 +229,7 @@ function getLocalFileSize(uri: string): number | null {
   try {
     const info = new File(uri).info();
     return typeof info?.size === 'number' ? info.size : null;
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -237,37 +245,8 @@ export function useMediaUpload({
   const [uploadProgress, setUploadProgress] = useState(0);
   const uploadingRef = useRef(false);
 
-  const pickAndSendMedia = useCallback(async (): Promise<void> => {
+  const sendSingleAsset = useCallback(async (asset: LocalPickedAsset): Promise<void> => {
     if (!user || !targetId) return;
-    if (uploadingRef.current) return;
-
-    try {
-      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) {
-        // 注：这是相册权限弹窗，非发送失败弹窗，保留
-        console.warn('无相册权限');
-        return;
-      }
-    } catch (e) {
-      console.warn('申请相册权限失败:', (e as { message?: string } | null | undefined)?.message || e);
-    }
-
-    let result: ImagePicker.ImagePickerResult;
-    try {
-      result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images', 'videos'],
-        quality: 0.6,
-        videoMaxDuration: 120,
-      });
-    } catch (e) {
-      console.warn('打开相册失败:', (e as { message?: string } | null | undefined)?.message || e);
-      return;
-    }
-
-    if (result.canceled || !result.assets?.length) return;
-
-    const asset = result.assets[0]!;
-
     const size = getLocalFileSize(asset.uri);
     if (size && size > MAX_MEDIA_BYTES) {
       console.warn('文件过大');
@@ -278,10 +257,6 @@ export function useMediaUpload({
     const msgType = isVideo ? 'video' : 'image';
     const prefix = isVideo ? 'vid' : 'img';
 
-    uploadingRef.current = true;
-    setUploading(true);
-    setUploadProgress(0);
-
     const msgId = Crypto.randomUUID();
     let optimisticInserted = false;
 
@@ -291,7 +266,7 @@ export function useMediaUpload({
         try {
           const { uri } = await VideoThumbnails.getThumbnailAsync(asset.uri, { time: 500 });
           localThumbUri = uri;
-        } catch (_) {}
+        } catch {}
       }
 
       const sandboxMediaUri = await persistMedia(asset.uri, msgId, isVideo ? 'video' : 'image');
@@ -359,22 +334,74 @@ export function useMediaUpload({
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (e) {
       console.warn('离线/发送失败，已标记为待重发', (e as { message?: string } | null | undefined)?.message || e);
-      // 🚨 彻底移除弹窗与删除！静默标记为 failed，供用户点击感叹号重试
       if (optimisticInserted) {
         patchMessage?.(msgId, { status: 'failed' });
       }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    }
+  }, [user, targetId, saveAndSend, patchMessage]);
+
+  const sendMediaAssets = useCallback(async (assets: LocalPickedAsset[]): Promise<void> => {
+    if (!user || !targetId || !assets.length) return;
+    if (uploadingRef.current) return;
+    uploadingRef.current = true;
+    setUploading(true);
+    setUploadProgress(0);
+    try {
+      for (const item of assets) {
+        await sendSingleAsset(item);
+      }
     } finally {
       uploadingRef.current = false;
       setUploading(false);
       setUploadProgress(0);
     }
-  }, [user, targetId, saveAndSend, patchMessage, deleteMessage]);
+  }, [user, targetId, sendSingleAsset]);
+
+  const pickAndSendMedia = useCallback(async (): Promise<void> => {
+    if (!user || !targetId) return;
+    if (uploadingRef.current) return;
+
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        console.warn('无相册权限');
+        return;
+      }
+    } catch (e) {
+      console.warn('申请相册权限失败:', (e as { message?: string } | null | undefined)?.message || e);
+    }
+
+    let result: ImagePicker.ImagePickerResult;
+    try {
+      result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images', 'videos'],
+        quality: 0.6,
+        videoMaxDuration: 120,
+      });
+    } catch (e) {
+      console.warn('打开相册失败:', (e as { message?: string } | null | undefined)?.message || e);
+      return;
+    }
+
+    if (result.canceled || !result.assets?.length) return;
+
+    const asset = result.assets[0]!;
+    await sendMediaAssets([
+      {
+        uri: asset.uri,
+        type: asset.type === 'video' ? 'video' : 'image',
+        width: asset.width,
+        height: asset.height,
+      },
+    ]);
+  }, [user, targetId, sendMediaAssets]);
 
   return {
     uploading,
     uploadProgress,
     pickAndSendMedia,
+    sendMediaAssets,
     uploadToSupabase,
     createSignedMediaUrl,
   };

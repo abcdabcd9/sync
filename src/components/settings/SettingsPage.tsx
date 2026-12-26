@@ -1,123 +1,336 @@
 import type { ReactNode } from 'react';
 import type { StyleProp, TextStyle, ViewStyle } from 'react-native';
-// --- START OF FILE src/components/settings/SettingsPage.tsx ---
-import React from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
+import React, { createContext, useContext } from 'react';
+import {
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
+
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
-import { SIZES } from '../../constants/theme';
+import GlassSurface from '../ui/GlassSurface';
+import SemanticIcon from '../ui/SemanticIcon';
+import SpringGlassPressable from '../ui/SpringGlassPressable';
+import { getDeviceLayout } from '../ui/adaptiveLayout';
+import { useSharedTypography } from '../ui/sharedTypography';
+import {
+  getProfileLayoutGeometry,
+  profileColors,
+  profileType,
+} from '../profile/profileDesign';
+
+export type SettingsDetailRoute =
+  | '/account_info'
+  | '/settings/security'
+  | '/settings/accounts'
+  | '/settings/appearance'
+  | '/settings/notifications'
+  | '/settings/storage'
+  | '/settings/download'
+  | '/settings/chat'
+  | '/settings/health'
+  | '/settings/privacy'
+  | '/settings/privacy-policy'
+  | '/settings/more';
+
+export interface SettingsSplitContextValue {
+  embedded: boolean;
+  selectRoute?: (route: SettingsDetailRoute) => void;
+}
+
+export const SettingsSplitContext = createContext<SettingsSplitContextValue>({
+  embedded: false,
+});
+
+export function useSettingsSplit(): SettingsSplitContextValue {
+  return useContext(SettingsSplitContext);
+}
 
 /**
- * L3 设置页通用外壳
- *
- * 视觉与 src/app/settings.js 的导航栏完全一致：
- *   左「‹ 返回」+ 居中标题 + 右侧等宽占位
- * 内容区由调用方用 <Group> 组织。
+ * 设置与个人中心子页通用壳层（Figma `08 · 个人中心` P2.7–P2.11）：
+ * - 顶部左上 Liquid Glass 返回圆钮 + 可选右侧槽位；
+ * - 34/700 大标题或居中标题；
+ * - 圆角 18 实色分组卡片，自动适配 Phone / iPad Portrait / iPad Landscape 与 SafeArea；
+ * - 平板双栏嵌入模式（`SettingsSplitContext.embedded = true`）下隐藏重复返回按钮，直接贴合右侧详情栏。
  */
 interface SettingsPageProps {
   title: string;
+  subtitle?: string;
   children?: ReactNode;
   footer?: ReactNode;
+  onBack?: () => void;
+  rightSlot?: ReactNode;
+  centeredNavTitle?: boolean;
+  pageBgOverride?: string;
 }
 
-export default function SettingsPage({ title, children, footer }: SettingsPageProps) {
-  const { colors } = useAppTheme();
+export default function SettingsPage({
+  title,
+  subtitle,
+  children,
+  footer,
+  onBack,
+  rightSlot,
+  centeredNavTitle = false,
+  pageBgOverride,
+}: SettingsPageProps) {
+  const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
+  const font = useSharedTypography();
+  const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const { embedded } = useSettingsSplit();
+  const layout = getDeviceLayout(width, height);
+  const geo = getProfileLayoutGeometry(layout, width);
+  const horizontalInset = embedded
+    ? Math.max(28, insets.right + 20)
+    : Math.max(geo.tablet ? 28 : 20, insets.left + 12, insets.right + 12);
+  const bg = embedded ? palette.settingsBg : (pageBgOverride ?? palette.settingsBg);
 
   const handleBack = () => {
     haptic.light();
+    if (onBack) {
+      onBack();
+      return;
+    }
     if (router.canGoBack()) router.back();
     else router.replace('/settings');
   };
 
+  const headerTop = Math.max(insets.top + 8, 16);
+  const contentTopOffset = headerTop + 54;
+
   return (
-    // ⚠️ 背景色必须同时铺在最外层 View 上：
-    //    iOS 上 SafeAreaView 首帧的安全区高度为 0，第二帧才测量出来，
-    //    若背景只画在 SafeAreaView 内部，首帧会露出下层页面的内容，
-    //    表现为「进入页面时窗口闪一下」。
-    //    外层 View 铺满全屏并带同色背景，可彻底遮住这个首帧空档。
-    <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]} edges={['top']}>
-        <View style={styles.navBar}>
-          <TouchableOpacity
-            style={styles.backBtn}
+    <View style={[styles.container, { backgroundColor: bg }]}>
+      {!embedded ? <StatusBar style={isDark ? 'light' : 'dark'} /> : null}
+
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{
+          paddingTop: embedded ? Math.max(insets.top + 28, 36) : contentTopOffset,
+          paddingBottom: Math.max(insets.bottom + 36, 48),
+        }}
+      >
+        <View
+          style={[
+            styles.inner,
+            geo.tablet && {
+              maxWidth: geo.maxSubPageWidth,
+              alignSelf: 'center',
+              width: '100%',
+            },
+            { paddingHorizontal: horizontalInset },
+          ]}
+        >
+          {embedded ? (
+            <View style={styles.embeddedHeaderBlock}>
+              <View style={styles.embeddedHeaderRow}>
+                <Text
+                  style={[
+                    profileType.subPageTitle,
+                    font('700'),
+                    styles.embeddedTitle,
+                    { color: palette.primaryText },
+                  ]}
+                >
+                  {title}
+                </Text>
+                {rightSlot ? <View style={styles.rightWrap}>{rightSlot}</View> : null}
+              </View>
+              {subtitle ? (
+                <Text style={[styles.subtitleText, font('400'), { color: palette.secondaryText }]}>
+                  {subtitle}
+                </Text>
+              ) : null}
+            </View>
+          ) : !centeredNavTitle ? (
+            <View style={styles.titleBlock}>
+              <Text
+                style={[
+                  profileType.subPageTitle,
+                  font('700'),
+                  styles.largeTitle,
+                  { color: palette.primaryText },
+                ]}
+              >
+                {title}
+              </Text>
+              {subtitle ? (
+                <Text style={[styles.subtitleText, font('400'), { color: palette.secondaryText }]}>
+                  {subtitle}
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
+
+          {children}
+
+          {footer ? (
+            <Text style={[styles.footer, font('400'), { color: palette.secondaryText }]}>
+              {footer}
+            </Text>
+          ) : null}
+        </View>
+      </ScrollView>
+
+      {!embedded ? (
+        <View
+          pointerEvents="box-none"
+          style={[
+            styles.topBar,
+            {
+              top: headerTop,
+              paddingHorizontal: horizontalInset,
+            },
+          ]}
+        >
+          <SpringGlassPressable
             onPress={handleBack}
-            activeOpacity={0.6}
-            accessibilityRole="button"
             accessibilityLabel="返回"
           >
-            <Ionicons name="chevron-back" size={28} color={colors.primary} />
-            <Text style={[styles.backText, { color: colors.primary }]}>返回</Text>
-          </TouchableOpacity>
-          <Text style={[styles.navTitle, { color: colors.textPrimary }]} numberOfLines={1}>
-            {title}
-          </Text>
-          <View style={styles.rightPlaceholder} />
-        </View>
+            <GlassSurface dark={isDark} radius={22} style={styles.circleBtn}>
+              <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
+            </GlassSurface>
+          </SpringGlassPressable>
 
-        <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-          {children}
-          {footer ? (
-            <Text style={[styles.footer, { color: colors.textSecondary }]}>{footer}</Text>
-          ) : null}
-        </ScrollView>
-      </SafeAreaView>
+          {centeredNavTitle ? (
+            <GlassSurface dark={isDark} radius={22} style={styles.centeredTitlePill}>
+              <Text
+                numberOfLines={1}
+                style={[profileType.navTitle, font('500'), { color: palette.primaryText }]}
+              >
+                {title}
+              </Text>
+            </GlassSurface>
+          ) : (
+            <View style={styles.flexSpacer} pointerEvents="none" />
+          )}
+
+          <View style={styles.rightWrap} pointerEvents="box-none">{rightSlot}</View>
+        </View>
+      ) : null}
     </View>
   );
 }
 
 /**
- * 分组容器：圆角 + 裁剪，内部行用 isFirst / isLast 控制首尾圆角
+ * 分组容器：Figma 圆角 18 实色卡片。
  */
 export function Group({ children, style }: { children?: ReactNode; style?: StyleProp<ViewStyle> }) {
-  const { colors } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
   return (
-    <View style={[styles.group, { backgroundColor: colors.card }, style]}>{children}</View>
+    <View style={[styles.group, { backgroundColor: palette.cardBg }, style]}>
+      {children}
+    </View>
   );
 }
 
 /**
- * 分组标题（与 settings.js 的 sectionTitle 视觉一致）
+ * 分组标题（Figma `08 · 个人中心` 20/700 分区标题）。
  */
-export function GroupTitle({ children, style }: { children?: ReactNode; style?: StyleProp<TextStyle> }) {
-  const { colors } = useAppTheme();
+export function GroupTitle({
+  children,
+  style,
+}: {
+  children?: ReactNode;
+  style?: StyleProp<TextStyle>;
+}) {
+  const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
+  const font = useSharedTypography();
   return (
-    <Text style={[styles.groupTitle, { color: colors.textSecondary }, style]}>{children}</Text>
+    <Text
+      style={[
+        profileType.sectionTitle,
+        font('700'),
+        styles.groupTitle,
+        { color: palette.primaryText },
+        style,
+      ]}
+    >
+      {children}
+    </Text>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  safe: { flex: 1 },
-  navBar: {
+  container: { flex: 1, position: 'relative' },
+  topBar: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    zIndex: 20,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    height: 44,
-    paddingHorizontal: 8,
   },
-  backBtn: { flexDirection: 'row', alignItems: 'center', width: 80 },
-  backText: { fontSize: 17, marginLeft: -4 },
-  navTitle: { fontSize: 17, fontWeight: '600', flex: 1, textAlign: 'center' },
-  rightPlaceholder: { width: 80 },
-  scroll: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 60 },
-  group: { borderRadius: SIZES.radiusList, overflow: 'hidden' },
-  groupTitle: {
+  circleBtn: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  centeredTitlePill: {
+    height: 44,
+    paddingHorizontal: 22,
+    maxWidth: 220,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  flexSpacer: { flex: 1 },
+  rightWrap: {
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+  },
+  inner: {
+    width: '100%',
+  },
+  titleBlock: {
+    marginTop: 6,
+    marginBottom: 18,
+  },
+  largeTitle: {
+    marginBottom: 0,
+  },
+  embeddedHeaderBlock: {
+    marginBottom: 20,
+  },
+  embeddedHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  embeddedTitle: {
+    flex: 1,
+  },
+  subtitleText: {
     fontSize: 13,
-    fontWeight: '400',
-    textTransform: 'uppercase',
-    marginBottom: 8,
-    marginLeft: 16,
-    marginTop: 24,
+    lineHeight: 19,
+    marginTop: 6,
+  },
+  group: {
+    borderRadius: 18,
+    overflow: 'hidden',
+  },
+  groupTitle: {
+    marginTop: 22,
+    marginBottom: 10,
   },
   footer: {
-    fontSize: 12,
-    lineHeight: 18,
+    fontSize: 13,
+    lineHeight: 19,
     textAlign: 'center',
-    marginTop: 24,
+    marginTop: 20,
     paddingHorizontal: 8,
   },
 });
-// --- END OF FILE src/components/settings/SettingsPage.tsx ---

@@ -1,19 +1,29 @@
-// --- START OF FILE src/app/chat/favorites.tsx ---
 import type { FavoriteItem } from '../../hooks/chat/useChatFavorites';
-import type { ComponentProps } from 'react';
-import React, { useCallback, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Alert,
+  Animated,
+  PanResponder,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
 import { useChatFavorites } from '../../hooks/chat/useChatFavorites';
-import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
+import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
+import { chatColors, chatType } from '../../components/chat/chatDesign';
+import GlassSurface from '../../components/ui/GlassSurface';
+import SemanticIcon from '../../components/ui/SemanticIcon';
+import type { SemanticIconName } from '../../components/ui/semanticIcons';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
 
-// params: 无
-// 我的收藏（L3 独立页）：展示所有被「收藏」的聊天消息，可跳回原会话
 const TYPE_LABEL: Partial<Record<string, string>> = {
   text: '文字',
   image: '图片',
@@ -21,12 +31,14 @@ const TYPE_LABEL: Partial<Record<string, string>> = {
   audio: '语音',
 };
 
-const TYPE_ICON: Partial<Record<string, ComponentProps<typeof Ionicons>['name']>> = {
-  text: 'chatbubble-outline',
-  image: 'image-outline',
-  video: 'videocam-outline',
-  audio: 'mic-outline',
+const TYPE_ICON: Partial<Record<string, SemanticIconName>> = {
+  text: 'messages',
+  image: 'photo',
+  video: 'videocam',
+  audio: 'mic',
 };
+
+const SWIPE_ACTION_WIDTH = 92;
 
 const formatTime = (ts: number) => {
   if (!ts) return '';
@@ -35,14 +47,243 @@ const formatTime = (ts: number) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 
+interface SwipeableFavRowProps {
+  item: FavoriteItem;
+  isFirst: boolean;
+  dark: boolean;
+  selectMode: boolean;
+  selected: boolean;
+  isSwipedOpen: boolean;
+  onSwipeOpen: (id: string | null) => void;
+  onPress: () => void;
+  onLongPress: () => void;
+  onRemoveSingle: () => void;
+  previewText: string;
+}
+
+interface SwipeBridge {
+  selectMode: boolean;
+  isSwipedOpen: boolean;
+  onSwipeOpen: (id: string | null) => void;
+  id: string;
+}
+
+function updateSwipeBridge(bridge: SwipeBridge, next: SwipeBridge) {
+  bridge.selectMode = next.selectMode;
+  bridge.isSwipedOpen = next.isSwipedOpen;
+  bridge.onSwipeOpen = next.onSwipeOpen;
+  bridge.id = next.id;
+}
+
+function createSwipePanResponder(bridge: SwipeBridge, translateX: Animated.Value) {
+  return PanResponder.create({
+    onMoveShouldSetPanResponder: (_, gs) =>
+      !bridge.selectMode &&
+      Math.abs(gs.dx) > 10 &&
+      Math.abs(gs.dx) > Math.abs(gs.dy) * 1.4,
+    onPanResponderMove: (_, gs) => {
+      const base = bridge.isSwipedOpen ? -SWIPE_ACTION_WIDTH : 0;
+      const next = Math.max(-SWIPE_ACTION_WIDTH - 12, Math.min(0, base + gs.dx));
+      translateX.setValue(next);
+    },
+    onPanResponderRelease: (_, gs) => {
+      const base = bridge.isSwipedOpen ? -SWIPE_ACTION_WIDTH : 0;
+      const endX = base + gs.dx;
+      if (endX < -SWIPE_ACTION_WIDTH * 0.45 || gs.vx < -0.35) {
+        haptic.light();
+        bridge.onSwipeOpen(bridge.id);
+      } else {
+        bridge.onSwipeOpen(null);
+        Animated.spring(translateX, {
+          toValue: 0,
+          useNativeDriver: true,
+          damping: 20,
+          stiffness: 240,
+        }).start();
+      }
+    },
+    onPanResponderTerminate: () => {
+      bridge.onSwipeOpen(null);
+    },
+  });
+}
+
+function SwipeableFavoriteRow({
+  item,
+  isFirst,
+  dark,
+  selectMode,
+  selected,
+  isSwipedOpen,
+  onSwipeOpen,
+  onPress,
+  onLongPress,
+  onRemoveSingle,
+  previewText,
+}: SwipeableFavRowProps) {
+  const palette = dark ? chatColors.dark : chatColors.light;
+  const font = useSharedTypography();
+  const [translateX] = useState(() => new Animated.Value(0));
+
+  useEffect(() => {
+    Animated.spring(translateX, {
+      toValue: !selectMode && isSwipedOpen ? -SWIPE_ACTION_WIDTH : 0,
+      useNativeDriver: true,
+      damping: 20,
+      stiffness: 240,
+    }).start();
+  }, [isSwipedOpen, selectMode, translateX]);
+
+  const [swipeBridge] = useState<SwipeBridge>(() => ({
+    selectMode,
+    isSwipedOpen,
+    onSwipeOpen,
+    id: item.id,
+  }));
+  useEffect(() => {
+    updateSwipeBridge(swipeBridge, { selectMode, isSwipedOpen, onSwipeOpen, id: item.id });
+  });
+
+  const [panResponder] = useState(() => createSwipePanResponder(swipeBridge, translateX));
+
+  return (
+    <View
+      style={[
+        styles.swipeContainer,
+        !isFirst && {
+          borderTopWidth: StyleSheet.hairlineWidth,
+          borderTopColor: palette.rowSeparator,
+        },
+      ]}
+    >
+      {/* 右侧左滑露出操作区（Figma 321:1875 收藏左滑操作） */}
+      {!selectMode && (
+        <View style={styles.swipeRightSlot}>
+          <Pressable
+            onPress={onRemoveSingle}
+            accessibilityRole="button"
+            accessibilityLabel="取消收藏"
+            style={({ pressed }) => [
+              styles.swipeDeleteBtn,
+              { backgroundColor: palette.danger },
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={[styles.swipeDeleteText, font('600')]}>取消收藏</Text>
+          </Pressable>
+        </View>
+      )}
+
+      <Animated.View
+        {...panResponder.panHandlers}
+        style={[
+          styles.swipeForeground,
+          { backgroundColor: palette.cardBg, transform: [{ translateX }] },
+        ]}
+      >
+        <Pressable
+          style={({ pressed }) => [
+            styles.row,
+            selected && { backgroundColor: palette.selectedBg },
+            pressed && styles.pressed,
+          ]}
+          onPress={onPress}
+          onLongPress={onLongPress}
+          delayLongPress={250}
+          accessibilityRole="button"
+          accessibilityLabel={`收藏消息：${previewText}`}
+          accessibilityHint={selectMode ? '点击选中或取消选中' : '点击回到原会话，左滑可取消收藏'}
+        >
+          {selectMode && (
+            <View style={styles.checkWrap}>
+              <Ionicons
+                name={selected ? 'checkmark-circle' : 'ellipse-outline'}
+                size={23}
+                color={selected ? palette.accent : palette.mutedText}
+              />
+            </View>
+          )}
+          <View style={[styles.iconBox, { backgroundColor: palette.accentSoft }]}>
+            <SemanticIcon
+              name={TYPE_ICON[item.type] || 'messages'}
+              size={18}
+              color={palette.accent}
+            />
+          </View>
+          <View style={styles.textCol}>
+            <Text
+              numberOfLines={2}
+              style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}
+            >
+              {previewText}
+            </Text>
+            <View style={styles.metaRow}>
+              <Text
+                numberOfLines={1}
+                style={[chatType.timestamp, font('400'), { color: palette.secondaryText }]}
+              >
+                {item.peerName || '未知会话'}
+              </Text>
+              <Text
+                numberOfLines={1}
+                style={[chatType.timestamp, font('400'), { color: palette.mutedText }]}
+              >
+                {formatTime(item.savedAt)}
+              </Text>
+            </View>
+          </View>
+        </Pressable>
+      </Animated.View>
+    </View>
+  );
+}
+
+/**
+ * 消息收藏页（完整还原 Figma `308:1563` / `320:1739` / `320:1760` 收藏多选 /
+ * `320:1781` 批量取消收藏与撤销 / `320:1802` 收藏为空 / `321:1875` 收藏左滑操作）。
+ */
 export default function ChatFavoritesScreen() {
-  const { colors: palette } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? chatColors.dark : chatColors.light;
+  const font = useSharedTypography();
   const router = useRouter();
-  const { user } = useAuth()!; // The chat routes are mounted inside AuthProvider.
+  const insets = useSafeAreaInsets();
+  const { user } = useAuth()!;
   const favorites = useChatFavorites(user);
 
-  // 长按选中项（用于删除）
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [swipedId, setSwipedId] = useState<string | null>(null);
+  const [undoStack, setUndoStack] = useState<FavoriteItem[] | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    },
+    [],
+  );
+
+  const triggerUndoBanner = useCallback((removed: FavoriteItem[]) => {
+    if (!removed.length) return;
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    setUndoStack(removed);
+    undoTimerRef.current = setTimeout(() => {
+      setUndoStack(null);
+      undoTimerRef.current = null;
+    }, 5000);
+  }, []);
+
+  const handleUndoRemove = useCallback(() => {
+    if (!undoStack?.length) return;
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    favorites.restoreFavorites(undoStack);
+    setUndoStack(null);
+    haptic.success();
+  }, [undoStack, favorites]);
 
   const handleOpenSource = useCallback(
     (item: FavoriteItem) => {
@@ -53,26 +294,42 @@ export default function ChatFavoritesScreen() {
         params: { targetId: item.peerId, targetName: item.peerName || '好友' },
       });
     },
-    [router]
+    [router],
   );
 
-  const handleRemove = useCallback(
+  const toggleSelectId = useCallback((id: string) => {
+    haptic.selection();
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  }, []);
+
+  const toggleSelectAll = useCallback(() => {
+    haptic.selection();
+    if (selectedIds.length === favorites.items.length) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(favorites.items.map((it) => it.id));
+    }
+  }, [selectedIds.length, favorites.items]);
+
+  const handleBatchRemove = useCallback(() => {
+    if (!selectedIds.length) return;
+    haptic.medium();
+    const removed = favorites.removeMany(selectedIds);
+    setSelectedIds([]);
+    setSelectMode(false);
+    triggerUndoBanner(removed);
+  }, [selectedIds, favorites, triggerUndoBanner]);
+
+  const handleRemoveSingle = useCallback(
     (item: FavoriteItem) => {
-      haptic.warning();
-      Alert.alert('取消收藏', '确定要从收藏中移除这条消息吗？', [
-        { text: '取消', style: 'cancel' },
-        {
-          text: '移除',
-          style: 'destructive',
-          onPress: () => {
-            favorites.removeFavorite(item.id);
-            haptic.success();
-            setActiveId(null);
-          },
-        },
-      ]);
+      haptic.medium();
+      setSwipedId(null);
+      const removed = favorites.removeMany([item.id]);
+      triggerUndoBanner(removed);
     },
-    [favorites]
+    [favorites, triggerUndoBanner],
   );
 
   const handleClearAll = useCallback(() => {
@@ -85,6 +342,8 @@ export default function ChatFavoritesScreen() {
         style: 'destructive',
         onPress: () => {
           favorites.clearFavorites();
+          setSelectMode(false);
+          setSelectedIds([]);
           haptic.success();
         },
       },
@@ -97,121 +356,319 @@ export default function ChatFavoritesScreen() {
     return `[${TYPE_LABEL[item.type] || '消息'}]`;
   };
 
+  const allSelected = favorites.count > 0 && selectedIds.length === favorites.count;
+
   return (
-    <SettingsPage title="我的收藏">
-      <GroupTitle>{favorites.count > 0 ? `共 ${favorites.count} 条` : '收藏'}</GroupTitle>
-      <Group>
-        {favorites.count === 0 ? (
-          <View style={styles.empty}>
-            <Ionicons name="star-outline" size={40} color={palette.separator} />
-            <Text style={[styles.emptyText, { color: palette.textSecondary }]}>
-              还没有收藏任何消息
-            </Text>
-            <Text style={[styles.emptyHint, { color: palette.textSecondary }]}>
-              在聊天中长按消息，选择「收藏」即可保存到这里
-            </Text>
-          </View>
-        ) : (
-          <ScrollView showsVerticalScrollIndicator={false}>
-            {favorites.items.map((item, index) => (
-              <TouchableOpacity
-                key={item.id}
+    <View style={styles.root}>
+      <ChatSubPageFrame
+        dark={isDark}
+        title="消息收藏"
+        rightSlot={
+          favorites.count > 0 ? (
+            <Pressable
+              onPress={() => {
+                haptic.light();
+                setSwipedId(null);
+                setSelectMode((prev) => {
+                  if (prev) setSelectedIds([]);
+                  return !prev;
+                });
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={selectMode ? '完成管理' : '管理收藏'}
+              style={({ pressed }) => [pressed && styles.pressed]}
+            >
+              <GlassSurface dark={isDark} radius={22} style={styles.managePill}>
+                <Text style={[styles.managePillText, font('600'), { color: palette.accent }]}>
+                  {selectMode ? '完成' : '管理'}
+                </Text>
+              </GlassSurface>
+            </Pressable>
+          ) : undefined
+        }
+      >
+        {favorites.count > 0 && (
+          <Text
+            style={[
+              chatType.rowSubtitle,
+              font('400'),
+              styles.countLabel,
+              { color: palette.secondaryText },
+            ]}
+          >
+            {selectMode ? `已选择 ${selectedIds.length} / ${favorites.count} 条` : `共 ${favorites.count} 条 · 左滑可取消收藏`}
+          </Text>
+        )}
+
+        <View style={[styles.card, { backgroundColor: palette.cardBg }]}>
+          {favorites.count === 0 ? (
+            <View style={styles.empty}>
+              <SemanticIcon name="starOutline" size={38} color={palette.mutedText} />
+              <Text style={[chatType.rowTitle, font('500'), { color: palette.primaryText }]}>
+                还没有收藏任何消息
+              </Text>
+              <Text
                 style={[
-                  styles.row,
-                  index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.separator },
-                  activeId === item.id && { backgroundColor: palette.separator },
+                  chatType.rowSubtitle,
+                  font('400'),
+                  styles.emptyHint,
+                  { color: palette.secondaryText },
                 ]}
-                onPress={() => handleOpenSource(item)}
+              >
+                在聊天中长按消息，选择「收藏」即可保存到这里
+              </Text>
+            </View>
+          ) : (
+            favorites.items.map((item, index) => (
+              <SwipeableFavoriteRow
+                key={item.id}
+                item={item}
+                isFirst={index === 0}
+                dark={isDark}
+                selectMode={selectMode}
+                selected={selectedIds.includes(item.id)}
+                isSwipedOpen={swipedId === item.id}
+                onSwipeOpen={setSwipedId}
+                onPress={() => {
+                  if (selectMode) {
+                    toggleSelectId(item.id);
+                    return;
+                  }
+                  if (swipedId) {
+                    setSwipedId(null);
+                    return;
+                  }
+                  handleOpenSource(item);
+                }}
                 onLongPress={() => {
                   haptic.medium();
-                  setActiveId(item.id);
+                  setSwipedId(null);
+                  if (!selectMode) {
+                    setSelectMode(true);
+                    setSelectedIds([item.id]);
+                  } else {
+                    toggleSelectId(item.id);
+                  }
                 }}
-                delayLongPress={250}
-                activeOpacity={0.6}
-                accessibilityRole="button"
-                accessibilityLabel={`收藏消息：${renderPreview(item)}`}
-                accessibilityHint="点击回到原会话，长按可移除"
-              >
-                <View style={[styles.iconBox, { backgroundColor: palette.iconBackground }]}>
-                  <Ionicons
-                    name={TYPE_ICON[item.type] || 'chatbubble-outline'}
-                    size={18}
-                    color={palette.primary}
-                  />
-                </View>
-                <View style={styles.textCol}>
-                  <Text style={[styles.preview, { color: palette.textPrimary }]} numberOfLines={2}>
-                    {renderPreview(item)}
-                  </Text>
-                  <Text style={[styles.meta, { color: palette.textSecondary }]} numberOfLines={1}>
-                    {item.peerName || '未知会话'} · {formatTime(item.savedAt)}
-                  </Text>
-                </View>
-                {activeId === item.id && (
-                  <TouchableOpacity
-                    style={styles.removeBtn}
-                    onPress={() => handleRemove(item)}
-                    activeOpacity={0.6}
-                    accessibilityRole="button"
-                    accessibilityLabel="移除收藏"
-                  >
-                    <Ionicons name="trash-outline" size={18} color="#FF3B30" />
-                  </TouchableOpacity>
-                )}
-              </TouchableOpacity>
-            ))}
-          </ScrollView>
-        )}
-      </Group>
+                onRemoveSingle={() => handleRemoveSingle(item)}
+                previewText={renderPreview(item)}
+              />
+            ))
+          )}
+        </View>
 
-      {favorites.count > 0 && (
-        <View style={styles.footerWrap}>
-          <TouchableOpacity
-            style={styles.clearBtn}
+        {favorites.count > 0 && !selectMode && (
+          <Pressable
+            style={({ pressed }) => [
+              styles.clearBtn,
+              { backgroundColor: isDark ? 'rgba(255,69,58,0.16)' : 'rgba(255,59,48,0.1)' },
+              pressed && styles.pressed,
+            ]}
             onPress={handleClearAll}
-            activeOpacity={0.7}
             accessibilityRole="button"
             accessibilityLabel="清空收藏"
           >
-            <Text style={styles.clearText}>清空收藏</Text>
-          </TouchableOpacity>
+            <Text style={[styles.clearText, font('500'), { color: palette.danger }]}>清空收藏</Text>
+          </Pressable>
+        )}
+      </ChatSubPageFrame>
+
+      {/* Figma `320:1760` 底部多选批量操作玻璃条（全选 / 取消收藏 (N)） */}
+      {selectMode && (
+        <View
+          pointerEvents="box-none"
+          style={[styles.bottomBarHost, { bottom: Math.max(insets.bottom + 14, 22) }]}
+        >
+          <GlassSurface dark={isDark} radius={26} style={styles.batchBar}>
+            <Pressable
+              onPress={toggleSelectAll}
+              style={({ pressed }) => [styles.batchSideBtn, pressed && styles.pressed]}
+              accessibilityRole="button"
+              accessibilityLabel={allSelected ? '取消全选' : '全选'}
+            >
+              <Text style={[styles.batchSideText, font('500'), { color: palette.primaryText }]}>
+                {allSelected ? '取消全选' : '全选'}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              disabled={selectedIds.length === 0}
+              onPress={handleBatchRemove}
+              style={({ pressed }) => [
+                styles.batchDangerBtn,
+                selectedIds.length === 0 && styles.batchDisabled,
+                pressed && styles.pressed,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel={`取消收藏（${selectedIds.length}）`}
+            >
+              <Text style={[styles.batchDangerText, font('600'), { color: palette.danger }]}>
+                {selectedIds.length > 0 ? `取消收藏（${selectedIds.length}）` : '取消收藏'}
+              </Text>
+            </Pressable>
+          </GlassSurface>
         </View>
       )}
-    </SettingsPage>
+
+      {/* Figma `320:1781` 底部「✓ 已取消收藏 | 撤销」胶囊反馈 */}
+      {!selectMode && undoStack && undoStack.length > 0 && (
+        <View
+          pointerEvents="box-none"
+          style={[styles.undoHost, { bottom: Math.max(insets.bottom + 20, 28) }]}
+        >
+          <GlassSurface dark={isDark} radius={24} style={styles.undoPill}>
+            <View style={styles.undoLeft}>
+              <Ionicons name="checkmark" size={16} color={palette.accent} />
+              <Text style={[styles.undoText, font('500'), { color: palette.primaryText }]}>
+                已取消收藏
+              </Text>
+            </View>
+            <View style={[styles.undoSep, { backgroundColor: palette.divider }]} />
+            <Pressable
+              onPress={handleUndoRemove}
+              accessibilityRole="button"
+              accessibilityLabel="撤销取消收藏"
+              style={({ pressed }) => [styles.undoBtn, pressed && styles.pressed]}
+            >
+              <Text style={[styles.undoActionText, font('600'), { color: palette.accent }]}>
+                撤销
+              </Text>
+            </Pressable>
+          </GlassSurface>
+        </View>
+      )}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  root: { flex: 1, position: 'relative' },
+  managePill: {
+    height: 44,
+    paddingHorizontal: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  managePillText: { fontSize: 15 },
+  countLabel: { marginTop: -8, marginBottom: 14 },
+  card: {
+    borderRadius: 18,
+    overflow: 'hidden',
+  },
+  swipeContainer: {
+    position: 'relative',
+    overflow: 'hidden',
+  },
+  swipeRightSlot: {
+    position: 'absolute',
+    right: 0,
+    top: 0,
+    bottom: 0,
+    width: SWIPE_ACTION_WIDTH,
+    justifyContent: 'center',
+    alignItems: 'stretch',
+  },
+  swipeDeleteBtn: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+  },
+  swipeDeleteText: {
+    color: '#ffffff',
+    fontSize: 14,
+  },
+  swipeForeground: {
+    width: '100%',
+  },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
     paddingHorizontal: 16,
-    paddingVertical: 12,
-    minHeight: 64,
+    paddingVertical: 14,
+    minHeight: 68,
   },
-  iconBox: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
+  checkWrap: {
+    width: 26,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  textCol: { flex: 1 },
-  preview: { fontSize: 15, lineHeight: 20 },
-  meta: { fontSize: 11, marginTop: 4 },
-  removeBtn: { padding: 6 },
-  empty: { alignItems: 'center', paddingVertical: 48, paddingHorizontal: 24 },
-  emptyText: { fontSize: 15, fontWeight: '500', marginTop: 12 },
-  emptyHint: { fontSize: 12, marginTop: 8, textAlign: 'center', lineHeight: 18 },
-  footerWrap: { paddingHorizontal: 16, paddingTop: 20 },
-  clearBtn: {
-    height: 46,
+  iconBox: {
+    width: 38,
+    height: 38,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255,59,48,0.10)',
   },
-  clearText: { fontSize: 16, fontWeight: '500', color: '#FF3B30' },
+  textCol: { flex: 1, minWidth: 0, gap: 5 },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  empty: {
+    alignItems: 'center',
+    paddingVertical: 48,
+    paddingHorizontal: 24,
+    gap: 10,
+  },
+  emptyHint: { textAlign: 'center', lineHeight: 19 },
+  clearBtn: {
+    marginTop: 20,
+    marginBottom: 80,
+    height: 48,
+    borderRadius: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  clearText: { fontSize: 16, lineHeight: 21 },
+  bottomBarHost: {
+    position: 'absolute',
+    left: 20,
+    right: 20,
+    zIndex: 30,
+  },
+  batchBar: {
+    height: 54,
+    paddingHorizontal: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.14,
+    shadowRadius: 18,
+    elevation: 8,
+  },
+  batchSideBtn: { paddingVertical: 8, paddingHorizontal: 4 },
+  batchSideText: { fontSize: 15 },
+  batchDangerBtn: { paddingVertical: 8, paddingHorizontal: 4 },
+  batchDangerText: { fontSize: 15 },
+  batchDisabled: { opacity: 0.38 },
+  undoHost: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+    zIndex: 30,
+  },
+  undoPill: {
+    height: 46,
+    paddingHorizontal: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.16,
+    shadowRadius: 18,
+    elevation: 8,
+  },
+  undoLeft: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  undoText: { fontSize: 14 },
+  undoSep: { width: 1, height: 16 },
+  undoBtn: { paddingVertical: 4, paddingHorizontal: 2 },
+  undoActionText: { fontSize: 14 },
+  pressed: { opacity: 0.68 },
 });
-// --- END OF FILE src/app/chat/favorites.tsx ---

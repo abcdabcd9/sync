@@ -1,6 +1,6 @@
 // --- START OF FILE src/app/settings/security.tsx ---
 import React, { useState } from 'react';
-import { ActivityIndicator, Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router } from 'expo-router';
 
@@ -10,6 +10,8 @@ import { haptic } from '../../constants/haptics';
 import { useAuth } from '../../hooks/useAuth';
 import { supabase } from '../../services/supabase';
 import SettingsPage, { GroupTitle } from '../../components/settings/SettingsPage';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
+import { profileColors, profileType } from '../../components/profile/profileDesign';
 
 // 🔒 安全审计 #29：账号安全说明
 const SECURITY_SECTIONS = [
@@ -154,7 +156,9 @@ const clearCurrentUserLocalState = async (userId: string | null) => {
 };
 
 export default function SecurityScreen() {
-  const { colors } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
+  const font = useSharedTypography();
   const { signOut, user } = useAuth()!; // Settings are mounted inside AuthProvider.
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -227,73 +231,69 @@ export default function SecurityScreen() {
   };
 
   return (
-    <SettingsPage title="账号安全">
-      <Text style={[styles.intro, { color: colors.textSecondary }]}>
+    <SettingsPage
+      title="账户与安全"
+      footer={'最后更新：2026 年 10 月\n如对本说明有任何疑问，可通过「个人资料」页面联系我们。'}
+    >
+      <Text style={[profileType.caption, font('400'), styles.intro, { color: palette.secondaryText }]}>
         我们采用业界通行的安全措施保护你的账号与数据。以下说明帮助你了解账号安全机制与数据清除方式。
       </Text>
 
       {SECURITY_SECTIONS.map((section) => (
         <View
           key={section.title}
-          style={[styles.card, { backgroundColor: colors.card, borderColor: colors.cardBorder }]}
+          style={[styles.card, { backgroundColor: palette.cardBg }]}
         >
-          <View style={styles.cardHeader}>
-            <View style={[styles.dot, { backgroundColor: '#5E5CE6' }]} />
-            <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>{section.title}</Text>
-          </View>
-          <Text style={[styles.cardBody, { color: colors.textSecondary }]}>{section.body}</Text>
+          <Text style={[profileType.rowTitle, font('600'), styles.cardTitle, { color: palette.primaryText }]}>
+            {section.title}
+          </Text>
+          <Text style={[profileType.caption, font('400'), styles.cardBody, { color: palette.secondaryText }]}>
+            {section.body}
+          </Text>
         </View>
       ))}
 
-      {/* 🔒 危险操作区：注销账号（原「我的 → 注销账号」，现下沉到账号安全页） */}
+      {/* 🔒 危险操作区：注销账号 */}
       <GroupTitle>危险操作</GroupTitle>
-      <TouchableOpacity
-        style={[
+      <Pressable
+        style={({ pressed }) => [
           styles.dangerBtn,
-          { backgroundColor: colors.card, borderColor: colors.cardBorder },
+          { backgroundColor: palette.cardBg },
           isDeleting && styles.dangerBtnDisabled,
+          pressed && styles.pressed,
         ]}
         onPress={handleDeleteAccount}
         disabled={isDeleting}
-        activeOpacity={0.6}
         accessibilityRole="button"
         accessibilityLabel="注销账号"
         accessibilityHint="永久删除账号及全部云端数据，需二次确认"
       >
         {isDeleting ? (
-          <ActivityIndicator size="small" color="#FF3B30" />
+          <ActivityIndicator size="small" color={palette.danger} />
         ) : (
-          <Text style={styles.dangerText}>注销账号</Text>
+          <Text style={[profileType.rowTitle, font('600'), { color: palette.danger }]}>注销账号</Text>
         )}
-      </TouchableOpacity>
-      <Text style={[styles.dangerHint, { color: colors.textSecondary }]}>
+      </Pressable>
+      <Text style={[profileType.tileSubtitle, font('400'), styles.dangerHint, { color: palette.secondaryText }]}>
         注销后账号、聊天记录、媒体文件、健康数据与好友关系将被永久删除，无法恢复。
-      </Text>
-
-      <Text style={[styles.footer, { color: colors.textSecondary }]}>
-        最后更新：2026 年 10 月{'\n'}如对本说明有任何疑问，可通过「个人资料」页面联系我们。
       </Text>
     </SettingsPage>
   );
 }
 
 const styles = StyleSheet.create({
-  intro: { fontSize: 13, lineHeight: 20, marginBottom: 16, paddingHorizontal: 4 },
-  card: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, padding: 16, marginBottom: 12 },
-  cardHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
-  dot: { width: 6, height: 6, borderRadius: 3, marginRight: 8 },
-  cardTitle: { fontSize: 15, fontWeight: '600' },
-  cardBody: { fontSize: 13, lineHeight: 21 },
+  intro: { lineHeight: 20, marginBottom: 16, paddingHorizontal: 4 },
+  card: { borderRadius: 18, padding: 18, marginBottom: 12 },
+  cardTitle: { marginBottom: 8 },
+  cardBody: { lineHeight: 21 },
   dangerBtn: {
-    minHeight: 52,
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
+    minHeight: 56,
+    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
   },
   dangerBtnDisabled: { opacity: 0.5 },
-  dangerText: { fontSize: 16, fontWeight: '600', color: '#FF3B30' },
-  dangerHint: { fontSize: 12, lineHeight: 18, marginTop: 8, paddingHorizontal: 4 },
-  footer: { fontSize: 12, lineHeight: 18, textAlign: 'center', marginTop: 24, marginBottom: 40, paddingHorizontal: 8 },
+  dangerHint: { lineHeight: 18, marginTop: 10, paddingHorizontal: 4 },
+  pressed: { opacity: 0.68 },
 });
 // --- END OF FILE src/app/settings/security.tsx ---

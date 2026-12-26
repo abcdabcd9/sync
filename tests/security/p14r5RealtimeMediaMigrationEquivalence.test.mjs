@@ -853,6 +853,29 @@ out({ beforeSwitch, afterSwitch });
   assert.equal(after.afterSwitch.channelCount, 2);
 });
 
+test('SYNC-R4 ignores a retired room even while the owner epoch is unchanged', () => {
+  const body = String.raw`
+${SYNC_PRELUDE}
+await boot('room-1');
+const oldRoom = lastChannel();
+mount('room-2');
+settleLast();
+const newRoom = lastChannel();
+oldRoom.__presence = { a: [{}], b: [{}] };
+oldRoom.__emit('presence', 'sync', {});
+oldRoom.__emit('broadcast', 'sync_command', { payload: { senderId: 'old', type: 'PLAY', time: 1, url: 'old' } });
+oldRoom.__emit('broadcast', 'danmaku', { payload: { senderId: 'old', id: 'old', text: 'old', color: '#fff', timestamp: 1 } });
+settleLast();
+const retired = { command: last.remoteCommand, status: last.partnerStatus, danmaku: last.danmakuList };
+newRoom.__emit('broadcast', 'sync_command', { payload: { senderId: 'new', type: 'PLAY', time: 2, url: 'new' } });
+settleLast();
+out({ retired, activeTime: last.remoteCommand.time });
+`;
+  const result = runInSandbox(buildSandbox('after'), body);
+  assert.deepEqual(result.retired, { command: null, status: '等待建立连接...', danmaku: [] });
+  assert.equal(result.activeTime, 2);
+});
+
 test('SYNC-10 unmount：removeChannel 调用', async () => {
   const body = String.raw`
 ${SYNC_PRELUDE}

@@ -853,6 +853,7 @@ function makePartnerPageHarness(options = {}) {
       impactAsync() {}, notificationAsync(value) {activity.haptics.push(value);},
     },
     sendPushNotification(...args) {activity.pushes.push(args);},
+    DEFAULT_SHARING_PERMS: {},
     Set, Date, JSON, console,
   };
   const component = vm.runInNewContext(runnable + '\nBindPartnerScreen;', context);

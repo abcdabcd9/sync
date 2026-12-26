@@ -1,15 +1,16 @@
-// --- START OF FILE src/app/chat/complaint.tsx ---
 import type { ComplaintParams } from '../../types/navigation';
 import React, { useState } from 'react';
-import { Alert, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { supabase } from '../../services/supabase';
 import { haptic } from '../../constants/haptics';
-import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
+import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
+import { chatColors, chatType } from '../../components/chat/chatDesign';
+import SemanticIcon from '../../components/ui/SemanticIcon';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
 
 // params: targetId, targetName, scope ('chat' | 'friend')
 // 投诉（L3 独立页）
@@ -19,10 +20,12 @@ const REASONS = [
   { key: 'porn', label: '色情 / 违法内容' },
   { key: 'spam', label: '垃圾广告 / 刷屏' },
   { key: 'other', label: '其他违规行为' },
-];
+] as const;
 
 export default function ComplaintScreen() {
-  const { colors: palette } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? chatColors.dark : chatColors.light;
+  const font = useSharedTypography();
   const router = useRouter();
   const { user } = useAuth()!; // The chat routes are mounted inside AuthProvider.
   const { targetId, targetName, scope } = useLocalSearchParams<Partial<ComplaintParams>>();
@@ -62,80 +65,117 @@ export default function ComplaintScreen() {
   };
 
   return (
-    <SettingsPage title="投诉">
-      <GroupTitle>{targetName ? `投诉「${targetName}」` : '投诉对象'}</GroupTitle>
-      <Group>
+    <ChatSubPageFrame dark={isDark} title="投诉">
+      <Text style={[chatType.sectionTitle, font('700'), styles.sectionHeadingFirst, { color: palette.primaryText }]}>
+        {targetName ? `投诉「${targetName}」` : '选择投诉原因'}
+      </Text>
+      <View style={[styles.groupCard, { backgroundColor: palette.cardBg }]}>
         {REASONS.map((opt, index) => {
           const active = opt.key === selected;
+          const isLast = index === REASONS.length - 1;
           return (
-            <TouchableOpacity
+            <Pressable
               key={opt.key}
-              style={[
+              style={({ pressed }) => [
                 styles.row,
-                index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.separator },
+                !isLast && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.rowSeparator },
+                pressed && styles.pressed,
               ]}
               onPress={() => {
                 haptic.selection();
                 setSelected(opt.key);
               }}
-              activeOpacity={0.6}
               accessibilityRole="button"
               accessibilityState={{ selected: active }}
               accessibilityLabel={opt.label}
             >
-              <Text style={[styles.title, { color: palette.textPrimary }]}>{opt.label}</Text>
-              {active && <Ionicons name="checkmark" size={20} color={palette.primary} />}
-            </TouchableOpacity>
+              <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>
+                {opt.label}
+              </Text>
+              {active ? <SemanticIcon name="check" size={18} color={palette.accent} /> : null}
+            </Pressable>
           );
         })}
-      </Group>
-
-      <GroupTitle>补充说明（选填）</GroupTitle>
-      <Group>
-        <View style={styles.detailWrap}>
-          <TextInput
-            style={[styles.detailInput, { color: palette.textPrimary }]}
-            placeholder="描述具体情况，有助于我们更快处理"
-            placeholderTextColor={palette.textSecondary}
-            value={detail}
-            onChangeText={setDetail}
-            multiline
-            maxLength={300}
-            textAlignVertical="top"
-          />
-        </View>
-      </Group>
-
-      <View style={styles.submitWrap}>
-        <TouchableOpacity
-          style={[styles.submitBtn, { backgroundColor: '#FF3B30', opacity: submitting ? 0.6 : 1 }]}
-          onPress={handleSubmit}
-          disabled={submitting}
-          activeOpacity={0.8}
-          accessibilityRole="button"
-          accessibilityLabel="提交投诉"
-        >
-          <Text style={styles.submitText}>{submitting ? '提交中...' : '提交投诉'}</Text>
-        </TouchableOpacity>
       </View>
-    </SettingsPage>
+
+      <Text style={[chatType.sectionTitle, font('700'), styles.sectionHeading, { color: palette.primaryText }]}>
+        补充说明（选填）
+      </Text>
+      <View style={[styles.groupCard, styles.detailCard, { backgroundColor: palette.cardBg }]}>
+        <TextInput
+          style={[styles.detailInput, font('400'), { color: palette.primaryText }]}
+          placeholder="描述具体情况，有助于我们更快处理"
+          placeholderTextColor={palette.mutedText}
+          value={detail}
+          onChangeText={setDetail}
+          multiline
+          maxLength={300}
+          textAlignVertical="top"
+        />
+        <Text style={[chatType.timestamp, font('400'), styles.counter, { color: palette.mutedText }]}>
+          {detail.length}/300
+        </Text>
+      </View>
+
+      <Pressable
+        style={({ pressed }) => [
+          styles.submitBtn,
+          { backgroundColor: palette.danger, opacity: submitting ? 0.55 : pressed ? 0.85 : 1 },
+        ]}
+        onPress={handleSubmit}
+        disabled={submitting}
+        accessibilityRole="button"
+        accessibilityLabel="提交投诉"
+      >
+        <Text style={[chatType.actionPill, font('600'), styles.submitText]}>
+          {submitting ? '提交中...' : '提交投诉'}
+        </Text>
+      </Pressable>
+    </ChatSubPageFrame>
   );
 }
 
 const styles = StyleSheet.create({
+  sectionHeadingFirst: {
+    marginTop: 4,
+    marginBottom: 10,
+  },
+  sectionHeading: {
+    marginTop: 20,
+    marginBottom: 10,
+  },
+  groupCard: {
+    borderRadius: 18,
+    paddingHorizontal: 16,
+  },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: 52,
-    paddingHorizontal: 16,
+    minHeight: 56,
     paddingVertical: 12,
   },
-  title: { fontSize: 16, flex: 1 },
-  detailWrap: { paddingHorizontal: 16, paddingVertical: 12 },
-  detailInput: { fontSize: 15, minHeight: 88, lineHeight: 21 },
-  submitWrap: { paddingHorizontal: 16, paddingTop: 24 },
-  submitBtn: { height: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  submitText: { color: '#FFFFFF', fontSize: 16, fontWeight: '600' },
+  detailCard: {
+    paddingVertical: 14,
+  },
+  detailInput: {
+    fontSize: 15,
+    minHeight: 96,
+    lineHeight: 22,
+  },
+  counter: {
+    textAlign: 'right',
+    marginTop: 6,
+  },
+  submitBtn: {
+    height: 50,
+    borderRadius: 25,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 24,
+  },
+  submitText: {
+    color: '#ffffff',
+  },
+  pressed: { opacity: 0.68 },
 });
-// --- END OF FILE src/app/chat/complaint.tsx ---

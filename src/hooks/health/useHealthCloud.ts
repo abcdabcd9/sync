@@ -79,7 +79,7 @@ async function readPendingStore(ownerId: string | null | undefined): Promise<Pen
       if (entry && entry.ownerId === ownerId) out[date] = entry;
     }
     return out;
-  } catch (_) {
+  } catch {
     return {};
   }
 }
@@ -774,7 +774,7 @@ export function useHealthCloud(
         claimStateOwner();
         setPartnerData(JSON.parse(cachedStr) as PartnerHealthData);
       }
-    } catch (_) {}
+    } catch {}
 
     // 2. 网络请求非阻塞与错误降级
     try {

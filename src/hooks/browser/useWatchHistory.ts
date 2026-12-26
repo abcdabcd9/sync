@@ -78,6 +78,7 @@ interface WatchStore {
   list: WatchRecord[];
   loaded: boolean;
   loadFailed: boolean;
+  hydrationRead?: Promise<string | null>;
   version: number;
   queue: Promise<void>;
   pendingOps: WatchPendingOperation[];
@@ -209,11 +210,17 @@ const enqueuePersist = (key: string, store: WatchStore, version: number, list: W
   return store.queue;
 };
 
-export function useWatchHistory(userId: string | null = null, authEpoch = 0) {
+export function useWatchHistory(
+  userId: string | null = null,
+  authEpoch = 0,
+  { reportLoadStatus = false }: { reportLoadStatus?: boolean } = {},
+) {
   const [watchList, setWatchList] = useState<WatchRecord[]>([]);
 
   // 🆔 当前 owner 的存储 key（无 userId 时为 null）
   const watchKey = useMemo(() => buildWatchHistoryKey(userId), [userId]);
+  const [hydration, setHydration] = useState<{ key: string; status: 'ready' | 'error' }>();
+  const loadStatus: 'ready' | 'error' | 'loading' = !reportLoadStatus || !watchKey ? 'ready' : hydration?.key === watchKey ? hydration.status : 'loading';
 
   // 🔁 同步 ref：供异步回调读取最新 key / owner / 列表
   const keysRef = useRef({ watchKey });
@@ -264,29 +271,58 @@ export function useWatchHistory(userId: string | null = null, authEpoch = 0) {
       setWatchList(list);
     });
 
+    const publishLoaded = () => {
+      watchListRef.current = store.list;
+      setWatchList(store.list);
+      if (reportLoadStatus) setHydration({ key: watchKey, status: store.loadFailed ? 'error' : 'ready' });
+    };
+
     const load = async () => {
-      // 已加载过 → 直接采用桶内权威列表（跨实例一致）
       if (store.loaded) {
-        if (cancelled || userIdRef.current !== loadOwnerId) return;
-        watchListRef.current = store.list;
-        setWatchList(store.list);
+        publishLoaded();
         return;
       }
+
       let cached;
+      let readFailed = false;
+      // 🛡️ R2-01：本次读取是否「新建」了共享读盘 Promise。
+      //    只有新建者负责在失败时清理，避免误清其他存活读取者共享的 Promise。
+      let ownsRead = false;
       try {
-        cached = await AsyncStorage.getItem(watchKey);
+        // Readers mounting together must share one disk snapshot for this owner.
+        if (!store.hydrationRead) {
+          store.hydrationRead = AsyncStorage.getItem(watchKey);
+          ownsRead = true;
+        }
+        cached = await store.hydrationRead;
       } catch {
-        // 🛡️ 读盘失败：磁盘内容未知。
-        //    绝不能标记 loaded 并当作空列表——否则后续任何写入都会用
-        //    「空列表 + 新记录」覆盖磁盘，永久丢失既有历史。
-        //    标记 loadFailed：内存态照常可用（本次会话可新增/删除），
-        //    但 enqueuePersist 会拒绝落盘，保护磁盘上的既有数据。
-        if (cancelled || userIdRef.current !== loadOwnerId) return;
-        store.loadFailed = true;
-        store.loaded = true;
-        return;
+        readFailed = true;
+      }
+      // 🛡️ R2-01：读盘失败时立即丢弃共享 Promise。
+      //    旧实现仅在「存活读取者」路径清空 hydrationRead；若所有读取者都在
+      //    读盘完成前卸载，失败的 Promise 会永久留在共享 store 中，后续重新
+      //    挂载的读取者会复用这个已拒绝的 Promise，导致历史记录永远无法恢复。
+      //    这里在 catch 后无条件清理（仅清理自己新建的那个），保证下一次有效
+      //    读取能重新发起磁盘读取。
+      if (readFailed && ownsRead) {
+        store.hydrationRead = undefined;
       }
       if (cancelled || userIdRef.current !== loadOwnerId) return;
+
+      // Only the first live reader settles hydration. Later readers must not replay
+      // the disk snapshot over a clear, delete or progress update already in memory.
+      if (store.loaded) {
+        publishLoaded();
+        return;
+      }
+      store.hydrationRead = undefined;
+      if (readFailed) {
+        // Preserve the existing fail-closed persistence behavior on an unknown disk state.
+        store.loadFailed = true;
+        store.loaded = true;
+        publishLoaded();
+        return;
+      }
 
       // 🛡️ 解析失败（脏数据）：视为「磁盘内容不可信」，同样不落盘覆盖。
       //    与读失败区别：脏数据可以安全地当作空列表展示，但仍不写回磁盘，
@@ -331,14 +367,13 @@ export function useWatchHistory(userId: string | null = null, authEpoch = 0) {
       // 操作日志已重放完毕，清空避免重复应用
       store.pendingOps = [];
       store.loaded = true;
-      watchListRef.current = store.list;
-      setWatchList(store.list);
       notify(watchKey, store.list);
       if (needRepersist) {
         // 推进版本号，确保这次回写不被任何在途的旧写入覆盖
         store.version += 1;
         enqueuePersist(watchKey, store, store.version, store.list);
       }
+      publishLoaded();
     };
     load();
 
@@ -346,7 +381,7 @@ export function useWatchHistory(userId: string | null = null, authEpoch = 0) {
       cancelled = true;
       unsub();
     };
-  }, [watchKey, userId]);
+  }, [watchKey, userId, reportLoadStatus]);
 
   /**
    * 💾 写入 / 更新一条观看记录。
@@ -465,6 +500,7 @@ export function useWatchHistory(userId: string | null = null, authEpoch = 0) {
 
   return {
     watchList,
+    loadStatus,
     saveWatchRecord,
     deleteWatchRecord,
     clearWatchHistory,

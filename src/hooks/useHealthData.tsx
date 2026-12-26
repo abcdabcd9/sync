@@ -429,9 +429,12 @@ export function HealthProvider({ children }: HealthProviderProps) {
     }
   };
 
+  const loadAllDataRef = useRef(loadAllData);
+  useEffect(() => { loadAllDataRef.current = loadAllData; });
+
   useEffect(() => {
     // 包一层微任务：避免在 effect 体内同步触发 setState（React 编译器规则）
-    const t = setTimeout(() => { loadAllData(); }, 0);
+    const t = setTimeout(() => { loadAllDataRef.current(); }, 0);
     return () => clearTimeout(t);
   }, [user]);
 
@@ -454,7 +457,7 @@ export function HealthProvider({ children }: HealthProviderProps) {
         // App 切回前台时，会顺带执行 loadAllData 里的最新一次对表校准！
         const currentDayStr = getDateStr();
         if (lastActiveDate && lastActiveDate !== currentDayStr) {
-          loadAllData();
+          loadAllDataRef.current();
         } else if (user) {
           // 🛡️ T6/A06：即使没跨天，切回前台也要复验搭子授权。
           //    对方可能在我方后台期间解绑，若不复验，首页会继续展示已撤销的搭子卡片，

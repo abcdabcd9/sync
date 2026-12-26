@@ -54,6 +54,7 @@ export interface WatchRecord {
   episodeTitle: string;
   mediaUrl: string;
   episodeLabel: string;
+  posterUrl?: string;
   positionMillis: number;
   durationMillis: number;
   completed: boolean;
@@ -67,6 +68,7 @@ export interface WatchRecordInput extends SourceUrls {
   episodeTitle?: unknown;
   title?: unknown;
   episodeLabel?: string | null;
+  posterUrl?: unknown;
   positionMillis?: unknown;
   durationMillis?: unknown;
   completed?: unknown;
@@ -604,6 +606,26 @@ export function sanitizeEpisodeLabel(label: unknown) {
  * @param {object} input
  * @returns {object|null} 无法确定媒体身份时返回 null
  */
+/**
+ * 清洗网页封面图片 URL（仅接受 http/https，剥离敏感查询参数）。
+ */
+export function sanitizePosterUrl(url: unknown): string {
+  if (typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const toDelete: string[] = [];
+    parsed.searchParams.forEach((_v, k) => {
+      if (SENSITIVE_QUERY_KEYS.includes(k.toLowerCase())) toDelete.push(k);
+    });
+    toDelete.forEach((k) => parsed.searchParams.delete(k));
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
 export function buildWatchRecord(input: WatchRecordInput = {}): WatchRecord | null {
   const {
     id,
@@ -614,6 +636,7 @@ export function buildWatchRecord(input: WatchRecordInput = {}): WatchRecord | nu
     episodeTitle,
     title,
     episodeLabel,
+    posterUrl,
     positionMillis,
     durationMillis,
     completed,
@@ -650,6 +673,8 @@ export function buildWatchRecord(input: WatchRecordInput = {}): WatchRecord | nu
     ? Math.floor(Number(episodeId))
     : (episode ? episode.episodeId : 0);
 
+  const safePoster = sanitizePosterUrl(posterUrl);
+
   return {
     id: typeof id === 'string' && id ? id : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     mediaKey,
@@ -664,6 +689,7 @@ export function buildWatchRecord(input: WatchRecordInput = {}): WatchRecord | nu
     mediaUrl: safeMedia,
     // 🐞 故障 A：写入前清洗「内部 episodeId 泄漏成集数」的标签（如「第700596集」）
     episodeLabel: sanitizeEpisodeLabel(episodeLabel),
+    ...(safePoster ? { posterUrl: safePoster } : {}),
     positionMillis: posMs,
     durationMillis: durMs,
     completed: isCompleted,
@@ -702,6 +728,7 @@ export function normalizeWatchRecord(raw: Record<string, unknown> | null | undef
     Number.isFinite(rawEpisodeId) && rawEpisodeId > 0
       ? Math.floor(rawEpisodeId)
       : (triple ? triple.episodeId : 0);
+  const safePoster = sanitizePosterUrl(raw.posterUrl);
   return {
     id: typeof raw.id === 'string' && raw.id ? raw.id : `${mediaKey}`,
     mediaKey,
@@ -717,6 +744,7 @@ export function normalizeWatchRecord(raw: Record<string, unknown> | null | undef
     // 🐞 故障 A 非破坏性兼容：旧版本落盘的「第700596集」在此清空标签，
     //    记录本身（进度 / 标题 / 播放页）完整保留，不清空用户观看历史。
     episodeLabel: sanitizeEpisodeLabel(raw.episodeLabel),
+    ...(safePoster ? { posterUrl: safePoster } : {}),
     positionMillis,
     durationMillis,
     completed: raw.completed === true,
@@ -789,6 +817,12 @@ export function upsertWatchRecord(prevList: WatchRecord[] | null | undefined, re
       sanitizeEpisodeLabel(record.episodeLabel) ||
       sanitizeEpisodeLabel(existing && existing.episodeLabel) ||
       '',
+    ...((sanitizePosterUrl(record.posterUrl) || sanitizePosterUrl(existing && existing.posterUrl))
+      ? {
+          posterUrl:
+            sanitizePosterUrl(record.posterUrl) || sanitizePosterUrl(existing && existing.posterUrl),
+        }
+      : {}),
   };
   const rest = list.filter((it) => it && it.mediaKey !== record.mediaKey);
   return [merged, ...rest]
@@ -1465,6 +1499,8 @@ export function buildWatchMeta({
   // 🎬 可选：由调用方预先解析好的集数展示标签（useCinema 内解析）。
   //    提供时优先使用，避免调用方在组件体内引用 episodeList / currentEpisodeIndex。
   episodeLabel: presetLabel,
+  title: presetTitle,
+  posterUrl,
 }: {
   currentUrl?: unknown;
   episodePageUrl?: unknown;
@@ -1472,10 +1508,13 @@ export function buildWatchMeta({
   episodeList?: readonly (Pick<EpisodeItem, 'label'> & { title?: string })[] | null;
   currentEpisodeIndex?: number;
   episodeLabel?: unknown;
+  title?: unknown;
+  posterUrl?: unknown;
 } = {}) {
   const list = Array.isArray(episodeList) ? episodeList : [];
   const idx = Number.isInteger(currentEpisodeIndex) ? currentEpisodeIndex! : -1;
   const epTitle = (idx >= 0 && list[idx]?.title) || '';
+  const explicitTitle = typeof presetTitle === 'string' ? presetTitle.trim() : '';
   const pageUrl = typeof episodePageUrl === 'string' ? episodePageUrl : '';
   const triple = parseEpisodeTriple(pageUrl);
 
@@ -1512,14 +1551,17 @@ export function buildWatchMeta({
     ? presetLabel
     : resolveEpisodeLabel(list, idx);
 
+  const safePoster = sanitizePosterUrl(posterUrl);
+
   return {
     mediaUrl: mediaMatchesPage ? mediaUrlRaw : '',
     pageUrl,
     episodePageUrl: pageUrl,
     episodeId: triple ? triple.episodeId : 0,
     episodeTitle: epTitle,
-    title: epTitle,
+    title: explicitTitle || epTitle,
     episodeLabel,
+    ...(safePoster ? { posterUrl: safePoster } : {}),
     pending,
   };
 }

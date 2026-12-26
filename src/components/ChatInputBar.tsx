@@ -1,20 +1,24 @@
 // --- START OF FILE src/components/ChatInputBar.tsx ---
-import type { ComponentProps, ComponentRef } from 'react';
+import type { ComponentRef } from 'react';
 import type { AudioRecorder } from 'expo-audio';
 import type { ThemeColors } from '../types/settings';
-import React, { useState, useRef, useEffect, forwardRef, useImperativeHandle } from 'react';
+import React, { useState, useRef, useEffect, useCallback, forwardRef, useImperativeHandle } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, Animated, Keyboard, Platform,
-  StyleSheet, PanResponder, Dimensions, ScrollView, AppState, Pressable, ActivityIndicator,
-  Alert
+  StyleSheet, ScrollView, AppState, Pressable, PanResponder,
+  Alert, useWindowDimensions, type GestureResponderEvent, type PanResponderGestureState,
 } from 'react-native';
-import { Ionicons, MaterialIcons } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAudioRecorderState } from 'expo-audio';
 import { File } from 'expo-file-system';
+import Svg, { Circle, Path } from 'react-native-svg';
 import { useAppTheme } from '../context/ThemeContext';
+import { haptic } from '../constants/haptics';
 import { supabase } from '../services/supabase';
+import GlassSurface from './ui/GlassSurface';
+import SemanticIcon from './ui/SemanticIcon';
+import SpringGlassPressable from './ui/SpringGlassPressable';
+import { chatColors } from './chat/chatDesign';
 
 // 🔒 语音转写改由受鉴权的 Edge Function 代理：
 //    客户端不再持有 Groq API Key，也不再直连 api.groq.com。
@@ -28,29 +32,7 @@ const inferAudioExt = (uri: string) => {
   return /^[a-z0-9]{2,5}$/.test(ext) ? ext : 'm4a';
 };
 
-/**
- * 🎙️ 语音转文字（Groq Whisper）
- *
- * ⚠️ 关键点（Android 上「网络连接异常」的真根因）：
- *  1. Android 的录音 URI 可能是 `content://` 或裸路径，绝不能无脑拼 `file://`，
- *     否则拼成 `file://content://...` → fetch 直接抛错 → 被 catch 吞成「网络异常」。
- *  2. FormData 的 file part 必须带正确的 `type`（MIME）。Groq 对 `audio/m4a`
- *     之外的未知类型会 400，而旧代码把 400 也报成「网络异常」。
- *  3. 必须把真实错误（HTTP 状态 + 响应体）透出到 UI，否则永远无法定位。
- *
- * 🚨 SDK 58 真根因（"Unsupported form data part implementation"）：
- *   Expo SDK 58 把全局 `fetch` 换成了 `expo/fetch`（winter fetch）。
- *   它的 `convertFormDataAsync()`（node_modules/expo/src/winter/fetch/convertFormData.ts:77）
- *   只接受三种 part：
- *     a) `string`
- *     b) `instanceof Blob`
- *     c) 带 `bytes()` 方法的对象
- *   RN 传统写法 `formData.append('file', { uri, type, name })` 三者都不是
- *   → 直接抛 `Unsupported FormDataPart implementation`。
- *   修复：改用 `expo-file-system` 的 `File`（`class File implements Blob`，
- *   且原生实现了 `bytes()`），直接 append 即可被 expo/fetch 正确序列化。
- */
-/** 服务端稳定错误码 → 用户可读文案（不解析上游原文） */
+/** 服务端稳定错误码 → 用户可读文案 */
 const TRANSCRIBE_ERROR_TEXT: Partial<Record<string, string>> = {
   UNAUTHORIZED: '登录状态已失效，请重新登录后再试。',
   NOT_CONFIGURED: '语音识别服务暂未配置，请联系管理员。',
@@ -64,37 +46,33 @@ const TRANSCRIBE_ERROR_TEXT: Partial<Record<string, string>> = {
   INTERNAL_ERROR: '服务内部错误，请稍后再试。',
 };
 
-const transcribeAudioToText = async (audioUri: string) => {
-  try {
-    if (!audioUri) return '未获取到录音文件，请重试。';
+type TranscribeOutcome =
+  | { ok: true; text: string }
+  | { ok: false; message: string };
 
-    // 只对「裸路径」补 file://；content:// / ph:// / 已是 file:// 的一律原样使用
+const transcribeAudioToText = async (audioUri: string): Promise<TranscribeOutcome> => {
+  try {
+    if (!audioUri) return { ok: false, message: '未获取到录音文件' };
+
     let safeUri = String(audioUri).trim();
     if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(safeUri)) {
       safeUri = 'file://' + safeUri;
     }
 
     const ext = inferAudioExt(safeUri);
-
-    // expo-file-system 的 File 实现了 Blob 接口（含 bytes()），
-    // 是 expo/fetch 唯一能正确序列化的二进制 part 形式。
-    // MIME 由 File.type 自动提供（原生按扩展名推断），无需手动传。
     const audioFile = new File(safeUri);
     if (!audioFile.exists) {
-      return '录音文件不存在，请重新录制。';
+      return { ok: false, message: '录音文件不存在' };
     }
 
     const formData = new FormData();
     formData.append('file', audioFile, `voice.${ext}`);
 
-    // 🔒 调用受鉴权的 Edge Function：supabase.functions.invoke 会自动附带
-    //    当前会话的 access_token，服务端据此校验身份并执行配额/限制。
     const { data, error } = await supabase!.functions.invoke(TRANSCRIBE_FN, {
       body: formData,
     });
 
     if (error) {
-      // FunctionsHttpError 携带服务端返回的稳定错误码
       let code = '';
       try {
         const ctx = error.context;
@@ -104,95 +82,131 @@ const transcribeAudioToText = async (audioUri: string) => {
         }
       } catch {}
       console.warn('语音识别失败:', code || error.message);
-      return TRANSCRIBE_ERROR_TEXT[code] || '识别失败，请重试。';
+      return { ok: false, message: TRANSCRIBE_ERROR_TEXT[code] || '识别失败，录音仍保留' };
     }
 
-    const text = data && typeof data.text === 'string' ? data.text : '';
-    return text || '未能识别出文字，请手动输入...';
+    const text = data && typeof data.text === 'string' ? data.text.trim() : '';
+    if (!text) {
+      return { ok: false, message: '未识别出文字，录音仍保留' };
+    }
+    return { ok: true, text };
   } catch (error) {
-    // 真正的网络/文件读取异常：把 message 透出，不再一律「网络连接异常」
     console.warn('语音识别异常:', (error as { message?: unknown } | null)?.message || error);
-    return `识别失败：${(error as { message?: unknown } | null)?.message || '网络连接异常'}，请重试。`;
+    return { ok: false, message: '识别失败，录音仍保留' };
   }
 };
 
-const SCREEN_HEIGHT = Dimensions.get('window').height;
-const SCREEN_WIDTH = Dimensions.get('window').width;
-const PANEL_HEIGHT = 280; 
-const isIOS = Platform.OS === 'ios';
-const SEMI_CIRCLE_HEIGHT = isIOS ? 150 : 90; 
-const PILLS_BOTTOM_OFFSET = isIOS ? 150 : 120; 
-const BUBBLE_BOTTOM_OFFSET = isIOS ? 260 : 210; 
-const TRIGGER_DY_THRESHOLD = isIOS ? -140 : -126; 
+const PANEL_HEIGHT = 268;
+const TRIGGER_DY_THRESHOLD = -42;
 
-/**
- * 单根波形柱（独立组件）
- *
- * ⚠️ 修复 P0-1：原实现把 useRef / useEffect 写在 VoiceWaveform 的 bars.map() 回调里，
- *    属于「在循环中调用 Hooks」，严重违反 Rules of Hooks，并发渲染下行为不可预测。
- *    现抽离为独立组件，Hook 全部在组件顶层调用，数量恒定（每个 WaveBar 实例各一套）。
- */
-type RecordPhase = 'normal' | 'cancelling' | 'toText' | 'editingText';
+/** Figma `271:541` (`Lucide / smile`, 21×21) 原稿微笑轮廓图标 */
+const LucideSmileIcon = ({ size = 21, color }: { size?: number; color: string }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Circle cx={12} cy={12} r={9.5} stroke={color} strokeWidth={1.75} />
+    <Path
+      d="M8.2 14.3s1.4 2 3.8 2 3.8-2 3.8-2"
+      stroke={color}
+      strokeWidth={1.75}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <Circle cx={9} cy={9.6} r={1.05} fill={color} />
+    <Circle cx={15} cy={9.6} r={1.05} fill={color} />
+  </Svg>
+);
+
+type VoiceStage = 'idle' | 'recording' | 'cancelling' | 'toText' | 'transcribing' | 'failed';
 type InputPanel = 'none' | 'emoji' | 'action';
-interface WaveBarProps {
-  index: number;
-  isHardwareRecording: boolean;
-  recordState: RecordPhase;
+
+const isActiveVoiceStage = (stage: VoiceStage): boolean =>
+  stage === 'recording' || stage === 'cancelling' || stage === 'toText';
+
+interface VoiceGestureBridge {
+  canStart: () => boolean;
+  canMove: () => boolean;
+  onGrant: (evt: GestureResponderEvent) => void;
+  onMove: (evt: GestureResponderEvent, gestureState: PanResponderGestureState) => void;
+  onRelease: () => void;
+  onTerminate: () => void;
+}
+
+function updateVoiceGestureBridge(bridge: VoiceGestureBridge, next: VoiceGestureBridge) {
+  bridge.canStart = next.canStart;
+  bridge.canMove = next.canMove;
+  bridge.onGrant = next.onGrant;
+  bridge.onMove = next.onMove;
+  bridge.onRelease = next.onRelease;
+  bridge.onTerminate = next.onTerminate;
+}
+
+function createVoicePanResponder(bridge: VoiceGestureBridge) {
+  return PanResponder.create({
+    onStartShouldSetPanResponder: () => bridge.canStart(),
+    onStartShouldSetPanResponderCapture: () => bridge.canStart(),
+    onMoveShouldSetPanResponder: () => bridge.canMove(),
+    onMoveShouldSetPanResponderCapture: () => bridge.canMove(),
+    onPanResponderTerminationRequest: () => false,
+    onShouldBlockNativeResponder: () => true,
+    onPanResponderGrant: (evt) => bridge.onGrant(evt),
+    onPanResponderMove: (evt, gestureState) => bridge.onMove(evt, gestureState),
+    onPanResponderRelease: () => bridge.onRelease(),
+    onPanResponderTerminate: () => bridge.onTerminate(),
+  });
+}
+
+// Figma `287:645` / `287:701` 底部胶囊内 27 根竖条波形基线高度比例
+const WAVE_BASE_PATTERN = [
+  0.25, 0.42, 0.3, 0.65, 0.45, 0.85, 0.55, 0.35, 0.72, 0.4,
+  0.95, 0.62, 0.32, 0.78, 0.5, 0.88, 0.44, 0.68, 0.36, 0.82,
+  0.52, 0.34, 0.74, 0.48, 0.6, 0.35, 0.26,
+] as const;
+
+interface InlineWaveBarProps {
+  baseScale: number;
+  isActive: boolean;
   micVolume: number;
   barColor: string;
 }
 
-const WaveBar = ({ index, isHardwareRecording, recordState, micVolume, barColor }: WaveBarProps) => {
-  // ⚠️ 必须用 useState 惰性初始化：useRef(new Animated.Value()).current 会在渲染期读 ref，
-  //    违反 react-hooks/refs 规则（React 19）。与 auth.js / chat.js 的既有写法保持一致。
-  const [anim] = useState(() => new Animated.Value(0.15));
-  const distanceToCenter = Math.abs(index - 7);
-  const maxHeight = 1 - (distanceToCenter * 0.12);
+const InlineWaveBar = ({ baseScale, isActive, micVolume, barColor }: InlineWaveBarProps) => {
+  const [anim] = useState(() => new Animated.Value(baseScale * 0.55));
 
   useEffect(() => {
-    if (isHardwareRecording && recordState === 'normal') {
-      const isSpeaking = micVolume > -45;
-      if (isSpeaking) {
-        const val = Math.random() * 0.6 + 0.3;
-        Animated.timing(anim, { toValue: val * maxHeight, duration: 100, useNativeDriver: true }).start();
-      } else {
-        Animated.timing(anim, { toValue: 0.15, duration: 100, useNativeDriver: true }).start();
-      }
+    if (isActive) {
+      const normalized = Math.max(0, Math.min(1, (micVolume + 55) / 45));
+      const jitter = normalized > 0.12 ? 0.45 + normalized * (0.45 + Math.random() * 0.35) : 0.35;
+      const target = Math.max(0.18, Math.min(1, baseScale * jitter));
+      Animated.timing(anim, { toValue: target, duration: 95, useNativeDriver: true }).start();
     } else {
-      Animated.spring(anim, { toValue: 0.15, friction: 7, tension: 60, useNativeDriver: true }).start();
+      Animated.timing(anim, { toValue: baseScale * 0.45, duration: 120, useNativeDriver: true }).start();
     }
-    // 依赖补全：anim / maxHeight 也参与闭包，必须纳入 deps
-  }, [isHardwareRecording, recordState, micVolume, anim, maxHeight]);
+  }, [isActive, micVolume, baseScale, anim]);
 
   return (
     <Animated.View
-      style={[styles.waveBar, { backgroundColor: barColor, transform: [{ scaleY: anim }] }]}
+      style={[styles.inlineWaveBar, { backgroundColor: barColor, transform: [{ scaleY: anim }] }]}
     />
   );
 };
 
-const VoiceWaveform = ({ recordState, palette, isDark, audioRecorder }: {
-  recordState: RecordPhase;
-  palette: ThemeColors;
-  isDark: boolean;
+const InlineVoiceWaveform = ({
+  audioRecorder,
+  barColor,
+}: {
   audioRecorder: AudioRecorder;
+  barColor: string;
 }) => {
   const recorderState = useAudioRecorderState(audioRecorder, 100);
   const micVolume = recorderState?.metering ?? -160;
   const isHardwareRecording = recorderState?.isRecording ?? false;
-  const bars = Array.from({ length: 15 });
-
-  const mutedColor = isDark ? 'rgba(255, 255, 255, 0.4)' : 'rgba(0, 0, 0, 0.25)';
-  const barColor = recordState === 'normal' ? (palette.primary || '#0A84FF') : mutedColor;
 
   return (
-    <View style={styles.waveformContainer}>
-      {bars.map((_, index) => (
-        <WaveBar
-          key={index}
-          index={index}
-          isHardwareRecording={isHardwareRecording}
-          recordState={recordState}
+    <View style={styles.inlineWaveWrap}>
+      {WAVE_BASE_PATTERN.map((base, idx) => (
+        <InlineWaveBar
+          key={idx}
+          baseScale={base}
+          isActive={isHardwareRecording}
           micVolume={micVolume}
           barColor={barColor}
         />
@@ -201,7 +215,26 @@ const VoiceWaveform = ({ recordState, palette, isDark, audioRecorder }: {
   );
 };
 
-const SYSTEM_EMOJIS = ['😀','😂','🥰','😎','😭','😡','🥺','🥳','🤔','🙌','👏','👍','🤝','❤️','🔥','✨','🎉','🎂','🎁','☕️','🍔','🍟','🍕','🚀','🌟','月','☀️','☁️','🌧','❄️','🐶','🐱','🐼','🐷','🙉','🌹','🍎','🍉','🚗','✈️','🏀','⚽️','🎮','🎧','📱','💡','💸','💣','💊','💯'];
+function formatTimerClock(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+// Figma `286:619`（常用表情，4 行 × 8 列共 32 枚）
+const SYSTEM_EMOJIS = [
+  '😀', '😃', '😄', '😁', '😆', '😅', '😂', '🙂',
+  '🙃', '😉', '😊', '🥰', '😍', '😘', '😋', '😎',
+  '🤔', '😴', '😭', '🥺', '😤', '😳', '👍', '👏',
+  '❤️', '💕', '🎉', '✨', '🍿', '🎬', '☀️', '🌙',
+] as const;
+
+const ACTION_POPOVER_ITEMS = [
+  { id: 'photo', label: '照片与视频' },
+  { id: 'audioCall', label: '语音通话' },
+  { id: 'videoCall', label: '视频通话' },
+] as const;
 
 export interface ChatInputHandle { closePanels: () => void }
 
@@ -212,118 +245,188 @@ interface ChatInputBarProps {
   onStartRecord: () => void;
   onStopRecord: () => void | Promise<void>;
   onCancelRecord: () => void | Promise<void>;
+  onStopRecordForTranscribe?: () => Promise<string | null>;
+  onSendRecordedAudio?: (audioUri: string, durationSec: number) => void | Promise<void>;
   onPickMedia: () => void | Promise<void>;
   onNudge?: () => void;
   onStartCall?: (kind: 'audio' | 'video') => void;
   onPickLocation?: () => void;
   audioRecorder: AudioRecorder;
   onPanelVisibilityChange?: (visible: boolean) => void;
+  onBottomInsetChange?: (height: number) => void;
 }
 
 type GestureZone = { left: number; right: number; bottom: number };
 
-const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({ palette, isChatLoaded, onSendText, onStartRecord, onStopRecord, onCancelRecord, onPickMedia, onNudge, onStartCall, onPickLocation, audioRecorder, onPanelVisibilityChange }, ref) => {
+/**
+ * 聊天底部输入栏（严格还原 Figma `07 · 聊天与联系人` P3.1 / P3.2）：
+ * - `287:645` 语音录制：底部胶囊内实时蓝色声波 + 计时，上方居中灰提示 + 水平并排 Liquid Glass「取消」「转文字」胶囊；
+ * - `287:701` 滑动取消：底部胶囊内声波变红 + 计时，上方居中红提示「松开手指，取消发送」；
+ * - `292:912` 语音识别中：上方灰提示「识别完成后可编辑，不会自动发送」，底部胶囊居中「正在转为文字…」；
+ * - `292:787` 识别结果：自动写入文字输入框并聚焦键盘供编辑，绝不自动发送；
+ * - `292:994` 识别失败：保留原录音，上方提示「识别失败，录音仍保留」+「取消 / 发送原语音」，底部胶囊显示「重试识别」。
+ */
+const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
+  isChatLoaded,
+  onSendText,
+  onStartRecord,
+  onStopRecord,
+  onCancelRecord,
+  onStopRecordForTranscribe,
+  onSendRecordedAudio,
+  onPickMedia,
+  onStartCall,
+  audioRecorder,
+  onPanelVisibilityChange,
+  onBottomInsetChange,
+}, ref) => {
   const insets = useSafeAreaInsets();
   const { isDark } = useAppTheme();
-  const restingPadding = insets.bottom > 0 ? insets.bottom + 8 : 16; 
+  const chatTheme = isDark ? chatColors.dark : chatColors.light;
+  const { width: winWidth } = useWindowDimensions();
+  const restingPadding = insets.bottom > 0 ? insets.bottom + 8 : 16;
   const activePadding = 12;
-  
-  const overlayBg = isDark ? 'rgba(0,0,0,0.6)' : 'rgba(0,0,0,0.3)';
-  const unifiedGlassBg = isDark ? 'rgba(30, 30, 30, 0.85)' : 'rgba(255, 255, 255, 0.9)';
-  const unifiedGlassBorder = isDark ? 'rgba(255, 255, 255, 0.15)' : 'rgba(0, 0, 0, 0.08)'; 
-  const glassBaseText = isDark ? '#FFFFFF' : '#000000'; 
-  const cancelRed = '#FF3B30'; 
-  
-  const [inputText, setInputText] = useState('');
-  const [inputMode, setInputMode] = useState('text');
-  
-  const [isRecording, setIsRecording] = useState(false);
-  const [overlayVisible, setOverlayVisible] = useState(false); 
-  const [recordState, setRecordState] = useState<RecordPhase>('normal');
-  const recordStateRef = useRef<RecordPhase>('normal');
-  const [transcribedText, setTranscribedText] = useState('');
-  const [isTranscribing, setIsTranscribing] = useState(false);
 
-  // 🛡️ T6/B03：转写代际令牌。
-  //    每次开始新录音 / 取消 / 关闭编辑态都会自增；在途的转写结果若代际不匹配，
-  //    说明用户已开始新一轮操作，必须丢弃，避免过期结果覆盖当前输入。
+  const textInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
+  const [inputText, setInputText] = useState('');
+  const [inputMode, setInputMode] = useState<'text' | 'voice'>('text');
+  const [voiceStage, setVoiceStage] = useState<VoiceStage>('idle');
+  const voiceStageRef = useRef<VoiceStage>('idle');
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const recordStartedAtRef = useRef(0);
+  const elapsedTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // 识别失败时保留的原录音，供「重试识别」或「发送原语音」使用
+  const preservedAudioRef = useRef<{ uri: string; durationSec: number } | null>(null);
+  const [failedHint, setFailedHint] = useState('识别失败，录音仍保留');
+
+  // 🛡️ T6/B03：转写代际令牌（防止过期异步结果覆盖新一轮操作）
   const transcribeGenRef = useRef(0);
   const bumpTranscribeGen = () => {
     transcribeGenRef.current += 1;
     return transcribeGenRef.current;
   };
 
-  // 🛡️ T6/B03：客户端录音时长上限（与服务端 TRANSCRIBE_MAX_DURATION_SEC 对齐）。
-  //    到达上限自动停止录音并提示，避免录出必然被服务端拒绝的超长音频。
-  //
-  // 🔒 T6.1/FIX-03：必须比服务端上限**留出余量**。
-  //    服务端 maxDurationSec = 120 是「解码后的音频时长」硬上限；
-  //    而客户端计时的是「录音墙钟时间」，编码封装（m4a 容器头/尾部、
-  //    采样对齐补齐）会让落盘文件的真实时长略大于计时值。
-  //    若两者都取 120s，恰好录满 2 分钟时文件会以 120.x 秒被服务端 413 拒绝，
-  //    用户侧表现为「录满 2 分钟必然失败」。这里取 115s，留 5s 封装余量。
+  // 🔒 T6.1/FIX-03：单次录音上限 115s（留 5s 容器封装余量，避免触碰服务端 120s 硬上限）
   const MAX_RECORD_MS = 115 * 1000;
-  const recordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const clearRecordTimer = () => {
-    if (recordTimerRef.current) {
-      clearTimeout(recordTimerRef.current);
-      recordTimerRef.current = null;
+  const maxRecordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearTimers = useCallback(() => {
+    if (maxRecordTimerRef.current) {
+      clearTimeout(maxRecordTimerRef.current);
+      maxRecordTimerRef.current = null;
     }
-  };
+    if (elapsedTimerRef.current) {
+      clearInterval(elapsedTimerRef.current);
+      elapsedTimerRef.current = null;
+    }
+  }, []);
 
   const cancelPillRef = useRef<ComponentRef<typeof View> | null>(null);
   const toTextPillRef = useRef<ComponentRef<typeof View> | null>(null);
-  const uiZonesRef = useRef<{ cancel: GestureZone | null; toText: GestureZone | null }>({ cancel: null, toText: null });
+  const uiZonesRef = useRef<{ cancel: GestureZone | null; toText: GestureZone | null }>({
+    cancel: null,
+    toText: null,
+  });
+
   const [activePanel, setActivePanel] = useState<InputPanel>('none');
   const activePanelRef = useRef<InputPanel>('none');
-  
-  const bottomPaddingAnim = useRef(new Animated.Value(restingPadding)).current;
-  const editKeyboardOffsetAnim = useRef(new Animated.Value(0)).current;
-  const cancelScaleAnim = useRef(new Animated.Value(1)).current;
-  const textScaleAnim = useRef(new Animated.Value(1)).current;
+  const [bottomPaddingAnim] = useState(() => new Animated.Value(restingPadding));
+  const inputRowHeightRef = useRef(44);
+  const bottomOffsetRef = useRef(restingPadding);
 
-  const callbacksRef = useRef({ onStartRecord, onStopRecord, onCancelRecord });
-  useEffect(() => { callbacksRef.current = { onStartRecord, onStopRecord, onCancelRecord }; });
-
-  const measureActionZones = () => {
-    setTimeout(() => {
-      cancelPillRef.current?.measure((x, y, w, h, px, py) => { if (py > 0) uiZonesRef.current.cancel = { left: px, right: px + w, bottom: py + h }; });
-      toTextPillRef.current?.measure((x, y, w, h, px, py) => { if (py > 0) uiZonesRef.current.toText = { left: px, right: px + w, bottom: py + h }; });
-    }, 100);
-  };
-
-  useImperativeHandle(ref, () => ({ closePanels: () => { if (activePanelRef.current !== 'none') closeAll(); } }));
-
-  const updateRecordState = (newState: RecordPhase) => {
-    if (recordStateRef.current !== newState) {
-      recordStateRef.current = newState;
-      setRecordState(newState);
-      if (newState === 'cancelling') {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-        Animated.spring(cancelScaleAnim, { toValue: 1.15, friction: 6, tension: 50, useNativeDriver: true }).start();
-        Animated.spring(textScaleAnim, { toValue: 0.9, friction: 6, tension: 50, useNativeDriver: true }).start();
-      } else if (newState === 'toText') {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-        Animated.spring(textScaleAnim, { toValue: 1.15, friction: 6, tension: 50, useNativeDriver: true }).start();
-        Animated.spring(cancelScaleAnim, { toValue: 0.9, friction: 6, tension: 50, useNativeDriver: true }).start();
-      } else if (newState === 'normal') {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        Animated.spring(cancelScaleAnim, { toValue: 1, friction: 6, tension: 50, useNativeDriver: true }).start();
-        Animated.spring(textScaleAnim, { toValue: 1, friction: 6, tension: 50, useNativeDriver: true }).start();
+  const reportBottomInset = useCallback(
+    (nextBottomOffset?: number) => {
+      if (typeof nextBottomOffset === 'number') {
+        bottomOffsetRef.current = nextBottomOffset;
       }
-    }
-  };
-
-  useEffect(() => { activePanelRef.current = activePanel; }, [activePanel]);
+      onBottomInsetChange?.(inputRowHeightRef.current + bottomOffsetRef.current + 18);
+    },
+    [onBottomInsetChange],
+  );
 
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', nextAppState => {
-      if (nextAppState.match(/inactive|background/) && overlayVisible) {
-        setOverlayVisible(false); setIsRecording(false); updateRecordState('normal'); callbacksRef.current.onCancelRecord(); 
+    reportBottomInset(restingPadding);
+  }, [restingPadding, reportBottomInset]);
+
+  const callbacksRef = useRef({ onStartRecord, onStopRecord, onCancelRecord, onStopRecordForTranscribe });
+  useEffect(() => {
+    callbacksRef.current = { onStartRecord, onStopRecord, onCancelRecord, onStopRecordForTranscribe };
+  });
+
+  const measureActionZones = useCallback(() => {
+    requestAnimationFrame(() => {
+      cancelPillRef.current?.measureInWindow((px, py, w, h) => {
+        if (w > 0 && h > 0) uiZonesRef.current.cancel = { left: px, right: px + w, bottom: py + h };
+      });
+      toTextPillRef.current?.measureInWindow((px, py, w, h) => {
+        if (w > 0 && h > 0) uiZonesRef.current.toText = { left: px, right: px + w, bottom: py + h };
+      });
+    });
+  }, []);
+
+  const [voiceGestureBridge] = useState<VoiceGestureBridge>(() => ({
+    canStart: () => true,
+    canMove: () => false,
+    onGrant: () => {},
+    onMove: () => {},
+    onRelease: () => {},
+    onTerminate: () => {},
+  }));
+
+  const setStage = useCallback((next: VoiceStage) => {
+    if (voiceStageRef.current === next) return;
+    voiceStageRef.current = next;
+    setVoiceStage(next);
+    if (next === 'cancelling' || next === 'toText') {
+      haptic.medium();
+    } else if (next === 'recording') {
+      haptic.light();
+    }
+  }, []);
+
+  const closeAll = useCallback(() => {
+    activePanelRef.current = 'none';
+    setActivePanel('none');
+    Keyboard.dismiss();
+    if (onPanelVisibilityChange) onPanelVisibilityChange(false);
+    reportBottomInset(restingPadding);
+    Animated.spring(bottomPaddingAnim, {
+      toValue: restingPadding,
+      damping: 26,
+      stiffness: 260,
+      mass: 1,
+      overshootClamping: true,
+      useNativeDriver: false,
+    }).start();
+  }, [bottomPaddingAnim, restingPadding, onPanelVisibilityChange, reportBottomInset]);
+
+  useImperativeHandle(ref, () => ({
+    closePanels: () => {
+      if (activePanelRef.current !== 'none') closeAll();
+    },
+  }));
+
+  useEffect(() => {
+    activePanelRef.current = activePanel;
+  }, [activePanel]);
+
+  useEffect(() => () => clearTimers(), [clearTimers]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextAppState) => {
+      const stage = voiceStageRef.current;
+      if (
+        nextAppState.match(/inactive|background/) &&
+        (stage === 'recording' || stage === 'cancelling' || stage === 'toText')
+      ) {
+        clearTimers();
+        setStage('idle');
+        callbacksRef.current.onCancelRecord();
       }
     });
     return () => subscription.remove();
-  }, [overlayVisible]);
+  }, [clearTimers, setStage]);
 
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
@@ -331,251 +434,829 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({ palette, 
 
     const keyboardShowListener = Keyboard.addListener(showEvent, (e) => {
       const kbHeight = e.endCoordinates.height;
-      const baseBottomOffset = insets.bottom + BUBBLE_BOTTOM_OFFSET - 80;
-      let overlap = kbHeight - baseBottomOffset + 20; 
-      let shift = overlap > 0 ? -overlap : 0; 
-      if (Platform.OS === 'ios' && shift < 0) shift = shift - 35;
-
-      Animated.spring(editKeyboardOffsetAnim, { toValue: shift, friction: 8, tension: 60, useNativeDriver: true }).start();
-
-      if (recordStateRef.current !== 'editingText') {
-        activePanelRef.current = 'none'; setActivePanel('none'); 
-        if(onPanelVisibilityChange) onPanelVisibilityChange(false);
-        Animated.spring(bottomPaddingAnim, { toValue: activePadding + kbHeight, damping: 26, stiffness: 260, mass: 1, overshootClamping: true, useNativeDriver: false }).start();
-      }
+      activePanelRef.current = 'none';
+      setActivePanel('none');
+      if (onPanelVisibilityChange) onPanelVisibilityChange(false);
+      reportBottomInset(activePadding + kbHeight);
+      Animated.spring(bottomPaddingAnim, {
+        toValue: activePadding + kbHeight,
+        damping: 26,
+        stiffness: 260,
+        mass: 1,
+        overshootClamping: true,
+        useNativeDriver: false,
+      }).start();
     });
 
     const keyboardHideListener = Keyboard.addListener(hideEvent, () => {
-      Animated.spring(editKeyboardOffsetAnim, { toValue: 0, friction: 8, tension: 60, useNativeDriver: true }).start();
-      if (activePanelRef.current === 'none' && recordStateRef.current !== 'editingText') {
-        Animated.spring(bottomPaddingAnim, { toValue: restingPadding, damping: 26, stiffness: 260, mass: 1, overshootClamping: true, useNativeDriver: false }).start();
+      if (activePanelRef.current === 'none') {
+        reportBottomInset(restingPadding);
+        Animated.spring(bottomPaddingAnim, {
+          toValue: restingPadding,
+          damping: 26,
+          stiffness: 260,
+          mass: 1,
+          overshootClamping: true,
+          useNativeDriver: false,
+        }).start();
       }
     });
-    return () => { keyboardShowListener.remove(); keyboardHideListener.remove(); };
-  }, [bottomPaddingAnim, restingPadding, insets.bottom, editKeyboardOffsetAnim, onPanelVisibilityChange]);
-
-  const closeAll = () => {
-    activePanelRef.current = 'none'; setActivePanel('none'); Keyboard.dismiss();
-    if(onPanelVisibilityChange) onPanelVisibilityChange(false);
-    Animated.spring(bottomPaddingAnim, { toValue: restingPadding, damping: 26, stiffness: 260, mass: 1, overshootClamping: true, useNativeDriver: false }).start();
-  };
+    return () => {
+      keyboardShowListener.remove();
+      keyboardHideListener.remove();
+    };
+  }, [bottomPaddingAnim, restingPadding, onPanelVisibilityChange, reportBottomInset]);
 
   const togglePanel = (panelType: InputPanel) => {
-    if (activePanel === panelType) { closeAll(); } else {
-      activePanelRef.current = panelType; setActivePanel(panelType); Keyboard.dismiss();
-      if(onPanelVisibilityChange) onPanelVisibilityChange(true);
-      Animated.spring(bottomPaddingAnim, { toValue: PANEL_HEIGHT, damping: 26, stiffness: 260, mass: 1, overshootClamping: true, useNativeDriver: false }).start();
+    if (activePanel === panelType) {
+      closeAll();
+    } else {
+      activePanelRef.current = panelType;
+      setActivePanel(panelType);
+      Keyboard.dismiss();
+      if (onPanelVisibilityChange) onPanelVisibilityChange(true);
+      const nextPad = panelType === 'emoji' ? PANEL_HEIGHT + 12 : restingPadding;
+      reportBottomInset(nextPad);
+      Animated.spring(bottomPaddingAnim, {
+        toValue: nextPad,
+        damping: 26,
+        stiffness: 260,
+        mass: 1,
+        overshootClamping: true,
+        useNativeDriver: false,
+      }).start();
     }
   };
 
-  const handleSend = () => { if (!inputText.trim()) return; onSendText(inputText.trim()); setInputText(''); };
-  const handleSendEditedText = () => { if (transcribedText.trim()) onSendText(transcribedText.trim()); setOverlayVisible(false); updateRecordState('normal'); };
-  const handleCancelEditedText = () => { setOverlayVisible(false); updateRecordState('normal'); };
+  const handleSend = () => {
+    if (!inputText.trim()) return;
+    onSendText(inputText.trim());
+    setInputText('');
+  };
 
-  const panResponder = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
-      onPanResponderGrant: () => {
-        if (activePanelRef.current !== 'none') {
-          activePanelRef.current = 'none'; setActivePanel('none'); if(onPanelVisibilityChange) onPanelVisibilityChange(false);
-          Keyboard.dismiss(); Animated.spring(bottomPaddingAnim, { toValue: restingPadding, damping: 26, stiffness: 260, mass: 1, overshootClamping: true, useNativeDriver: false }).start();
-        }
-        setOverlayVisible(true); setIsRecording(true); updateRecordState('normal'); callbacksRef.current.onStartRecord();
-        // 🛡️ T6/B03：新一轮录音 → 作废所有在途转写结果
-        bumpTranscribeGen();
-        // 🛡️ T6/B03：录音时长上限，到点自动取消并提示
-        clearRecordTimer();
-        recordTimerRef.current = setTimeout(() => {
-          recordTimerRef.current = null;
-          setOverlayVisible(false);
-          setIsRecording(false);
-          updateRecordState('normal');
-          callbacksRef.current.onCancelRecord();
-          Alert.alert('录音时间过长', '单次语音最长约 2 分钟，请分段录制。');
-        }, MAX_RECORD_MS);
-      },
-      onPanResponderMove: (evt, gestureState) => {
-        const { moveX, moveY, dy } = gestureState;
-        const zones = uiZonesRef.current;
-        if (zones.cancel && zones.toText && moveY > 0) {
-          const hitThreshold = Math.max(zones.cancel.bottom, zones.toText.bottom);
-          if (moveY <= hitThreshold) {
-            if (moveX < zones.cancel.right + 30) updateRecordState('cancelling');
-            else if (moveX > zones.toText.left - 30) updateRecordState('toText');
-            else updateRecordState('normal');
-          } else { updateRecordState('normal'); }
-        } else {
-          if (dy < TRIGGER_DY_THRESHOLD) {
-            if (moveX < SCREEN_WIDTH * 0.45) updateRecordState('cancelling');
-            else if (moveX > SCREEN_WIDTH * 0.55) updateRecordState('toText');
-            else updateRecordState('normal');
-          } else { updateRecordState('normal'); }
-        }
-      },
-      onPanResponderRelease: () => {
-        setIsRecording(false);
-        clearRecordTimer();
-        const finalState = recordStateRef.current;
-        if (finalState === 'cancelling') {
-          bumpTranscribeGen();
-          setOverlayVisible(false); callbacksRef.current.onCancelRecord(); updateRecordState('normal');
-        } else if (finalState === 'toText') {
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-          try { audioRecorder.stop(); } catch {}
-          const audioUri = audioRecorder.uri;
-          updateRecordState('editingText'); setIsTranscribing(true); setTranscribedText('');
-          // 🛡️ T6/B03：快照本轮转写代际，结果回来时比对，过期则丢弃
-          const gen = bumpTranscribeGen();
-          if (audioUri) {
-            transcribeAudioToText(audioUri).then((text) => {
-              if (gen !== transcribeGenRef.current) return; // 已开始新一轮操作 → 丢弃
-              if (recordStateRef.current === 'editingText') { setTranscribedText(text); setIsTranscribing(false); Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium); }
-            }).catch(() => {
-              if (gen !== transcribeGenRef.current) return;
-              if (recordStateRef.current === 'editingText') { setTranscribedText('识别失败，请重试。'); setIsTranscribing(false); }
-            });
-          } else { setIsTranscribing(false); setTranscribedText('未获取到录音文件，请重试。'); }
-        } else {
-          bumpTranscribeGen();
-          setOverlayVisible(false); callbacksRef.current.onStopRecord(); updateRecordState('normal');
-        }
-      },
-      onPanResponderTerminate: () => { clearRecordTimer(); bumpTranscribeGen(); setIsRecording(false); setOverlayVisible(false); callbacksRef.current.onCancelRecord(); updateRecordState('normal'); }
-    })
-  ).current;
+  const runTranscription = useCallback(async (audioUri: string, durationSec: number, existingGen?: number) => {
+    preservedAudioRef.current = { uri: audioUri, durationSec };
+    setStage('transcribing');
+    const gen = existingGen ?? bumpTranscribeGen();
+    const outcome = await transcribeAudioToText(audioUri);
+    if (gen !== transcribeGenRef.current) return;
 
-  // 🗑️ 「位置」入口已移除：地图卡片功能整体下线（定位页 /chat/location 保留但不再从聊天入口进入）。
-  const allActionItems: { id: string; icon: ComponentProps<typeof Ionicons>['name']; label: string; action: () => void }[] = [
-    { id: 'photo', icon: 'image', label: '媒体库', action: () => { onPickMedia(); closeAll(); } },
-    { id: 'videoCall', icon: 'videocam', label: '视频通话', action: () => { if(onStartCall) onStartCall('video'); closeAll(); } },
-    { id: 'audioCall', icon: 'call', label: '语音通话', action: () => { if(onStartCall) onStartCall('audio'); closeAll(); } },
-  ];
+    if (outcome.ok) {
+      // Figma `292:787`：识别完成后直接回填输入框并唤起键盘编辑，绝不自动发送
+      preservedAudioRef.current = null;
+      setStage('idle');
+      setInputMode('text');
+      setInputText((prev) => (prev ? `${prev}${outcome.text}` : outcome.text));
+      haptic.success();
+      setTimeout(() => textInputRef.current?.focus(), 80);
+    } else {
+      // Figma `292:994`：识别失败，保留原录音，展示「取消 / 发送原语音 / 重试识别」
+      setFailedHint(outcome.message || '识别失败，录音仍保留');
+      setStage('failed');
+      haptic.error();
+    }
+  }, [setStage]);
+
+  const voiceStartYRef = useRef(0);
+
+  const handleVoiceGrant = (evt: GestureResponderEvent) => {
+    voiceStartYRef.current = evt.nativeEvent.pageY;
+    uiZonesRef.current = { cancel: null, toText: null };
+    if (activePanelRef.current !== 'none') {
+      closeAll();
+    }
+    preservedAudioRef.current = null;
+    recordStartedAtRef.current = Date.now();
+    setElapsedSec(0);
+    setStage('recording');
+    callbacksRef.current.onStartRecord();
+    bumpTranscribeGen();
+    clearTimers();
+
+    elapsedTimerRef.current = setInterval(() => {
+      if (!recordStartedAtRef.current) return;
+      setElapsedSec(Math.floor((Date.now() - recordStartedAtRef.current) / 1000));
+    }, 250);
+
+    maxRecordTimerRef.current = setTimeout(() => {
+      clearTimers();
+      setStage('idle');
+      callbacksRef.current.onCancelRecord();
+      Alert.alert('录音时间过长', '单次语音最长约 2 分钟，请分段录制。');
+    }, MAX_RECORD_MS);
+  };
+
+  const handleVoiceMove = (evt: GestureResponderEvent, gestureState: PanResponderGestureState) => {
+    const stage = voiceStageRef.current;
+    if (!isActiveVoiceStage(stage)) return;
+
+    const rawPageX = evt.nativeEvent.pageX;
+    const rawPageY = evt.nativeEvent.pageY;
+    const moveX = rawPageX > 0 ? rawPageX : gestureState.moveX;
+    const moveY = rawPageY > 0 ? rawPageY : gestureState.moveY;
+    const dy =
+      Number.isFinite(gestureState.dy) && gestureState.dy !== 0
+        ? gestureState.dy
+        : moveY - voiceStartYRef.current;
+    const zones = uiZonesRef.current;
+
+    const enteredUpperZone =
+      dy < TRIGGER_DY_THRESHOLD ||
+      (zones.cancel !== null && moveY > 0 && moveY <= zones.cancel.bottom + 14);
+
+    if (enteredUpperZone) {
+      const midX =
+        zones.cancel && zones.toText
+          ? (zones.cancel.right + zones.toText.left) / 2
+          : winWidth / 2;
+      if (moveX <= midX) setStage('cancelling');
+      else setStage('toText');
+    } else {
+      setStage('recording');
+    }
+  };
+
+  const handleVoiceRelease = () => {
+    clearTimers();
+    const finalStage = voiceStageRef.current;
+    const durationSec = Math.max(1, Math.round((Date.now() - recordStartedAtRef.current) / 1000));
+    recordStartedAtRef.current = 0;
+
+    if (finalStage === 'cancelling') {
+      bumpTranscribeGen();
+      setStage('idle');
+      callbacksRef.current.onCancelRecord();
+    } else if (finalStage === 'toText') {
+      haptic.success();
+      const gen = bumpTranscribeGen();
+      setStage('transcribing');
+      void (async () => {
+        let audioUri: string | null = null;
+        if (callbacksRef.current.onStopRecordForTranscribe) {
+          audioUri = await callbacksRef.current.onStopRecordForTranscribe();
+        } else {
+          try {
+            await audioRecorder.stop();
+          } catch {}
+          audioUri = audioRecorder.uri ?? null;
+        }
+        if (gen !== transcribeGenRef.current) return;
+        if (audioUri) {
+          await runTranscription(audioUri, durationSec, gen);
+        } else {
+          setFailedHint('识别失败，未获取到录音文件');
+          setStage('failed');
+        }
+      })();
+    } else if (finalStage === 'recording') {
+      bumpTranscribeGen();
+      setStage('idle');
+      callbacksRef.current.onStopRecord();
+    }
+  };
+
+  const handleVoiceTerminate = () => {
+    clearTimers();
+    bumpTranscribeGen();
+    recordStartedAtRef.current = 0;
+    setStage('idle');
+    callbacksRef.current.onCancelRecord();
+  };
+
+  // 🛡️ 使用持久 PanResponder 代理 + 独立无卸载触摸层，避免 iOS Fabric 在
+  //    切换「按住 说话」↔「波形」时因原生命中视图卸载而丢弃 touchesMoved/滑动失效。
+  useEffect(() => {
+    updateVoiceGestureBridge(voiceGestureBridge, {
+      canStart: () => voiceStageRef.current === 'idle',
+      canMove: () => isActiveVoiceStage(voiceStageRef.current),
+      onGrant: handleVoiceGrant,
+      onMove: handleVoiceMove,
+      onRelease: handleVoiceRelease,
+      onTerminate: handleVoiceTerminate,
+    });
+  });
+
+  const [voicePanResponder] = useState(() => createVoicePanResponder(voiceGestureBridge));
+
+  const handleDiscardFailedAudio = () => {
+    haptic.light();
+    bumpTranscribeGen();
+    preservedAudioRef.current = null;
+    setStage('idle');
+  };
+
+  const handleSendOriginalAudio = () => {
+    const saved = preservedAudioRef.current;
+    preservedAudioRef.current = null;
+    setStage('idle');
+    if (saved?.uri && onSendRecordedAudio) {
+      haptic.success();
+      onSendRecordedAudio(saved.uri, saved.durationSec);
+    } else {
+      Alert.alert('发送失败', '未能读取保留的录音文件，请重新录制。');
+    }
+  };
+
+  const handleRetryTranscription = () => {
+    const saved = preservedAudioRef.current;
+    if (!saved?.uri) {
+      setStage('idle');
+      return;
+    }
+    haptic.light();
+    runTranscription(saved.uri, saved.durationSec);
+  };
+
+  const handleActionPopoverPress = (id: (typeof ACTION_POPOVER_ITEMS)[number]['id']) => {
+    if (id === 'photo') onPickMedia();
+    else if (id === 'audioCall' && onStartCall) onStartCall('audio');
+    else if (id === 'videoCall' && onStartCall) onStartCall('video');
+    closeAll();
+  };
+
+  const emojiCols = 8;
+  const emojiCellWidth = Math.floor((winWidth - 32) / emojiCols);
+
+  const isActiveRecording =
+    voiceStage === 'recording' || voiceStage === 'cancelling' || voiceStage === 'toText';
+  const dangerColor = chatTheme.danger;
+  const accentColor = chatTheme.accent;
 
   return (
     <>
-      <Animated.View style={[styles.inputContainer, { backgroundColor: palette.background, borderTopColor: palette.chatBorder, paddingBottom: bottomPaddingAnim }]}>
-        <View style={styles.inputBarRow}>
-          <TouchableOpacity style={styles.iconButton} activeOpacity={0.6} onPress={() => { setInputMode(prev => prev === 'text' ? 'voice' : 'text'); if (inputMode === 'voice') Keyboard.dismiss(); }}>
-            {inputMode === 'text' ? (
-              <View style={[styles.wechatCustomCircle, { borderColor: palette.textPrimary }]}>
-                <MaterialIcons name="wifi" size={17} color={palette.textPrimary} style={styles.wechatVoiceIconCorrected} />
+      {activePanel === 'action' && (
+        <View style={[styles.actionPopoverWrap, { bottom: restingPadding + 56 }]} pointerEvents="box-none">
+          <GlassSurface dark={isDark} radius={20} style={styles.actionPopoverCard}>
+            {ACTION_POPOVER_ITEMS.map((item, idx) => (
+              <Pressable
+                key={item.id}
+                onPress={() => handleActionPopoverPress(item.id)}
+                accessibilityRole="button"
+                accessibilityLabel={item.label}
+                style={({ pressed }) => [
+                  styles.actionPopoverRow,
+                  idx < ACTION_POPOVER_ITEMS.length - 1 && {
+                    borderBottomWidth: 1,
+                    borderBottomColor: chatTheme.divider,
+                  },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={[styles.actionPopoverText, { color: chatTheme.primaryText }]}>
+                  {item.label}
+                </Text>
+              </Pressable>
+            ))}
+          </GlassSurface>
+        </View>
+      )}
+
+      <Animated.View
+        pointerEvents="box-none"
+        style={[
+          styles.inputContainer,
+          {
+            paddingBottom: activePanel === 'action' ? restingPadding : bottomPaddingAnim,
+          },
+        ]}
+      >
+        {/* ── Figma P3.2 行内语音状态区（紧贴输入栏正上方，无黑幕遮罩、无半圆底座） ── */}
+
+        {/* 1. 语音录制 (`287:645`) / 滑动取消 / 悬停转文字：始终同时保留水平 Liquid Glass「取消」「转文字」胶囊，无高度跳变 */}
+        {isActiveRecording && (
+          <View style={styles.voiceTopSection} pointerEvents="none">
+            <View style={styles.voiceActionRow} onLayout={measureActionZones}>
+              <View ref={cancelPillRef} collapsable={false} style={styles.voiceActionSlot}>
+                <GlassSurface
+                  dark={isDark}
+                  radius={24}
+                  interactive={false}
+                  style={[
+                    styles.voiceGlassPill,
+                    voiceStage === 'cancelling' && {
+                      borderWidth: 1.5,
+                      borderColor: dangerColor,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.voicePillLabel,
+                      { color: dangerColor },
+                      voiceStage === 'cancelling' && styles.voicePillLabelStrong,
+                    ]}
+                  >
+                    取消
+                  </Text>
+                </GlassSurface>
+              </View>
+              <View ref={toTextPillRef} collapsable={false} style={styles.voiceActionSlot}>
+                <GlassSurface
+                  dark={isDark}
+                  radius={24}
+                  interactive={false}
+                  style={[
+                    styles.voiceGlassPill,
+                    voiceStage === 'toText' && {
+                      borderWidth: 1.5,
+                      borderColor: accentColor,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.voicePillLabel,
+                      { color: accentColor },
+                      voiceStage === 'toText' && styles.voicePillLabelStrong,
+                    ]}
+                  >
+                    转文字
+                  </Text>
+                </GlassSurface>
+              </View>
+            </View>
+            <Text
+              style={[
+                voiceStage === 'cancelling' ? styles.voiceCancelHint : styles.voiceHintText,
+                {
+                  color:
+                    voiceStage === 'cancelling'
+                      ? dangerColor
+                      : voiceStage === 'toText'
+                        ? accentColor
+                        : chatTheme.secondaryText,
+                },
+              ]}
+            >
+              {voiceStage === 'cancelling'
+                ? '松开手指，取消发送'
+                : voiceStage === 'toText'
+                  ? '松开转为文字'
+                  : '松开发送语音，上滑选择转文字或取消'}
+            </Text>
+          </View>
+        )}
+
+        {/* 3. 语音识别中 (`292:912`)：上方居中灰字「识别完成后可编辑，不会自动发送」 */}
+        {voiceStage === 'transcribing' && (
+          <View style={styles.voiceHintOnly} pointerEvents="none">
+            <Text style={[styles.voiceHintText, { color: chatTheme.secondaryText }]}>
+              识别完成后可编辑，不会自动发送
+            </Text>
+          </View>
+        )}
+
+        {/* 4. 发送前识别失败 (`292:994`)：上方「识别失败，录音仍保留」+「取消 / 发送原语音」 */}
+        {voiceStage === 'failed' && (
+          <View style={styles.voiceFailedSection}>
+            <Text style={[styles.voiceHintText, { color: chatTheme.secondaryText }]}>
+              {failedHint}
+            </Text>
+            <View style={styles.voiceFailedActions}>
+              <Pressable
+                onPress={handleDiscardFailedAudio}
+                accessibilityRole="button"
+                accessibilityLabel="取消录音"
+                style={({ pressed }) => [styles.voiceTextActionBtn, pressed && styles.pressed]}
+              >
+                <Text style={[styles.voiceTextActionLabel, { color: chatTheme.secondaryText }]}>
+                  取消
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={handleSendOriginalAudio}
+                accessibilityRole="button"
+                accessibilityLabel="发送原语音"
+                style={({ pressed }) => [styles.voiceTextActionBtn, pressed && styles.pressed]}
+              >
+                <Text style={[styles.voiceTextActionLabel, { color: accentColor }]}>
+                  发送原语音
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        )}
+
+        {/* ── 底部主输入栏（+ 圆形玻璃按钮 + Liquid Glass 胶囊，悬浮穿透背景） ── */}
+        <View
+          style={styles.inputBarRow}
+          pointerEvents="box-none"
+          onLayout={(e) => {
+            const h = Math.round(e.nativeEvent.layout.height);
+            if (h > 0 && h !== inputRowHeightRef.current) {
+              inputRowHeightRef.current = h;
+              reportBottomInset();
+            }
+          }}
+        >
+          <SpringGlassPressable
+            disabled={isActiveRecording || voiceStage === 'transcribing'}
+            scaleTo={0.86}
+            onPress={() => {
+              if (voiceStage === 'failed') handleDiscardFailedAudio();
+              if (activePanel === 'action') closeAll();
+              else {
+                activePanelRef.current = 'action';
+                setActivePanel('action');
+                Keyboard.dismiss();
+                if (onPanelVisibilityChange) onPanelVisibilityChange(true);
+              }
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="更多功能"
+          >
+            <GlassSurface dark={isDark} radius={22} style={styles.plusCircleBtn}>
+              <SemanticIcon
+                name="add"
+                size={22}
+                color={activePanel === 'action' ? accentColor : chatTheme.primaryText}
+              />
+            </GlassSurface>
+          </SpringGlassPressable>
+
+          <GlassSurface
+            dark={isDark}
+            radius={22}
+            interactive={inputMode !== 'voice' && voiceStage !== 'transcribing'}
+            style={[
+              styles.inputPill,
+              (inputMode === 'voice' || voiceStage === 'transcribing' || voiceStage === 'failed') &&
+                styles.inputPillCentered,
+            ]}
+          >
+            {voiceStage === 'transcribing' ? (
+              <View style={styles.centeredPillState}>
+                <Text style={[styles.transcribingLabel, { color: chatTheme.secondaryText }]}>
+                  正在转为文字…
+                </Text>
+              </View>
+            ) : voiceStage === 'failed' ? (
+              <Pressable
+                onPress={handleRetryTranscription}
+                accessibilityRole="button"
+                accessibilityLabel="重试识别"
+                style={({ pressed }) => [styles.centeredPillState, pressed && styles.pressed]}
+              >
+                <Text style={[styles.retryLabel, { color: accentColor }]}>重试识别</Text>
+              </Pressable>
+            ) : inputMode === 'voice' ? (
+              <View style={styles.voicePillHost} collapsable={false}>
+                {/* 视觉层全部 pointerEvents="none"，绝不成为原生命中视图 */}
+                {isActiveRecording ? (
+                  <View style={styles.recordingInlineRow} pointerEvents="none">
+                    <InlineVoiceWaveform
+                      audioRecorder={audioRecorder}
+                      barColor={voiceStage === 'cancelling' ? dangerColor : accentColor}
+                    />
+                    <Text style={[styles.timerLabel, { color: chatTheme.primaryText }]}>
+                      {formatTimerClock(elapsedSec)}
+                    </Text>
+                  </View>
+                ) : (
+                  <View style={styles.voiceIdleRow} pointerEvents="none">
+                    <Text style={[styles.voiceRecordText, { color: chatTheme.primaryText }]}>
+                      按住 说话
+                    </Text>
+                  </View>
+                )}
+
+                {/* 持久全尺寸触摸捕获层：录音期间不卸载，确保 iOS 滑动手势连续不中断 */}
+                <View
+                  collapsable={false}
+                  style={StyleSheet.absoluteFill}
+                  {...voicePanResponder.panHandlers}
+                />
+
+                {/* 键盘切换按钮作为兄弟叠放于最右侧，不干扰按住录音触摸层 */}
+                {!isActiveRecording && (
+                  <SpringGlassPressable
+                    onPress={() => {
+                      haptic.light();
+                      setInputMode('text');
+                    }}
+                    scaleTo={0.84}
+                    accessibilityRole="button"
+                    accessibilityLabel="切换键盘输入"
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    style={styles.voiceSwitchBtnWrap}
+                    contentStyle={styles.voiceSwitchBtnInner}
+                  >
+                    <SemanticIcon name="keyboard" size={20} color={chatTheme.primaryText} />
+                  </SpringGlassPressable>
+                )}
               </View>
             ) : (
-              <View style={[styles.wechatCustomCircle, { borderColor: palette.textPrimary }]}><Ionicons name="keypad" size={16} color={palette.textPrimary} /></View>
-            )}
-          </TouchableOpacity>
+              <>
+                <TextInput
+                  ref={textInputRef}
+                  style={[styles.pillTextInput, { color: chatTheme.primaryText }]}
+                  placeholder="输入消息"
+                  placeholderTextColor={chatTheme.mutedText}
+                  value={inputText}
+                  onChangeText={setInputText}
+                  multiline
+                  maxLength={500}
+                  onFocus={() => {
+                    activePanelRef.current = 'none';
+                    setActivePanel('none');
+                    if (onPanelVisibilityChange) onPanelVisibilityChange(false);
+                  }}
+                />
 
-          {inputMode === 'text' ? (
-            <TextInput style={[styles.wechatInput, { backgroundColor: palette.card, color: palette.textPrimary }]} placeholder="发送消息..." placeholderTextColor={palette.textSecondary} value={inputText} onChangeText={setInputText} multiline maxLength={500} onFocus={() => { activePanelRef.current = 'none'; setActivePanel('none'); if(onPanelVisibilityChange) onPanelVisibilityChange(false); }} />
-          ) : (
-            <View style={[styles.wechatInput, styles.voiceRecordButton, { backgroundColor: isRecording ? palette.separator : palette.card }]} {...panResponder.panHandlers}>
-              <Text style={[styles.voiceRecordText, { color: palette.textPrimary }]}>{isRecording ? '松开 发送' : '按住 说话'}</Text>
-            </View>
-          )}
-          
-          {inputText.trim() && inputMode === 'text' ? (
-            <TouchableOpacity style={[styles.sendButton, { backgroundColor: isChatLoaded ? palette.primary : palette.separator }]} onPress={handleSend} disabled={!isChatLoaded} activeOpacity={0.7}>
-              <Ionicons name="arrow-up" size={18} color="#FFFFFF" />
-            </TouchableOpacity>
-          ) : (
-            <View style={styles.rightIconsGroup}>
-              <TouchableOpacity style={styles.iconButton} onPress={() => togglePanel('emoji')} activeOpacity={0.6}><Ionicons name={activePanel === 'emoji' ? "happy" : "happy-outline"} size={28} color={activePanel === 'emoji' ? palette.primary : palette.textPrimary} /></TouchableOpacity>
-              <TouchableOpacity style={[styles.iconButton, styles.plusIconSpacing]} onPress={() => togglePanel('action')} activeOpacity={0.6}><Ionicons name={activePanel === 'action' ? "add-circle" : "add-circle-outline"} size={28} color={activePanel === 'action' ? palette.primary : palette.textPrimary} /></TouchableOpacity>
-            </View>
-          )}
+                <View style={styles.pillTrailing}>
+                  <SpringGlassPressable
+                    scaleTo={0.84}
+                    contentStyle={styles.inlineIconBtn}
+                    onPress={() => togglePanel('emoji')}
+                    accessibilityRole="button"
+                    accessibilityLabel="表情"
+                  >
+                    <LucideSmileIcon
+                      size={21}
+                      color={activePanel === 'emoji' ? accentColor : chatTheme.primaryText}
+                    />
+                  </SpringGlassPressable>
+
+                  {inputText.trim() ? (
+                    <SpringGlassPressable
+                      scaleTo={0.86}
+                      contentStyle={[
+                        styles.sendButton,
+                        { backgroundColor: isChatLoaded ? chatTheme.bubbleOutBg : chatTheme.divider },
+                      ]}
+                      onPress={handleSend}
+                      disabled={!isChatLoaded}
+                      accessibilityRole="button"
+                      accessibilityLabel="发送消息"
+                    >
+                      <SemanticIcon name="send" size={16} color="#FFFFFF" />
+                    </SpringGlassPressable>
+                  ) : (
+                    <SpringGlassPressable
+                      scaleTo={0.84}
+                      contentStyle={styles.inlineIconBtn}
+                      onPress={() => {
+                        haptic.light();
+                        setInputMode('voice');
+                        closeAll();
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel="切换语音输入"
+                    >
+                      <SemanticIcon name="mic" size={20} color={chatTheme.primaryText} />
+                    </SpringGlassPressable>
+                  )}
+                </View>
+              </>
+            )}
+          </GlassSurface>
         </View>
 
-        {activePanel === 'action' && (
-          <View style={[styles.panelContainer, { backgroundColor: palette.background, height: PANEL_HEIGHT + insets.bottom, bottom: -insets.bottom }]}>
-            <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}>
-              <View style={styles.actionPage}>
-                {allActionItems.map((item) => (
-                  <TouchableOpacity key={item.id} style={styles.actionItem} onPress={item.action} activeOpacity={0.7}>
-                    <View style={[styles.actionIconBox, { backgroundColor: palette.card }]}><Ionicons name={item.icon} size={30} color={palette.textPrimary} /></View>
-                    <Text style={[styles.actionText, { color: palette.textSecondary }]}>{item.label}</Text>
+        {activePanel === 'emoji' && (
+          <View
+            style={[
+              styles.panelContainer,
+              {
+                backgroundColor: chatTheme.pageBg,
+                paddingTop: 0,
+                height: PANEL_HEIGHT,
+                bottom: 0,
+              },
+            ]}
+          >
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={[styles.verticalScrollContainer, { paddingBottom: insets.bottom + 16 }]}
+            >
+              <Text style={[styles.emojiSectionTitle, { color: chatTheme.secondaryText }]}>
+                常用表情
+              </Text>
+              <View style={styles.emojiVerticalGrid}>
+                {SYSTEM_EMOJIS.map((emoji, index) => (
+                  <TouchableOpacity
+                    key={index}
+                    style={[styles.emojiItemVertical, { width: emojiCellWidth }]}
+                    onPress={() => {
+                      haptic.light();
+                      setInputText((prev) => prev + emoji);
+                    }}
+                    activeOpacity={0.5}
+                  >
+                    <Text style={styles.emojiText}>{emoji}</Text>
                   </TouchableOpacity>
                 ))}
               </View>
             </ScrollView>
           </View>
         )}
-
-        {activePanel === 'emoji' && (
-          <View style={[styles.panelContainer, { backgroundColor: palette.background, paddingTop: 0, height: PANEL_HEIGHT + insets.bottom, bottom: -insets.bottom }]}>
-            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={[styles.verticalScrollContainer, { paddingBottom: insets.bottom + 20 }]}>
-               <View style={styles.emojiVerticalGrid}>
-                 {SYSTEM_EMOJIS.map((emoji, index) => (
-                   <TouchableOpacity key={index} style={styles.emojiItemVertical} onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setInputText(prev => prev + emoji); }} activeOpacity={0.5}><Text style={styles.emojiText}>{emoji}</Text></TouchableOpacity>
-                 ))}
-               </View>
-            </ScrollView>
-          </View>
-        )}
       </Animated.View>
-
-      {overlayVisible && (
-        <View style={[styles.overlayContainer, { backgroundColor: overlayBg, position: 'absolute', bottom: -insets.bottom, left: 0, right: 0, height: SCREEN_HEIGHT + insets.bottom, zIndex: 9999 }]}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => { if(recordState==='editingText') Keyboard.dismiss(); }} />
-
-          {recordState === 'editingText' ? (
-            <Animated.View style={[styles.editModeWrapper, { bottom: insets.bottom + BUBBLE_BOTTOM_OFFSET - 80, transform: [{ translateY: editKeyboardOffsetAnim }] }]} pointerEvents="box-none">
-              <View style={[styles.editTextBox, { backgroundColor: unifiedGlassBg, borderColor: unifiedGlassBorder }]}>
-                {isTranscribing ? (
-                  <View style={styles.transcribingCenter}><ActivityIndicator size="small" color={palette.primary} style={{ marginBottom: 12 }} /><Text style={{ color: palette.textSecondary, fontSize: 15 }}>AI 正在转换文字...</Text></View>
-                ) : (
-                  <TextInput style={[styles.editTextInput, { color: glassBaseText }]} value={transcribedText} onChangeText={setTranscribedText} multiline autoFocus={false} placeholder="识别为空，请手动输入..." placeholderTextColor={palette.textSecondary} />
-                )}
-              </View>
-              <View style={styles.editActionsRow}>
-                <TouchableOpacity style={[styles.editActionBtn, { backgroundColor: palette.card, borderWidth: 1, borderColor: palette.cardBorder }]} onPress={handleCancelEditedText}><Text style={{ color: palette.textPrimary, fontWeight: '600', fontSize: 16 }}>取消</Text></TouchableOpacity>
-                <View style={{ width: 16 }} />
-                <TouchableOpacity style={[styles.editActionBtn, { backgroundColor: palette.primary }]} onPress={handleSendEditedText}><Text style={{ color: '#FFFFFF', fontWeight: '600', fontSize: 16 }}>完成并发送</Text></TouchableOpacity>
-              </View>
-            </Animated.View>
-          ) : (
-            <>
-              <View style={[styles.bubbleWrapper, { bottom: insets.bottom + BUBBLE_BOTTOM_OFFSET }]} pointerEvents="none">
-                <View style={[styles.recordBubble, { backgroundColor: unifiedGlassBg, borderColor: unifiedGlassBorder }]}>
-                  {recordState === 'cancelling' ? (
-                    <Text style={[styles.bubbleFeedbackText, { color: cancelRed }]}>松开手指，取消发送</Text>
-                  ) : recordState === 'toText' ? (
-                    <View style={{ alignItems: 'center' }}><Ionicons name="text" size={24} color={palette.primary} style={{ marginBottom: 4 }} /><Text style={[styles.bubbleFeedbackText, { color: palette.primary, fontSize: 15 }]}>继续说话，松开智能识别</Text></View>
-                  ) : (
-                    <VoiceWaveform recordState={recordState} palette={palette} isDark={isDark} audioRecorder={audioRecorder} />
-                  )}
-                </View>
-              </View>
-
-              <View style={[styles.actionPillsRow, { bottom: insets.bottom + PILLS_BOTTOM_OFFSET }]} onLayout={measureActionZones} pointerEvents="none">
-                <Animated.View style={[styles.pillLeftWrapper, { transform: [{ scale: cancelScaleAnim }, { rotate: '-12deg' }] }]}>
-                  <View ref={cancelPillRef} style={[styles.actionPill, { backgroundColor: recordState === 'cancelling' ? cancelRed : unifiedGlassBg, borderColor: recordState === 'cancelling' ? cancelRed : unifiedGlassBorder }]}>
-                    <Ionicons name="close" size={20} color={recordState === 'cancelling' ? '#FFFFFF' : glassBaseText} style={styles.pillIcon} /><Text style={[styles.pillText, { color: recordState === 'cancelling' ? '#FFFFFF' : glassBaseText }]}>取消</Text>
-                  </View>
-                </Animated.View>
-
-                <Animated.View style={[styles.pillRightWrapper, { transform: [{ scale: textScaleAnim }, { rotate: '12deg' }] }]}>
-                  <View ref={toTextPillRef} style={[styles.actionPill, { backgroundColor: recordState === 'toText' ? palette.primary : unifiedGlassBg, borderColor: recordState === 'toText' ? palette.primary : unifiedGlassBorder }]}>
-                    <Ionicons name="text" size={20} color={recordState === 'toText' ? '#FFFFFF' : glassBaseText} style={styles.pillIcon} /><Text style={[styles.pillText, { color: recordState === 'toText' ? '#FFFFFF' : glassBaseText }]}>转文字</Text>
-                  </View>
-                </Animated.View>
-              </View>
-
-              <View style={[styles.bottomSemiCircle, { height: SEMI_CIRCLE_HEIGHT, borderTopLeftRadius: isIOS ? SEMI_CIRCLE_HEIGHT * 0.6 : SEMI_CIRCLE_HEIGHT * 0.8, borderTopRightRadius: isIOS ? SEMI_CIRCLE_HEIGHT * 0.6 : SEMI_CIRCLE_HEIGHT * 0.8, backgroundColor: isDark ? 'rgba(30, 30, 32, 0.98)' : 'rgba(250, 250, 250, 0.98)', paddingBottom: insets.bottom + (isIOS ? 10 : 0) }]} pointerEvents="none">
-                <Text style={[styles.arcText, { color: isDark ? 'rgba(235,235,245,0.7)' : 'rgba(60,60,67,0.7)' }]}>{recordState === 'cancelling' ? '松开取消' : recordState === 'toText' ? '松开识别文字' : '向上滑动'}</Text>
-              </View>
-            </>
-          )}
-        </View>
-      )}
     </>
   );
-}); 
+});
+ChatInputBar.displayName = 'ChatInputBar';
 export default ChatInputBar;
 
 const styles = StyleSheet.create({
-  inputContainer: { paddingHorizontal: 12, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth }, 
-  inputBarRow: { flexDirection: 'row', alignItems: 'center' }, iconButton: { padding: 4, justifyContent: 'center', alignItems: 'center' }, wechatCustomCircle: { width: 28, height: 28, borderRadius: 14, borderWidth: 1.5, justifyContent: 'center', alignItems: 'center' }, wechatVoiceIconCorrected: { transform: [{ rotate: '90deg' }], marginLeft: -1, marginTop: 0 }, wechatInput: { flex: 1, borderRadius: 20, paddingHorizontal: 16, paddingTop: Platform.OS === 'ios' ? 10 : 8, paddingBottom: Platform.OS === 'ios' ? 10 : 8, marginHorizontal: 8, fontSize: 16, minHeight: 40, maxHeight: 120, textAlignVertical: 'center' }, voiceRecordButton: { justifyContent: 'center', alignItems: 'center', paddingTop: 0, paddingBottom: 0, height: 40 }, voiceRecordText: { fontSize: 15, fontWeight: '600' }, rightIconsGroup: { flexDirection: 'row', alignItems: 'center' }, plusIconSpacing: { marginLeft: 8 }, sendButton: { width: 30, height: 30, borderRadius: 15, justifyContent: 'center', alignItems: 'center', marginLeft: 4 }, panelContainer: { position: 'absolute', left: 0, right: 0, paddingTop: 16 }, actionPage: { width: SCREEN_WIDTH, flexDirection: 'row', flexWrap: 'wrap', alignContent: 'flex-start', paddingHorizontal: 8 }, actionItem: { width: (SCREEN_WIDTH - 16) / 4, alignItems: 'center', marginVertical: 12 }, actionIconBox: { width: 62, height: 62, borderRadius: 18, justifyContent: 'center', alignItems: 'center', marginBottom: 8 }, actionText: { fontSize: 12, fontWeight: '400' }, verticalScrollContainer: { paddingHorizontal: 16, paddingTop: 16 }, emojiVerticalGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-start' }, emojiItemVertical: { width: (SCREEN_WIDTH - 32) / 8, height: 45, justifyContent: 'center', alignItems: 'center', marginBottom: 12 }, emojiText: { fontSize: 32 }, 
-  overlayContainer: { flex: 1 }, bubbleWrapper: { position: 'absolute', left: 0, right: 0, width: '100%', alignItems: 'center', justifyContent: 'center' }, recordBubble: { minWidth: 180, paddingHorizontal: 28, height: 72, borderRadius: 36, borderWidth: StyleSheet.hairlineWidth, justifyContent: 'center', alignItems: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.15, shadowRadius: 24, elevation: 10 }, bubbleFeedbackText: { fontSize: 17, fontWeight: '600', letterSpacing: 0.3, textAlign: 'center' }, waveformContainer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4.5, height: 40 }, waveBar: { width: 3.5, height: '100%', borderRadius: 2 }, actionPillsRow: { position: 'absolute', left: 0, right: 0, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 32 }, pillLeftWrapper: { flex: 0.46 }, pillRightWrapper: { flex: 0.46 }, actionPill: { flexDirection: 'row', height: 54, borderRadius: 27, borderWidth: StyleSheet.hairlineWidth, justifyContent: 'center', alignItems: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.12, shadowRadius: 16, elevation: 6 }, pillIcon: { marginRight: 6 }, pillText: { fontSize: 16, fontWeight: '600', letterSpacing: 0.2 }, bottomSemiCircle: { position: 'absolute', bottom: 0, width: '100%', alignItems: 'center', justifyContent: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: -4 }, shadowOpacity: 0.05, shadowRadius: 12, elevation: 5 }, arcText: { fontSize: 14, fontWeight: '500', letterSpacing: 1.2, textTransform: 'uppercase' }, editModeWrapper: { position: 'absolute', left: 0, right: 0, width: '100%', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 }, editTextBox: { width: '100%', minHeight: 120, maxHeight: 200, borderRadius: 24, borderWidth: StyleSheet.hairlineWidth, padding: 16, shadowColor: '#000', shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.2, shadowRadius: 24, elevation: 10, marginBottom: 20 }, editTextInput: { flex: 1, fontSize: 17, lineHeight: 24, textAlignVertical: 'top' }, editActionsRow: { flexDirection: 'row', justifyContent: 'center', width: '100%' }, editActionBtn: { flex: 1, height: 52, borderRadius: 26, justifyContent: 'center', alignItems: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 8, elevation: 5 }, transcribingCenter: { flex: 1, justifyContent: 'center', alignItems: 'center' }
+  inputContainer: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 25,
+    paddingHorizontal: 20,
+    paddingTop: 8,
+    backgroundColor: 'transparent',
+  },
+  inputBarRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 10 },
+  plusCircleBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  inputPill: {
+    flex: 1,
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: 16,
+    paddingRight: 8,
+    paddingVertical: 4,
+  },
+  inputPillCentered: {
+    height: 44,
+    paddingLeft: 0,
+    paddingRight: 0,
+    paddingVertical: 0,
+  },
+  pillTextInput: {
+    flex: 1,
+    fontSize: 15,
+    lineHeight: 20,
+    maxHeight: 112,
+    paddingTop: Platform.OS === 'ios' ? 6 : 4,
+    paddingBottom: Platform.OS === 'ios' ? 6 : 4,
+  },
+  voicePillHost: {
+    flex: 1,
+    width: '100%',
+    height: 44,
+    position: 'relative',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  voiceIdleRow: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 0,
+    right: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  voiceSwitchBtnWrap: {
+    position: 'absolute',
+    right: 6,
+    top: 5,
+    width: 34,
+    height: 34,
+  },
+  voiceSwitchBtnInner: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  recordingInlineRow: {
+    ...StyleSheet.absoluteFill,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    gap: 12,
+  },
+  inlineWaveWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: 26,
+    gap: 3.5,
+  },
+  inlineWaveBar: {
+    width: 2.5,
+    height: '100%',
+    borderRadius: 1.5,
+  },
+  timerLabel: {
+    fontSize: 15,
+    fontWeight: '500',
+    fontVariant: ['tabular-nums'],
+    minWidth: 38,
+    textAlign: 'right',
+  },
+  centeredPillState: {
+    flex: 1,
+    width: '100%',
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  transcribingLabel: {
+    fontSize: 15,
+    fontWeight: '400',
+  },
+  retryLabel: {
+    fontSize: 16,
+    fontWeight: '500',
+  },
+  voiceTopSection: {
+    marginBottom: 18,
+    gap: 14,
+  },
+  voiceActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  voiceActionSlot: {
+    flex: 1,
+  },
+  voiceGlassPill: {
+    width: '100%',
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.08,
+    shadowRadius: 16,
+    elevation: 4,
+  },
+  voicePillLabel: {
+    fontSize: 16,
+    fontWeight: '500',
+  },
+  voicePillLabelStrong: {
+    fontWeight: '700',
+  },
+  voiceHintOnly: {
+    alignItems: 'center',
+    marginBottom: 14,
+  },
+  voiceHintText: {
+    fontSize: 13,
+    lineHeight: 20,
+    textAlign: 'center',
+  },
+  voiceCancelHint: {
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '500',
+    textAlign: 'center',
+  },
+  voiceFailedSection: {
+    marginBottom: 12,
+    gap: 12,
+  },
+  voiceFailedActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-around',
+    paddingHorizontal: 16,
+  },
+  voiceTextActionBtn: {
+    paddingVertical: 6,
+    paddingHorizontal: 16,
+  },
+  voiceTextActionLabel: {
+    fontSize: 15,
+    fontWeight: '500',
+  },
+  voiceRecordText: {
+    fontSize: 15,
+    fontWeight: '600',
+    textAlign: 'center',
+    includeFontPadding: false,
+  },
+  pillTrailing: { flexDirection: 'row', alignItems: 'center', gap: 4, marginLeft: 4 },
+  inlineIconBtn: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  sendButton: { width: 32, height: 32, borderRadius: 16, justifyContent: 'center', alignItems: 'center' },
+  actionPopoverWrap: { position: 'absolute', left: 20, zIndex: 40 },
+  actionPopoverCard: {
+    width: 208,
+    paddingHorizontal: 18,
+    paddingVertical: 4,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.16,
+    shadowRadius: 24,
+    elevation: 10,
+  },
+  actionPopoverRow: { height: 52, justifyContent: 'center' },
+  actionPopoverText: { fontSize: 16, fontWeight: '500' },
+  pressed: { opacity: 0.68 },
+  panelContainer: { position: 'absolute', left: 0, right: 0, paddingTop: 12 },
+  verticalScrollContainer: { paddingHorizontal: 16, paddingTop: 12 },
+  emojiSectionTitle: { fontSize: 13, fontWeight: '500', lineHeight: 16, marginLeft: 8, marginBottom: 14 },
+  emojiVerticalGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-start' },
+  emojiItemVertical: { height: 48, justifyContent: 'center', alignItems: 'center' },
+  emojiText: { fontSize: 27 },
 });
 // --- END OF FILE src/components/ChatInputBar.tsx ---

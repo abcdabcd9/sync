@@ -1,8 +1,6 @@
-// --- START OF FILE src/app/settings/accounts.tsx ---
 import type { KnownAccount } from '../../hooks/useAccountSwitcher';
 import React, { useState } from 'react';
-import { ActivityIndicator, Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
@@ -10,26 +8,13 @@ import { useAuth } from '../../hooks/useAuth';
 import { useAccountSwitcher } from '../../hooks/useAccountSwitcher';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
+import SemanticIcon from '../../components/ui/SemanticIcon';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
+import { getInitialChar, profileColors, profileType } from '../../components/profile/profileDesign';
 
-/**
- * 🔀 切换账号（本地多 profile 快速切换）
- *
- * 行为说明：
- *   - 列出本机登录过的账号档案（最多 5 个），当前账号高亮并标「当前」
- *   - 点击其他账号 → 二次确认 → signOut 当前账号 → 跳 /auth
- *   - 长按 / 右侧按钮 → 从本机档案移除（不影响云端账号）
- *
- * 为什么切换要重新登录：
- *   Supabase 会话在 AsyncStorage 里是单例，无法同时持有多个活跃 session。
- *   所以「切换」= 登出 + 跳登录页，用户需重新输入邮箱与密码。
- *
- * 🔒 L-4：本机档案不再保存明文邮箱，只保留掩码（emailMasked）用于展示。
- *   因此切换时**不再预填邮箱**——安全优先，避免明文 PII 落盘与回填。
- */
-
-function formatLastUsed(ts: number) {
+function formatLastUsed(ts: number, now: number) {
   if (!ts) return '';
-  const diff = Date.now() - ts;
+  const diff = Math.max(0, now - ts);
   const minute = 60 * 1000;
   const hour = 60 * minute;
   const day = 24 * hour;
@@ -40,23 +25,20 @@ function formatLastUsed(ts: number) {
   return '很久以前使用';
 }
 
-// 🔒 L-4：档案中已无明文 email，展示统一回退到 emailMasked
 function displayNameOf(account: KnownAccount) {
   return account.nickname || account.syncId || account.emailMasked || '未命名账号';
 }
 
-function initialOf(account: KnownAccount) {
-  const source = account.nickname || account.syncId || account.emailMasked || '?';
-  return source.substring(0, 2).toUpperCase();
-}
-
 export default function AccountsSettingsScreen() {
-  const { colors } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
+  const font = useSharedTypography();
   const router = useRouter();
-  const { user, signOut } = useAuth()!; // Settings are mounted inside AuthProvider.
+  const { user, signOut } = useAuth()!;
   const { accounts, isLoading, forgetAccount } = useAccountSwitcher();
 
   const [switchingId, setSwitchingId] = useState<string | null>(null);
+  const [mountedAt] = useState(() => Date.now());
 
   const handleSwitch = (account: KnownAccount) => {
     if (switchingId) return;
@@ -77,18 +59,16 @@ export default function AccountsSettingsScreen() {
           onPress: async () => {
             setSwitchingId(account.id);
             try {
-              // 🛡️ B1-A：signOut 失败时返回 { error }，绝不跳转登录页 / 不得切到 B
               const { error } = await signOut();
               if (error) {
                 haptic.error();
                 Alert.alert(
                   '切换失败',
-                  `未能安全退出当前账号（${error.code || 'UNKNOWN'}），已取消切换。\n请检查网络或设备安全存储后重试。`
+                  `未能安全退出当前账号（${error.code || 'UNKNOWN'}），已取消切换。\n请检查网络或设备安全存储后重试。`,
                 );
                 return;
               }
               haptic.success();
-              // 🔒 L-4：不再携带明文邮箱参数，用户自行输入
               router.replace('/auth');
             } catch (e) {
               console.warn('⚠️ 切换账号失败:', (e as { message?: string } | null)?.message ?? e);
@@ -99,7 +79,7 @@ export default function AccountsSettingsScreen() {
             }
           },
         },
-      ]
+      ],
     );
   };
 
@@ -118,7 +98,7 @@ export default function AccountsSettingsScreen() {
             haptic.success();
           },
         },
-      ]
+      ],
     );
   };
 
@@ -133,12 +113,11 @@ export default function AccountsSettingsScreen() {
           text: '去登录',
           onPress: async () => {
             try {
-              // 🛡️ B1-A：登出失败不得跳转登录页
               const { error } = await signOut();
               if (error) {
                 Alert.alert(
                   '操作失败',
-                  `未能安全退出当前账号（${error.code || 'UNKNOWN'}）。\n请检查网络或设备安全存储后重试。`
+                  `未能安全退出当前账号（${error.code || 'UNKNOWN'}）。\n请检查网络或设备安全存储后重试。`,
                 );
                 return;
               }
@@ -149,184 +128,215 @@ export default function AccountsSettingsScreen() {
             }
           },
         },
-      ]
-    );
-  };
-
-  const renderAccountRow = (account: KnownAccount, index: number, total: number) => {
-    const isCurrent = account.id === user?.id;
-    const isBusy = switchingId === account.id;
-    const isFirst = index === 0;
-    const isLast = index === total - 1;
-
-    return (
-      <View
-        key={account.id}
-        style={[
-          styles.row,
-          { backgroundColor: colors.card },
-          !isLast && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.separator },
-          isFirst && styles.rowFirst,
-          isLast && styles.rowLast,
-        ]}
-      >
-        <TouchableOpacity
-          style={styles.rowMain}
-          onPress={() => handleSwitch(account)}
-          activeOpacity={0.6}
-          accessibilityRole="button"
-          accessibilityLabel={`切换到 ${displayNameOf(account)}`}
-        >
-          <View style={[styles.avatar, { backgroundColor: account.avatarColor }]}>
-            {isBusy ? (
-              <ActivityIndicator color="#FFFFFF" size="small" />
-            ) : (
-              <Text style={styles.avatarText}>{initialOf(account)}</Text>
-            )}
-          </View>
-
-          <View style={styles.rowBody}>
-            <View style={styles.nameLine}>
-              <Text style={[styles.name, { color: colors.textPrimary }]} numberOfLines={1}>
-                {account.nickname || account.syncId || '未命名账号'}
-              </Text>
-              {isCurrent ? (
-                <View style={[styles.badge, { backgroundColor: colors.primary }]}>
-                  <Text style={styles.badgeText}>当前</Text>
-                </View>
-              ) : null}
-            </View>
-            <Text style={[styles.sub, { color: colors.textSecondary }]} numberOfLines={1}>
-              {account.syncId ? `ID: ${account.syncId}` : account.emailMasked || '—'}
-            </Text>
-            {formatLastUsed(account.lastUsedAt) ? (
-              <Text style={[styles.meta, { color: colors.textSecondary }]}>
-                {formatLastUsed(account.lastUsedAt)}
-              </Text>
-            ) : null}
-          </View>
-
-          {isCurrent ? (
-            <Ionicons name="checkmark-circle" size={22} color={colors.primary} />
-          ) : (
-            <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
-          )}
-        </TouchableOpacity>
-
-        {!isCurrent ? (
-          <TouchableOpacity
-            style={styles.removeBtn}
-            onPress={() => handleForget(account)}
-            activeOpacity={0.6}
-            accessibilityRole="button"
-            accessibilityLabel={`从本机移除 ${displayNameOf(account)}`}
-          >
-            <Ionicons name="close-circle-outline" size={20} color={colors.textSecondary} />
-          </TouchableOpacity>
-        ) : null}
-      </View>
+      ],
     );
   };
 
   return (
     <SettingsPage
       title="切换账号"
-      footer="本机最多保留 5 个账号档案，仅保存昵称、ID 与脱敏邮箱（如 al***@gmail.com），不保存明文邮箱、密码或登录凭证。移除档案不会删除云端账号。"
+      footer="本机最多保留 5 个账号档案，仅保存昵称、ID 与脱敏邮箱，不保存明文邮箱、密码或登录凭证。移除档案不会删除云端账号。"
     >
-      <GroupTitle>本机账号</GroupTitle>
+      <GroupTitle style={styles.firstTitle}>本机账号</GroupTitle>
 
       {isLoading ? (
         <Group>
           <View style={styles.loadingRow}>
-            <ActivityIndicator color={colors.primary} />
-            <Text style={[styles.loadingText, { color: colors.textSecondary }]}>正在读取本机账号…</Text>
+            <ActivityIndicator color={palette.accent} />
+            <Text style={[profileType.body, font('400'), { color: palette.secondaryText }]}>
+              正在读取本机账号…
+            </Text>
           </View>
         </Group>
       ) : accounts.length === 0 ? (
         <Group>
           <View style={styles.emptyBox}>
-            <Ionicons name="people-outline" size={32} color={colors.textSecondary} />
-            <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>还没有其他账号</Text>
-            <Text style={[styles.emptyDesc, { color: colors.textSecondary }]}>
+            <SemanticIcon name="room" size={32} color={palette.mutedText} />
+            <Text style={[profileType.rowTitle, font('600'), { color: palette.primaryText }]}>
+              还没有其他账号
+            </Text>
+            <Text
+              style={[
+                profileType.caption,
+                font('400'),
+                styles.emptyDesc,
+                { color: palette.secondaryText },
+              ]}
+            >
               登录过的账号会自动出现在这里，方便下次快速切换。
             </Text>
           </View>
         </Group>
       ) : (
-        <Group>{accounts.map((account, index) => renderAccountRow(account, index, accounts.length))}</Group>
+        <Group>
+          {accounts.map((account, index) => {
+            const isCurrent = account.id === user?.id;
+            const isBusy = switchingId === account.id;
+            const isLast = index === accounts.length - 1;
+            const lastUsed = formatLastUsed(account.lastUsedAt, mountedAt);
+
+            return (
+              <View key={account.id} style={styles.rowWrap}>
+                <View
+                  style={[
+                    styles.row,
+                    !isLast && {
+                      borderBottomWidth: 1,
+                      borderBottomColor: palette.separator,
+                    },
+                  ]}
+                >
+                  <Pressable
+                    style={({ pressed }) => [styles.rowMain, pressed && styles.pressed]}
+                    onPress={() => handleSwitch(account)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`切换到 ${displayNameOf(account)}`}
+                  >
+                    <View
+                      style={[
+                        styles.avatar,
+                        { backgroundColor: isCurrent ? palette.avatarBg : palette.pageBg },
+                      ]}
+                    >
+                      {isBusy ? (
+                        <ActivityIndicator color={palette.accent} size="small" />
+                      ) : (
+                        <Text
+                          style={[
+                            styles.avatarText,
+                            font('700'),
+                            { color: isCurrent ? palette.avatarText : palette.primaryText },
+                          ]}
+                        >
+                          {getInitialChar(account.nickname || account.syncId || account.emailMasked, '?')}
+                        </Text>
+                      )}
+                    </View>
+
+                    <View style={styles.rowBody}>
+                      <View style={styles.nameLine}>
+                        <Text
+                          style={[profileType.rowTitle, font('500'), styles.name, { color: palette.primaryText }]}
+                          numberOfLines={1}
+                        >
+                          {account.nickname || account.syncId || '未命名账号'}
+                        </Text>
+                        {isCurrent ? (
+                          <View style={[styles.badge, { backgroundColor: palette.accentSoft }]}>
+                            <Text style={[styles.badgeText, font('600'), { color: palette.accent }]}>
+                              当前
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+                      <Text
+                        style={[profileType.caption, font('400'), { color: palette.secondaryText }]}
+                        numberOfLines={1}
+                      >
+                        {account.syncId ? `Sync ID: ${account.syncId}` : account.emailMasked || '—'}
+                      </Text>
+                      {lastUsed ? (
+                        <Text style={[profileType.tileSubtitle, font('400'), { color: palette.mutedText }]}>
+                          {lastUsed}
+                        </Text>
+                      ) : null}
+                    </View>
+
+                    {isCurrent ? (
+                      <SemanticIcon name="check" size={18} color={palette.accent} />
+                    ) : (
+                      <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+                    )}
+                  </Pressable>
+
+                  {!isCurrent ? (
+                    <Pressable
+                      style={({ pressed }) => [styles.removeBtn, pressed && styles.pressed]}
+                      onPress={() => handleForget(account)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`从本机移除 ${displayNameOf(account)}`}
+                    >
+                      <SemanticIcon name="close" size={16} color={palette.mutedText} />
+                    </Pressable>
+                  ) : null}
+                </View>
+              </View>
+            );
+          })}
+        </Group>
       )}
 
       <GroupTitle>添加</GroupTitle>
       <Group>
-        <TouchableOpacity
-          style={[styles.row, styles.addRow, { backgroundColor: colors.card }]}
+        <Pressable
+          style={({ pressed }) => [styles.addRow, pressed && styles.pressed]}
           onPress={handleAddAccount}
-          activeOpacity={0.6}
           accessibilityRole="button"
           accessibilityLabel="添加账号"
         >
-          <View style={[styles.avatar, { backgroundColor: colors.iconBackground }]}>
-            <Ionicons name="add" size={22} color="#FFFFFF" />
+          <View style={[styles.avatar, { backgroundColor: palette.accentSoft }]}>
+            <SemanticIcon name="add" size={20} color={palette.accent} />
           </View>
           <View style={styles.rowBody}>
-            <Text style={[styles.name, { color: colors.primary }]}>添加账号</Text>
-            <Text style={[styles.sub, { color: colors.textSecondary }]}>
+            <Text style={[profileType.rowTitle, font('500'), { color: palette.accent }]}>
+              添加账号
+            </Text>
+            <Text style={[profileType.caption, font('400'), { color: palette.secondaryText }]}>
               退出当前账号并前往登录页
             </Text>
           </View>
-          <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
-        </TouchableOpacity>
+          <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+        </Pressable>
       </Group>
     </SettingsPage>
   );
 }
 
 const styles = StyleSheet.create({
+  firstTitle: { marginTop: 4 },
+  rowWrap: { paddingHorizontal: 16 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 64,
-    paddingRight: 12,
+    minHeight: 70,
   },
-  rowFirst: { borderTopLeftRadius: 16, borderTopRightRadius: 16 },
-  rowLast: { borderBottomLeftRadius: 16, borderBottomRightRadius: 16 },
   rowMain: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 12,
-    paddingLeft: 16,
-    paddingRight: 8,
     gap: 12,
   },
   rowBody: { flex: 1, gap: 2 },
   nameLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  name: { fontSize: 16, fontWeight: '500', flexShrink: 1 },
-  sub: { fontSize: 13 },
-  meta: { fontSize: 11, opacity: 0.7 },
+  name: { flexShrink: 1 },
   avatar: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  avatarText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
-  badge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },
-  badgeText: { color: '#FFFFFF', fontSize: 10, fontWeight: '600' },
-  removeBtn: { padding: 8 },
+  avatarText: { fontSize: 16 },
+  badge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 8 },
+  badgeText: { fontSize: 11 },
+  removeBtn: { padding: 8, marginLeft: 4 },
   loadingRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 10,
-    minHeight: 64,
+    minHeight: 68,
     paddingHorizontal: 16,
   },
-  loadingText: { fontSize: 14 },
-  emptyBox: { alignItems: 'center', paddingVertical: 28, paddingHorizontal: 24, gap: 8 },
-  emptyTitle: { fontSize: 16, fontWeight: '600' },
-  emptyDesc: { fontSize: 13, textAlign: 'center', lineHeight: 19 },
-  addRow: { paddingLeft: 16, paddingVertical: 12, gap: 12 },
+  emptyBox: { alignItems: 'center', paddingVertical: 32, paddingHorizontal: 24, gap: 8 },
+  emptyDesc: { textAlign: 'center', lineHeight: 19 },
+  addRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    gap: 12,
+  },
+  pressed: { opacity: 0.68 },
 });
-// --- END OF FILE src/app/settings/accounts.tsx ---

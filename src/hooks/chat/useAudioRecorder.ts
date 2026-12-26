@@ -59,6 +59,7 @@ export interface AudioRecorderApi {
   startRecord: () => Promise<void>;
   stopAndSendRecord: () => void;
   cancelRecord: () => void;
+  stopRecordForTranscribe: () => Promise<string | null>;
   audioRecorder: ReturnType<typeof useExpoAudioRecorder>;
 }
 
@@ -72,6 +73,7 @@ export function useAudioRecorder({
   const [recordingDuration, setRecordingDuration] = useState(0);
 
   const recordStartTimeRef = useRef(0);
+  const recordSessionIdRef = useRef(0);
   const durationTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const recorder = useExpoAudioRecorder(AUDIO_OPTIONS);
 
@@ -119,6 +121,7 @@ export function useAudioRecorder({
   useEffect(() => () => clearDurationTimer(), [clearDurationTimer]);
 
   const startRecord = useCallback(async () => {
+    const sessionId = ++recordSessionIdRef.current;
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
       recordStartTimeRef.current = 0;
@@ -129,16 +132,21 @@ export function useAudioRecorder({
             await setAudioModeAsync(buildAudioMode(true));
             await new Promise((resolve) => setTimeout(resolve, 50));
           }
-        } catch (_) {}
+        } catch {}
       }
 
+      if (sessionId !== recordSessionIdRef.current) return;
+
       await recorder.prepareToRecordAsync();
+      if (sessionId !== recordSessionIdRef.current) return;
+
       recordStartTimeRef.current = Date.now();
       recorder.record();
 
       setIsRecording(true);
       startDurationTimer();
     } catch (e) {
+      if (sessionId !== recordSessionIdRef.current) return;
       console.warn('录音引擎启动失败:', e);
       recordStartTimeRef.current = 0;
       setIsRecording(false);
@@ -148,6 +156,7 @@ export function useAudioRecorder({
   }, [recorder, startDurationTimer, clearDurationTimer]);
 
   const stopAndSendRecord = useCallback(() => {
+    recordSessionIdRef.current += 1;
     try {
       if (!recordStartTimeRef.current) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
@@ -156,7 +165,7 @@ export function useAudioRecorder({
 
       try {
         recorder.stop();
-      } catch (_) {}
+      } catch {}
 
       const tempUri = recorder.uri;
       const durationSec = Math.round((Date.now() - recordStartTimeRef.current) / 1000);
@@ -231,14 +240,27 @@ export function useAudioRecorder({
   }, [recorder, user, targetId, saveAndSend, patchMessage, clearDurationTimer]);
 
   const cancelRecord = useCallback(() => {
+    recordSessionIdRef.current += 1;
     try {
       recorder.stop();
-    } catch (_) {}
+    } catch {}
     recordStartTimeRef.current = 0;
     setIsRecording(false);
     setRecordingDuration(0);
     clearDurationTimer();
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+  }, [recorder, clearDurationTimer]);
+
+  const stopRecordForTranscribe = useCallback(async (): Promise<string | null> => {
+    recordSessionIdRef.current += 1;
+    recordStartTimeRef.current = 0;
+    setIsRecording(false);
+    setRecordingDuration(0);
+    clearDurationTimer();
+    try {
+      await recorder.stop();
+    } catch {}
+    return recorder.uri ?? null;
   }, [recorder, clearDurationTimer]);
 
   return {
@@ -247,6 +269,7 @@ export function useAudioRecorder({
     startRecord,
     stopAndSendRecord,
     cancelRecord,
+    stopRecordForTranscribe,
     audioRecorder: recorder,
   };
 }

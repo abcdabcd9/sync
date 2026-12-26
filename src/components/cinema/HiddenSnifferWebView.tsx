@@ -1,5 +1,5 @@
 // --- START OF FILE src/components/cinema/HiddenSnifferWebView.tsx ---
-import React, { type ComponentProps, useRef, useCallback } from 'react';
+import React, { type ComponentProps, useRef, useCallback, useEffect } from 'react';
 import { View, StyleSheet } from 'react-native';
 import type { EpisodeItem } from '../../types/cinema';
 import { WebView } from 'react-native-webview';
@@ -35,9 +35,10 @@ const MOBILE_UA =
  */
 interface HiddenSnifferProps {
   url: string;
-  mode?: 'list' | 'switch';
+  mode?: 'list' | 'switch' | 'presniff';
   onMediaFound?: (url: string) => void;
   onEpisodeList?: (episodes: EpisodeItem[]) => void;
+  onTimeout?: () => void;
   onLog?: (message: string) => void;
   onReady?: () => void;
 }
@@ -60,9 +61,10 @@ interface SnifferMessage {
 
 export default function HiddenSnifferWebView({
   url,
-  mode = 'switch', // 'list' 只抓选集列表；'switch' 抓列表 + 嗅探 m3u8
+  mode = 'switch', // 'list' 只抓选集列表；'switch' 抓列表 + 嗅探 m3u8；'presniff' 后台静默预嗅探下一集
   onMediaFound,
   onEpisodeList,
+  onTimeout,
   onLog,
   onReady,
 }: HiddenSnifferProps) {
@@ -88,6 +90,13 @@ export default function HiddenSnifferWebView({
     const t = setTimeout(fn, delay);
     timersRef.current.push(t);
     return t;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      timersRef.current.forEach((t) => clearTimeout(t));
+      timersRef.current = [];
+    };
   }, []);
 
   const handleMessage = useCallback<NonNullable<WebViewHandlers['onMessage']>>(
@@ -166,28 +175,37 @@ export default function HiddenSnifferWebView({
       if (scheduledForLoadEndRef.current === loadEndCountRef.current) return;
       scheduledForLoadEndRef.current = loadEndCountRef.current;
 
-      // 📺 选集列表：页面 DOM 就绪后尽早抓（1.5s / 5s / 8s / 12s 多次，防容器延迟渲染）
-      [1500, 5000, 8000, 12000].forEach((delay) => {
-        schedule(() => {
-          if (episodeListRef.current) return;
-          webViewRef.current?.injectJavaScript(EPISODE_LIST_SCRIPT);
-        }, delay);
-      });
+      // 📺 选集列表：页面 DOM 就绪后尽早抓（presniff 仅预嗅探片源，跳过选集扫描以降低开销）
+      if (mode !== 'presniff') {
+        [1500, 5000, 8000, 12000].forEach((delay) => {
+          schedule(() => {
+            if (episodeListRef.current) return;
+            webViewRef.current?.injectJavaScript(EPISODE_LIST_SCRIPT);
+          }, delay);
+        });
+      }
 
-      // 兜底：8s 后诊断；15s 后手动嗅探（仅切集模式，列表模式无需嗅探 m3u8）
-      schedule(() => {
-        if (foundRef.current) return;
-        webViewRef.current?.injectJavaScript(DIAGNOSE_SCRIPT);
-      }, 8000);
-      if (mode === 'switch') {
+      // 阶梯式主动嗅探：不再死等 15 秒，2.5s / 5.5s / 9.5s / 14s 逐步检查，命中即停
+      if (mode === 'switch' || mode === 'presniff') {
+        [2500, 5500, 9500, 14000].forEach((delay) => {
+          schedule(() => {
+            if (foundRef.current) return;
+            log(`⏱ 阶梯手动嗅探 (${delay}ms)`);
+            webViewRef.current?.injectJavaScript(MANUAL_SNIFF_SCRIPT);
+          }, delay);
+        });
         schedule(() => {
           if (foundRef.current) return;
-          log('⏱ 兜底手动嗅探');
-          webViewRef.current?.injectJavaScript(MANUAL_SNIFF_SCRIPT);
-        }, 15000);
+          webViewRef.current?.injectJavaScript(DIAGNOSE_SCRIPT);
+        }, 8000);
+        schedule(() => {
+          if (foundRef.current) return;
+          log('⏱ 嗅探超时，释放隐藏 WebView');
+          onTimeout?.();
+        }, 22000);
       }
     },
-    [log, mode, onReady, schedule]
+    [log, mode, onReady, onTimeout, schedule]
   );
 
   const handleShouldStartLoad = useCallback<NonNullable<WebViewHandlers['onShouldStartLoadWithRequest']>>(

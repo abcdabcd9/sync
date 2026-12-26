@@ -2,7 +2,7 @@ import type { StyleProp, TextStyle, ViewStyle } from 'react-native';
 import { useState } from 'react';
 import { Animated, Pressable, StyleSheet, Text } from 'react-native';
 import { useAppTheme } from '../../context/ThemeContext';
-import { DURATION, SCALE } from '../../constants/motion';
+import { SPRING } from '../../constants/motion';
 import { haptic } from '../../constants/haptics';
 
 // 苹果风按钮：主色填充 / 描边 / 文字三种变体
@@ -30,9 +30,9 @@ export default function AppleButton({
   const [scale] = useState(() => new Animated.Value(1));
 
   const animateTo = (to: number) => {
-    Animated.timing(scale, {
+    Animated.spring(scale, {
       toValue: to,
-      duration: DURATION.instant,
+      ...(to < 1 ? { damping: 16, stiffness: 280, mass: 0.78 } : SPRING.snap),
       useNativeDriver: true,
     }).start();
   };
@@ -54,8 +54,8 @@ export default function AppleButton({
   return (
     <Pressable
       onPress={handlePress}
-      onPressIn={() => animateTo(SCALE.pressIn)}
-      onPressOut={() => animateTo(SCALE.pressOut)}
+      onPressIn={() => animateTo(0.94)}
+      onPressOut={() => animateTo(1)}
       disabled={disabled}
       accessibilityRole="button"
       accessibilityLabel={title}

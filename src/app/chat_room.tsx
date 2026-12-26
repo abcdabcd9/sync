@@ -2,11 +2,13 @@
 import type { ChatRoomParams } from '../types/navigation';
 import type { ProfilesRow } from '../types/database';
 import React, { useState, useEffect } from 'react';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useAppTheme } from '../context/ThemeContext';
+import { StatusBar } from 'expo-status-bar';
 import { supabase } from '../services/supabase';
 import ChatRoomInner from '../components/ChatRoomInner';
+import { chatColors } from '../components/chat/chatDesign';
 
 // 🔒 无效标题黑名单：空 / 纯数字 / 通用占位词，一律视为「需要自我修复」
 const INVALID_TITLE_TOKENS = new Set(['聊天', '新消息', 'TA', 'ta', 'Ta', '未知用户', '用户', 'undefined', 'null']);
@@ -32,22 +34,18 @@ const pickDisplayName = (row: Pick<ProfilesRow, 'nickname' | 'username'> | null)
 };
 
 export default function ChatRoomScreen() {
-  const { colors: palette } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const chatTheme = isDark ? chatColors.dark : chatColors.light;
   const router = useRouter();
-  const { targetId, targetName } = useLocalSearchParams<Partial<ChatRoomParams>>();
+  const { targetId, targetName, locLat, locLng, locLabel } = useLocalSearchParams<
+    Partial<ChatRoomParams> & { locLat?: string; locLng?: string; locLabel?: string }
+  >();
 
   // 标题自我修复：路由参数无效时，按 targetId 反查 profiles 拿真实昵称
-  const [resolvedName, setResolvedName] = useState(() => (isInvalidTitle(targetName) ? '' : targetName));
+  const [fetchedTitle, setFetchedTitle] = useState<{ id: string; name: string } | null>(null);
 
   useEffect(() => {
-    // 路由参数变化时先同步一次（有效则直接用）
-    if (!isInvalidTitle(targetName)) {
-      setResolvedName(targetName);
-      return undefined;
-    }
-
-    if (!targetId) {
-      setResolvedName('');
+    if (!isInvalidTitle(targetName) || !targetId) {
       return undefined;
     }
 
@@ -62,30 +60,41 @@ export default function ChatRoomScreen() {
 
         if (cancelled) return;
         if (error || !data) {
-          setResolvedName('');
+          setFetchedTitle({ id: targetId, name: '' });
           return;
         }
-        setResolvedName(pickDisplayName(data) || '');
+        setFetchedTitle({ id: targetId, name: pickDisplayName(data) || '' });
       } catch {
-        if (!cancelled) setResolvedName('');
+        if (!cancelled) setFetchedTitle({ id: targetId, name: '' });
       }
     })();
 
     return () => { cancelled = true; };
   }, [targetId, targetName]);
 
-  // 最终展示名：修复成功用真实昵称，否则用中性占位（绝不显示「聊天」或数字）
+  // 最终展示名：参数有效直接用参数，否则用异步反查结果，仍为空则用中性占位
+  const resolvedName = !isInvalidTitle(targetName)
+    ? targetName!
+    : fetchedTitle && fetchedTitle.id === targetId
+      ? fetchedTitle.name
+      : '';
   const displayName = resolvedName || '好友';
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: palette.background }} edges={['top']}>
+    <View style={{ flex: 1, backgroundColor: chatTheme.pageBg }}>
+      <StatusBar style={isDark ? 'light' : 'dark'} />
       <ChatRoomInner
         targetId={targetId!}
         targetName={displayName}
         isTabletMode={false}
+        pendingLocation={
+          locLat && locLng
+            ? { lat: locLat, lng: locLng, label: locLabel || `${locLat}, ${locLng}` }
+            : null
+        }
         onBack={() => router.back()}
       />
-    </SafeAreaView>
+    </View>
   );
 }
 // --- END OF FILE src/app/chat_room.tsx ---

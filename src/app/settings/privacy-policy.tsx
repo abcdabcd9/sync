@@ -1,14 +1,15 @@
-// --- START OF FILE src/app/settings/privacy-policy.tsx ---
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from '../../context/ThemeContext';
 import SettingsPage from '../../components/settings/SettingsPage';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
+import { profileColors, profileType } from '../../components/profile/profileDesign';
 
 // 🔒 安全审计 #29：隐私政策与数据使用说明（健康数据 + 聊天信息的合规使用）
 const PRIVACY_SECTIONS = [
   {
     title: '我们收集哪些数据',
-    body: '· 账号信息：邮箱、昵称、Sync ID\n· 健康数据：饮水目标、三餐打卡记录、连续打卡天数\n· 聊天数据：文字、语音、图片、视频消息及发送时间\n· 设备信息：推送令牌（仅用于消息通知）',
+    body: '账号信息：邮箱、昵称、Sync ID\n健康数据：饮水目标、三餐打卡记录、连续打卡天数\n聊天数据：文字、语音、图片、视频消息及发送时间\n设备信息：推送令牌（仅用于消息通知）',
   },
   {
     title: '健康数据如何使用',
@@ -20,7 +21,7 @@ const PRIVACY_SECTIONS = [
   },
   {
     title: '数据存储与保留',
-    body: '数据存储于 Supabase 云端数据库。你随时可以在「账号安全」中注销账号，注销后所有聊天记录、图片、健康数据及好友关系将被永久删除且不可恢复。',
+    body: '数据存储于 Supabase 云端数据库。你随时可以在「账户与安全」中注销账号，注销后所有聊天记录、图片、健康数据及好友关系将被永久删除且不可恢复。',
   },
   {
     title: '你的权利',
@@ -29,41 +30,39 @@ const PRIVACY_SECTIONS = [
 ];
 
 export default function PrivacyPolicyScreen() {
-  const { colors } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
+  const font = useSharedTypography();
 
   return (
-    <SettingsPage title="隐私政策与数据使用说明">
-      <Text style={[styles.intro, { color: colors.textSecondary }]}>
+    <SettingsPage
+      title="隐私政策与数据使用"
+      footer={'最后更新：2026 年 10 月\n如对本说明有任何疑问，可通过「个人资料」页面联系我们。'}
+    >
+      <Text style={[profileType.caption, font('400'), styles.intro, { color: palette.secondaryText }]}>
         我们深知个人信息对你的重要性，并会尽全力保护你的个人信息安全。本说明将帮助你了解我们如何收集、使用、存储与保护你的信息。
       </Text>
 
       {PRIVACY_SECTIONS.map((section) => (
         <View
           key={section.title}
-          style={[styles.card, { backgroundColor: colors.card, borderColor: colors.cardBorder }]}
+          style={[styles.card, { backgroundColor: palette.cardBg }]}
         >
-          <View style={styles.cardHeader}>
-            <View style={[styles.dot, { backgroundColor: '#34C759' }]} />
-            <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>{section.title}</Text>
-          </View>
-          <Text style={[styles.cardBody, { color: colors.textSecondary }]}>{section.body}</Text>
+          <Text style={[profileType.rowTitle, font('600'), styles.cardTitle, { color: palette.primaryText }]}>
+            {section.title}
+          </Text>
+          <Text style={[profileType.caption, font('400'), styles.cardBody, { color: palette.secondaryText }]}>
+            {section.body}
+          </Text>
         </View>
       ))}
-
-      <Text style={[styles.footer, { color: colors.textSecondary }]}>
-        最后更新：2026 年 10 月{'\n'}如对本说明有任何疑问，可通过「个人资料」页面联系我们。
-      </Text>
     </SettingsPage>
   );
 }
 
 const styles = StyleSheet.create({
-  intro: { fontSize: 13, lineHeight: 20, marginBottom: 16, paddingHorizontal: 4 },
-  card: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, padding: 16, marginBottom: 12 },
-  cardHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
-  dot: { width: 6, height: 6, borderRadius: 3, marginRight: 8 },
-  cardTitle: { fontSize: 15, fontWeight: '600' },
-  cardBody: { fontSize: 13, lineHeight: 21 },
-  footer: { fontSize: 12, lineHeight: 18, textAlign: 'center', marginTop: 8, marginBottom: 40, paddingHorizontal: 8 },
+  intro: { lineHeight: 20, marginBottom: 16, paddingHorizontal: 4 },
+  card: { borderRadius: 18, padding: 18, marginBottom: 12 },
+  cardTitle: { marginBottom: 8 },
+  cardBody: { lineHeight: 21 },
 });
-// --- END OF FILE src/app/settings/privacy-policy.tsx ---

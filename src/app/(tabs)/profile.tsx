@@ -1,97 +1,348 @@
-// --- START OF FILE src/app/(tabs)/profile.tsx ---
-import React from 'react';
-import {
-  View, Text, StyleSheet, TouchableOpacity,
-  ScrollView, ActivityIndicator, useWindowDimensions
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
-import { useRouter, useFocusEffect } from 'expo-router';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as ImagePicker from 'expo-image-picker';
+import { File, Paths } from 'expo-file-system';
+import { useFocusEffect, useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
-import { SIZES, TYPOGRAPHY } from '../../constants/theme';
 import { useAuth } from '../../hooks/useAuth';
+import { useOwnerKey } from '../../hooks/useOwnerKey';
 import { useProfileCache } from '../../hooks/profile/useProfileCache';
+import { useHealthData } from '../../hooks/useHealthData';
+import { useChatFavorites } from '../../hooks/chat/useChatFavorites';
+import { useWatchHistory } from '../../hooks/browser/useWatchHistory';
+import { haptic } from '../../constants/haptics';
+import { supabase } from '../../services/supabase';
+import ProfileMainView from '../../components/profile/ProfileMainView';
+import AppleSpringModal from '../../components/ui/AppleSpringModal';
+import GlassSurface from '../../components/ui/GlassSurface';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
+import { profileColors } from '../../components/profile/profileDesign';
 
+/**
+ * 「我的」主页（Figma `08 · 个人中心` — `385:19076` / `416:5802` / `427:3921` / `427:4099`）：
+ * 完整接入实时用户资料（Cache-First）、搭子关系、好友数、观影记录数、收藏数与全部快捷入口。
+ * 性能优化：不再重复挂载整套 useChatList（避免与聊天页并发订阅 Realtime 及重复拉全量消息），
+ * 改为仅读取本地好友缓存 + 聚焦时单次 head count 计数查询。
+ */
 export default function ProfileScreen() {
-  const { colors: palette } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
+  const font = useSharedTypography();
   const router = useRouter();
-  const { user } = useAuth()!; // Tabs are mounted inside AuthProvider.
-  const { width } = useWindowDimensions(); // 🍎 引入屏幕宽度检测
+  const { user } = useAuth()!;
+  const { ownerKey } = useOwnerKey();
 
-  // 👤 Cache-First：第 0 帧读本地缓存秒开，云端失败只降级、绝不清空
   const { profile, loading: loadingProfile, refresh } = useProfileCache(user);
+  const health = useHealthData();
+  const { count: favoritesCount } = useChatFavorites(user);
+  const { watchList } = useWatchHistory(user?.id);
 
-  // 每次回到「我的」页时静默刷新云端（缓存已在第 0 帧渲染，不会闪白/转圈）
+  const [localAvatarUri, setLocalAvatarUri] = useState<string | null>(null);
+  const [localCoverUri, setLocalCoverUri] = useState<string | null>(null);
+  const [coverSheetOpen, setCoverSheetOpen] = useState(false);
+  const [friendsCountState, setFriendsCountState] = useState<{
+    ownerKey: string;
+    count: number;
+  }>({ ownerKey, count: 0 });
+
+  const [partnerInfo, setPartnerInfo] = useState<{
+    ownerKey: string;
+    partnerId: string;
+    name: string;
+  } | null>(null);
+
+  const partnerId = health?.partnerId ?? profile?.bound_partner_id ?? null;
+
+  const refreshFriendsCount = useCallback(async () => {
+    const uid = user?.id;
+    const ownerSnapshot = ownerKey;
+    if (!uid) return;
+    try {
+      const raw = await AsyncStorage.getItem(`@friends_list_${uid}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setFriendsCountState({ ownerKey: ownerSnapshot, count: parsed.length });
+        }
+      }
+    } catch {
+      // 本地缓存缺失时继续走轻量云端 count
+    }
+    try {
+      const { count } = await supabase!
+        .from('friends')
+        .select('*', { count: 'exact', head: true })
+        .eq('user_id', uid);
+      if (typeof count === 'number') {
+        setFriendsCountState({ ownerKey: ownerSnapshot, count });
+      }
+    } catch {
+      // 离线保留缓存计数
+    }
+  }, [user?.id, ownerKey]);
+
+  const userId = user?.id ?? null;
+  const lastCloudRefreshAtRef = useRef(0);
+
   useFocusEffect(
-    React.useCallback(() => {
-      refresh();
-    }, [refresh])
+    useCallback(() => {
+      // 将聚焦后的本地读取与云端计数延后一帧执行，并对云端拉取做 15s 节流，
+      // 保证切入「我的」Tab 首帧 0ms 瞬时响应，不再被网络/存储并发重渲染拖慢一拍。
+      let cancelled = false;
+      const frame = requestAnimationFrame(() => {
+        if (cancelled) return;
+        const now = Date.now();
+        if (now - lastCloudRefreshAtRef.current > 15000) {
+          lastCloudRefreshAtRef.current = now;
+          refresh();
+          refreshFriendsCount();
+        }
+        if (userId) {
+          AsyncStorage.getItem(`@profile_avatar_${userId}`)
+            .then((uri) => {
+              if (!cancelled) setLocalAvatarUri(uri || null);
+            })
+            .catch(() => {});
+          AsyncStorage.getItem(`@profile_cover_${userId}`)
+            .then((uri) => {
+              if (!cancelled) setLocalCoverUri(uri || null);
+            })
+            .catch(() => {});
+        } else {
+          setLocalAvatarUri(null);
+          setLocalCoverUri(null);
+        }
+      });
+      return () => {
+        cancelled = true;
+        cancelAnimationFrame(frame);
+      };
+    }, [refresh, refreshFriendsCount, userId]),
   );
 
-  const handleAuthAction = () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    if (!user) router.push('/auth'); else router.push('/account_info');
+  useEffect(() => {
+    if (!user?.id || !partnerId) return undefined;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data } = await supabase!
+          .from('profiles')
+          .select('nickname, username')
+          .eq('id', partnerId)
+          .maybeSingle();
+        if (cancelled) return;
+        const resolved = (data?.nickname || data?.username || '').trim();
+        if (resolved) {
+          setPartnerInfo({ ownerKey, partnerId, name: resolved });
+        }
+      } catch {
+        // 离线保留缓存名称，静默降级
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, partnerId, ownerKey]);
+
+  const resolvedPartnerName =
+    partnerInfo && partnerInfo.ownerKey === ownerKey && partnerInfo.partnerId === partnerId
+      ? partnerInfo.name
+      : profile?.bound_partner_nickname || null;
+
+  const friendsCount = friendsCountState.ownerKey === ownerKey ? friendsCountState.count : 0;
+
+  const isSignedIn = Boolean(user);
+  const nickname = isSignedIn ? profile?.nickname || '我的昵称' : '本地账户';
+  const syncIdText = isSignedIn
+    ? `Sync ID: ${profile?.sync_id || '加载中...'}`
+    : '点击连接云端账号';
+  const bioText = isSignedIn
+    ? health?.motto || '记录生活中的每一个瞬间。'
+    : '登录后同步健康打卡、影院与聊天记录。';
+
+  const partnerBound = Boolean(isSignedIn && partnerId);
+  const partnerSubtitle = partnerBound
+    ? resolvedPartnerName
+      ? `已与 ${resolvedPartnerName} 绑定`
+      : '已建立搭子关系'
+    : '邀请好友建立搭子关系';
+
+  const handlePickCoverImage = useCallback(async () => {
+    if (!userId) return;
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('需要相册权限', '请在系统设置中允许访问相册以更换背景图片。');
+        return;
+      }
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [16, 9],
+        quality: 0.82,
+      });
+      if (res.canceled || !res.assets?.[0]?.uri) return;
+      let savedUri = res.assets[0].uri;
+      try {
+        const dest = new File(Paths.document, `profile_cover_${userId}_${Date.now()}.jpg`);
+        new File(savedUri).copy(dest);
+        savedUri = dest.uri;
+      } catch {
+        // 沙盒拷贝失败时回退原 URI
+      }
+      setLocalCoverUri(savedUri);
+      await AsyncStorage.setItem(`@profile_cover_${userId}`, savedUri);
+      haptic.success();
+    } catch {
+      Alert.alert('更换失败', '请稍后重试选择图片。');
+    }
+  }, [userId]);
+
+  const handleEditCover = () => {
+    haptic.light();
+    if (!userId) {
+      router.push('/auth');
+      return;
+    }
+    setCoverSheetOpen(true);
   };
 
-  // 与其他设置入口保持一致的跳转方式：轻触感 + 统一 activeOpacity
+  const handleEditProfile = () => {
+    haptic.medium();
+    if (!user) router.push('/auth');
+    else router.push('/account_info');
+  };
+
   const handleOpenSettings = () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    haptic.light();
     router.push('/settings');
   };
 
   return (
-    <View style={[styles.container, { backgroundColor: palette.background }]}>
-      <SafeAreaView style={styles.safe} edges={['top']}>
-        <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-          
-          {/* 🍎 平板自适应核心：像 iPadOS 一样约束设置页面的最大宽度 */}
-          <View style={[styles.contentWrapper, { maxWidth: width >= 768 ? 680 : '100%' }]}>
-            
-            <View style={styles.header}><Text style={[styles.largeTitle, { color: palette.textPrimary }]}>我的</Text></View>
-            
-            <TouchableOpacity style={[styles.profileCard, { backgroundColor: palette.card, borderColor: palette.cardBorder, borderWidth: 1 }]} activeOpacity={0.7} onPress={handleAuthAction}>
-              <View style={[styles.avatarPlaceholder, { backgroundColor: user ? palette.primary : palette.separator }]}>
-                {loadingProfile ? (
-                  <ActivityIndicator color="#FFFFFF" />
-                ) : (
-                  <Text style={{ color: '#FFFFFF', fontSize: 24, fontWeight: '700' }}>
-                    {profile ? (profile.nickname || profile.sync_id)!.substring(0, 2).toUpperCase() : <Ionicons name="person" size={32} color="#FFFFFF" />}
-                  </Text>
-                )}
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.profileName, { color: palette.textPrimary }]} numberOfLines={1}>{user ? (profile?.nickname || '加载中...') : '本地账户'}</Text>
-                <Text style={[styles.profileSub, { color: palette.textSecondary }]}>{user ? `ID: ${profile?.sync_id || '加载中...'}` : '点击连接云端账号'}</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={20} color={palette.textSecondary} style={{ marginRight: 8 }} />
-            </TouchableOpacity>
-            
-            <View style={styles.section}>
-              <View style={[styles.listContainer, { backgroundColor: palette.card, borderColor: palette.cardBorder, borderWidth: 1 }]}>
-                <TouchableOpacity style={styles.menuItem} onPress={handleOpenSettings} activeOpacity={0.6}>
-                  <View style={styles.menuLeft}><View style={[styles.iconBox, { backgroundColor: palette.iconBackground }]}><Ionicons name="settings" size={16} color="#FFFFFF" /></View><Text style={[styles.menuTitle, { color: palette.textPrimary }]}>通用设置</Text></View>
-                  <Ionicons name="chevron-forward" size={18} color={palette.textSecondary} />
-                </TouchableOpacity>
-              </View>
-            </View>
+    <>
+      <ProfileMainView
+        dark={isDark}
+        isSignedIn={isSignedIn}
+        loadingProfile={loadingProfile}
+        avatarUrl={isSignedIn ? (localAvatarUri || profile?.avatar_url || null) : null}
+        coverUrl={isSignedIn ? localCoverUri : null}
+        nickname={nickname}
+        syncIdText={syncIdText}
+        bioText={bioText}
+        friendsCount={isSignedIn ? friendsCount : 0}
+        watchHistoryCount={watchList.length}
+        favoritesCount={isSignedIn ? favoritesCount : 0}
+        partnerBound={partnerBound}
+        partnerName={resolvedPartnerName}
+        partnerSubtitle={partnerSubtitle}
+        onEditProfile={handleEditProfile}
+        onEditCover={handleEditCover}
+        onOpenFriends={() => {
+          haptic.light();
+          router.push('/chat/contacts');
+        }}
+        onOpenWatchHistory={() => {
+          haptic.light();
+          router.push('/browser/watch-history');
+        }}
+        onOpenFavorites={() => {
+          haptic.light();
+          router.push('/chat/favorites');
+        }}
+        onOpenPartnerSpace={() => {
+          haptic.light();
+          if (!user) router.push('/auth');
+          else router.push('/bind_partner');
+        }}
+        onOpenMoments={() => {
+          haptic.light();
+          router.push('/moments');
+        }}
+        onOpenHealth={() => {
+          haptic.light();
+          router.push('/health');
+        }}
+        onOpenSettings={handleOpenSettings}
+      />
 
-            <View style={{ alignItems: 'center', marginTop: 40, marginBottom: 20 }}>
-              <Text style={{ color: palette.textSecondary, fontSize: 12, fontWeight: '500', textAlign: 'center' }}>Sync App v1.1.0</Text>
-              <Text style={{ color: palette.textSecondary, fontSize: 12, fontWeight: '500', textAlign: 'center' }}>© 2026 abcdabcd9</Text>
-            </View>
-
+      <AppleSpringModal
+        visible={coverSheetOpen}
+        variant="sheet"
+        onClose={() => setCoverSheetOpen(false)}
+      >
+        <GlassSurface dark={isDark} radius={26} style={styles.coverSheetCard}>
+          <Text style={[styles.coverSheetTitle, font('700'), { color: palette.primaryText }]}>
+            更换主页背景
+          </Text>
+          <Text style={[styles.coverSheetSub, font('400'), { color: palette.secondaryText }]}>
+            从相册选择一张图片作为个人主页顶部背景。
+          </Text>
+          <View style={styles.coverSheetActions}>
+            <Pressable
+              onPress={() => setCoverSheetOpen(false)}
+              style={({ pressed }) => [styles.coverSheetBtn, pressed && styles.pressed]}
+            >
+              <Text style={[styles.coverSheetBtnText, font('500'), { color: palette.primaryText }]}>
+                取消
+              </Text>
+            </Pressable>
+            {localCoverUri ? (
+              <Pressable
+                onPress={() => {
+                  setCoverSheetOpen(false);
+                  if (userId) {
+                    setLocalCoverUri(null);
+                    AsyncStorage.removeItem(`@profile_cover_${userId}`).catch(() => {});
+                    haptic.light();
+                  }
+                }}
+                style={({ pressed }) => [styles.coverSheetBtn, pressed && styles.pressed]}
+              >
+                <Text style={[styles.coverSheetBtnText, font('500'), { color: palette.danger }]}>
+                  恢复默认
+                </Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              onPress={() => {
+                setCoverSheetOpen(false);
+                void handlePickCoverImage();
+              }}
+              style={({ pressed }) => [styles.coverSheetBtn, pressed && styles.pressed]}
+            >
+              <Text style={[styles.coverSheetBtnText, font('600'), { color: palette.accent }]}>
+                选择照片
+              </Text>
+            </Pressable>
           </View>
-        </ScrollView>
-      </SafeAreaView>
-    </View>
+        </GlassSurface>
+      </AppleSpringModal>
+    </>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 }, safe: { flex: 1 }, scroll: { paddingBottom: 140 }, 
-  contentWrapper: { width: '100%', alignSelf: 'center' }, // 🍎 新增自适应包裹层
-  header: { paddingHorizontal: SIZES.padding, paddingTop: 24, paddingBottom: 16 }, largeTitle: TYPOGRAPHY.largeTitle, profileCard: { flexDirection: 'row', alignItems: 'center', marginHorizontal: SIZES.padding, padding: 18, borderRadius: SIZES.radiusCard, marginBottom: 32 }, avatarPlaceholder: { width: 64, height: 64, borderRadius: 32, justifyContent: 'center', alignItems: 'center', marginRight: 16 }, profileName: { fontSize: 22, fontWeight: '700', marginBottom: 4 }, profileSub: { fontSize: 13, fontWeight: '400' }, section: { paddingHorizontal: SIZES.padding }, listContainer: { borderRadius: SIZES.radiusList, overflow: 'hidden' }, menuItem: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 14, paddingHorizontal: 16, minHeight: 52 }, menuLeft: { flexDirection: 'row', alignItems: 'center', gap: 14 }, iconBox: { width: 30, height: 30, borderRadius: 8, justifyContent: 'center', alignItems: 'center' }, menuTitle: { fontSize: 17, fontWeight: '500' }
+  coverSheetCard: {
+    paddingHorizontal: 22,
+    paddingTop: 22,
+    paddingBottom: 18,
+  },
+  coverSheetTitle: { fontSize: 18, textAlign: 'center', marginBottom: 6 },
+  coverSheetSub: { fontSize: 14, textAlign: 'center', marginBottom: 20, lineHeight: 20 },
+  coverSheetActions: {
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+    gap: 12,
+  },
+  coverSheetBtn: {
+    flex: 1,
+    height: 44,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  coverSheetBtnText: { fontSize: 16 },
+  pressed: { opacity: 0.68 },
 });
-// --- END OF FILE src/app/(tabs)/profile.tsx ---s

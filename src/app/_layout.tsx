@@ -2,7 +2,7 @@
 import type { AuthContextValue } from '../types/auth';
 import type { ThemeColors } from '../types/settings';
 import React, { useEffect } from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text, StyleSheet, Platform } from 'react-native';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { HealthProvider, useHealthData } from '../hooks/useHealthData';
 import { CinemaProvider } from '../hooks/useCinema';
@@ -10,6 +10,7 @@ import { BrowserSessionProvider } from '../context/BrowserSessionContext';
 import { AuthProvider, useAuth } from '../hooks/useAuth';
 import { ThemeProvider, useAppTheme } from '../context/ThemeContext';
 import FloatingPlayer from '../components/FloatingPlayer';
+import { claimCinemaOrientation } from '../components/cinema/cinemaOrientation';
 import { usePushNotifications } from '../hooks/usePushNotifications';
 import { isSupabaseConfigured, supabaseConfigErrors } from '../services/supabase';
 
@@ -73,6 +74,9 @@ function RootNavigation() {
 
   usePushNotifications();
 
+  // 全局基线放开横竖屏自适应（ALL_BUT_UPSIDE_DOWN），避免离开影院后全软件被强制锁死竖屏
+  useEffect(() => claimCinemaOrientation('adaptive'), []);
+
   const currentRoute = segments[0];
   const isPublicRoute = PUBLIC_ROUTES.has(currentRoute);
 
@@ -112,17 +116,29 @@ function RootNavigation() {
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
-      <Stack screenOptions={{ headerShown: false, gestureEnabled: true, gestureDirection: 'horizontal', contentStyle: { backgroundColor: 'transparent' } }}>
-        <Stack.Screen name="(tabs)" options={{ animation: 'fade' }} />
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          gestureEnabled: true,
+          gestureDirection: 'horizontal',
+          // iOS 保留系统原生贝塞尔推拉与跟手右滑（不人为压缩时长）；Android 使用 280ms ios_from_right，
+          // 搭配不透明页面底色，彻底消除淡入淡出造成的「减弱动态效果」错觉。
+          animation: Platform.OS === 'android' ? 'ios_from_right' : 'default',
+          ...(Platform.OS === 'android' ? { animationDuration: 280 } : {}),
+          contentStyle: { backgroundColor: palette.background },
+        }}
+      >
+        <Stack.Screen name="(tabs)" options={{ animation: 'none' }} />
         <Stack.Screen name="auth" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
         {/* settings 及其子路由（settings/notifications 等）统一走 Stack 默认动画，保证一级/二级跳转观感一致 */}
         <Stack.Screen name="settings" />
-        {/* 浏览器（阶段 5 拆分）：主页 + 历史 + 书签 + 视频观看历史（V1） */}
-        <Stack.Screen name="browser/index" options={{ animation: 'slide_from_bottom' }} />
+        {/* 浏览器（阶段 5 拆分）：从容底部滑入（360ms），不再过于突兀 */}
+        <Stack.Screen name="browser/index" options={{ animation: 'slide_from_bottom', animationDuration: 360 }} />
         <Stack.Screen name="browser/history" />
         <Stack.Screen name="browser/bookmarks" />
         <Stack.Screen name="browser/watch-history" />
-        <Stack.Screen name="cinema" options={{ animation: 'slide_from_bottom' }} />
+        <Stack.Screen name="cinema" options={{ animation: 'slide_from_bottom', animationDuration: 360 }} />
+        <Stack.Screen name="cinema-downloads" />
       </Stack>
       <FloatingPlayer />
     </View>

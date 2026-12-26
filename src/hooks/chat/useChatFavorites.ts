@@ -71,6 +71,8 @@ export interface ChatFavoritesApi {
   isFavorited: (msgId: string | null | undefined) => boolean;
   addFavorite: (msg: FavoriteSourceMessage | null | undefined, meta?: FavoriteMeta) => boolean;
   removeFavorite: (favId: string | null | undefined) => void;
+  removeMany: (favIds: readonly string[]) => FavoriteItem[];
+  restoreFavorites: (restored: readonly FavoriteItem[]) => void;
   clearFavorites: () => void;
 }
 
@@ -188,6 +190,34 @@ export function useChatFavorites(user: ChatFavoritesUser | null | undefined): Ch
     [update]
   );
 
+  const removeMany = useCallback(
+    (favIds: readonly string[]): FavoriteItem[] => {
+      if (!favIds.length) return [];
+      const idSet = new Set(favIds);
+      let removed: FavoriteItem[] = [];
+      update((prev) => {
+        removed = prev.filter((it) => idSet.has(it.id));
+        if (removed.length === 0) return prev;
+        return prev.filter((it) => !idSet.has(it.id));
+      });
+      return removed;
+    },
+    [update]
+  );
+
+  const restoreFavorites = useCallback(
+    (restored: readonly FavoriteItem[]) => {
+      if (!restored.length) return;
+      update((prev) => {
+        const existingIds = new Set(prev.map((it) => it.id));
+        const fresh = restored.filter((it) => !existingIds.has(it.id));
+        if (fresh.length === 0) return prev;
+        return [...fresh, ...prev].sort((a, b) => b.savedAt - a.savedAt);
+      });
+    },
+    [update]
+  );
+
   const clearFavorites = useCallback(() => {
     update((prev) => (prev.length === 0 ? prev : []));
   }, [update]);
@@ -202,9 +232,11 @@ export function useChatFavorites(user: ChatFavoritesUser | null | undefined): Ch
       isFavorited: (msgId) => items.some((it) => it.msgId === msgId),
       addFavorite,
       removeFavorite,
+      removeMany,
+      restoreFavorites,
       clearFavorites,
     };
-  }, [loaded, state.items, addFavorite, removeFavorite, clearFavorites]);
+  }, [loaded, state.items, addFavorite, removeFavorite, removeMany, restoreFavorites, clearFavorites]);
 
   return api;
 }

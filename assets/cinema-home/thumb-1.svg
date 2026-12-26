@@ -1,0 +1,17 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="110" height="68" viewBox="0 0 110 68" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Editable placeholder artwork" clip-path="url(#clip0_0_105)">
+<path id="Vector" d="M110 0H0V68H110V0Z" fill="url(#paint0_linear_0_105)"/>
+<path id="Vector_2" opacity="0.09" d="M82.6571 25.5C87.3437 25.5 91.1429 21.39 91.1429 16.32C91.1429 11.25 87.3437 7.14 82.6571 7.14C77.9706 7.14 74.1714 11.25 74.1714 16.32C74.1714 21.39 77.9706 25.5 82.6571 25.5Z" fill="white"/>
+<path id="Vector_3" opacity="0.65" d="M0 50.32L23.8857 24.48L49.9714 46.58L81.0857 13.26L110 42.84V68H0V50.32Z" fill="#222E39"/>
+<path id="Vector_4" opacity="0.62" d="M0 58.82L32.0571 44.2L59.0857 59.84L85.4857 37.06L110 52.36V68H0V58.82Z" fill="#131C25"/>
+</g>
+<defs>
+<linearGradient id="paint0_linear_0_105" x1="0" y1="0" x2="60.8276" y2="98.3975" gradientUnits="userSpaceOnUse">
+<stop stop-color="#506274"/>
+<stop offset="1" stop-color="#1B2531"/>
+</linearGradient>
+<clipPath id="clip0_0_105">
+<rect width="110" height="68" fill="white"/>
+</clipPath>
+</defs>
+</svg>

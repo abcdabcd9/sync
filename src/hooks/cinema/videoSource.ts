@@ -12,6 +12,8 @@
 //   · http(s) url → { uri, headers: { 'User-Agent': MOBILE_UA, [Referer], [Origin] } }
 //   · referer 非 http(s) → 不附加 Referer / Origin
 
+import type { ContentType, VideoSourceObject } from 'expo-video';
+
 /**
  * iOS 防盗链修复用的移动端 UA。
  *
@@ -25,15 +27,6 @@ export const MOBILE_UA =
 
 /**
  * 随视频请求发送的头部集合。
- *
- * 索引签名必须为 `string`（而非 `string | undefined`），才能与 expo-video
- * `VideoSourceObject.headers?: Record<string, string>` 结构兼容。
- * `Referer` / `Origin` 为可选属性：仅在 referer 为 http(s) 时写入，
- * 因此运行时对象上「不存在该键」而非「键值为 undefined」——与迁移前一致。
- *
- * 注：可选键与 `string` 索引签名在 TS 下天然冲突（可选键隐含 undefined），
- * 故此处不声明可选键，统一由索引签名表达；构造处用 `as` 断言收窄，
- * 不改变运行时形态（迁移前为普通对象字面量）。
  */
 export interface VideoSourceHeaders {
   'User-Agent': string;
@@ -46,14 +39,34 @@ export interface VideoSourceResult {
   headers: VideoSourceHeaders;
 }
 
+/** 结合平台与格式推断后的增强播放源对象（供原生播放器稳定缓冲与缓存使用）。 */
+export interface PlaybackSourceResult extends VideoSourceResult {
+  contentType?: ContentType;
+  useCaching?: boolean;
+}
+
+const HLS_URL_RE = /(?:\.m3u8(?:[?#]|$)|[/?&=]m3u8(?:[/?&#=]|$))/i;
+const PROGRESSIVE_URL_RE = /\.(?:mp4|mov|m4v|webm|mkv)(?:[?#]|$)/i;
+
 /**
- * 构造带防盗链头部的播放源。
- *
- * 说明：expo-video 的 `VideoSourceObject.headers` 会把头部随「视频请求」一起发送
- * （官方文档：Only for Android/iOS — Specifies headers sent with the video request）。
- * 这里附加 Referer（剧集播放页）+ 移动 UA + Origin，绕过常见 CDN 的防盗链校验。
- * 注：Cookie 需要原生 CookieManager（@react-native-cookies/cookies）才能读取，
- * 本项目未安装该原生依赖，故不注入 Cookie，避免引入需重新构建的依赖。
+ * 判断媒体链接是否为本地文件路径（`file://` / `content://` / `ph://` / 绝对路径）。
+ */
+export function isLocalMediaUri(url: string | null | undefined): boolean {
+  if (!url) return false;
+  return !/^https?:/i.test(url.trim());
+}
+
+/**
+ * 推断远程视频源的 ContentType，避免无后缀 HLS 链接被误判为 progressive。
+ */
+export function inferVideoContentType(url: string): ContentType {
+  if (HLS_URL_RE.test(url)) return 'hls';
+  if (PROGRESSIVE_URL_RE.test(url)) return 'progressive';
+  return 'auto';
+}
+
+/**
+ * 构造带防盗链头部的播放源（保持既有返回契约不变）。
  *
  * @param url 媒体地址（可为 null / undefined / 空串 / 非 http(s)）
  * @param referer 剧集播放页地址（用于 Referer / Origin）
@@ -72,10 +85,41 @@ export function buildVideoSource(
     // 部分 CDN 校验 Origin，一并带上（取 referer 的 origin）
     try {
       headers.Origin = new URL(referer).origin;
-    } catch (_e) {
+    } catch {
       // 非法 referer：忽略 Origin，保持与迁移前一致
     }
   }
   return { uri: url, headers };
+}
+
+/**
+ * 构造带平台缓冲/缓存策略的播放源（用于 `expo-video` 实际播放）。
+ *
+ * 策略：
+ * - 本地文件（`file://` / `content://` / `ph://`）原样返回，零网络开销直接秒开；
+ * - 显式标注 `contentType`（`'hls'` / `'progressive'` / `'auto'`）；
+ * - `useCaching`：仅对 MP4 等单码率 progressive 源开启缓存；
+ *   对 HLS（`.m3u8`）自适应多码率流在双端均关闭 `useCaching`（iOS 本身不支持；
+ *   Android 开启后会启用 `TransportFallbackLoadErrorHandlingPolicy`，容易把多码率
+ *   HLS 锁定在起播阶段缓存的低清档位导致画质发糊）。
+ */
+export function buildPlaybackSource(
+  url: string | null | undefined,
+  referer: string | null | undefined,
+  platform: string = 'ios',
+): string | null | VideoSourceObject {
+  void platform;
+  const base = buildVideoSource(url, referer);
+  if (!base || typeof base === 'string') return base;
+  const contentType = inferVideoContentType(base.uri);
+  const useCaching = contentType === 'progressive';
+  const result: PlaybackSourceResult = {
+    ...base,
+    contentType,
+  };
+  if (useCaching) {
+    result.useCaching = true;
+  }
+  return result;
 }
 // --- END OF FILE src/hooks/cinema/videoSource.ts ---

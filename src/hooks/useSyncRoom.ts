@@ -128,6 +128,8 @@ export function useSyncRoom(roomId: string | null): SyncRoomState {
 
     // 🆔 C2-③：捕获本次订阅的 ownerKey 快照，回调内比对
     const ownerKeySnapshot = ownerKey;
+    let active = true;
+    const isCurrentRoom = () => active && isOwnerKeyCurrent(ownerKeySnapshot);
 
     const channel = supabase!.channel(roomId, {
       config: { broadcast: { ack: false }, presence: { key: deviceId } },
@@ -136,14 +138,14 @@ export function useSyncRoom(roomId: string | null): SyncRoomState {
     // 监听播放控制信令
     channel.on('broadcast', { event: 'sync_command' }, (payload: BroadcastMessage<SyncCommandPayload>) => {
       // 🆔 C2-③：旧订阅回调保护（在 deviceId 比对之外追加 ownerKey 守卫）
-      if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
+      if (!isCurrentRoom()) return;
       if (payload.payload.senderId !== deviceId) setRemoteCommand(payload.payload);
     });
 
     // 🍎 监听对方发来的实时弹幕
     channel.on('broadcast', { event: 'danmaku' }, (payload: BroadcastMessage<DanmakuPayload>) => {
       // 🆔 C2-③：旧订阅回调保护
-      if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
+      if (!isCurrentRoom()) return;
       if (payload.payload.senderId !== deviceId) {
         // 🛡️ 内存保护：只保留最近 MAX_DANMAKU_COUNT 条
         setDanmakuList((prev) => [...prev, payload.payload].slice(-MAX_DANMAKU_COUNT));
@@ -152,7 +154,7 @@ export function useSyncRoom(roomId: string | null): SyncRoomState {
 
     channel.on('presence', { event: 'sync' }, () => {
       // 🆔 C2-③：旧订阅回调保护
-      if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
+      if (!isCurrentRoom()) return;
       const state = channel.presenceState();
       const onlineCount = Object.keys(state).length;
       if (onlineCount > 1) setPartnerStatus('对方已加入房间');
@@ -161,7 +163,7 @@ export function useSyncRoom(roomId: string | null): SyncRoomState {
 
     channel.subscribe((status: string) => {
       // 🆔 C2-③：旧订阅回调保护
-      if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
+      if (!isCurrentRoom()) return;
       if (status === 'SUBSCRIBED') {
         channel.track({ status: 'watching' });
         // 🐞 修复「最小化后点悬浮窗/影院卡回到影院，视频从 0 秒重播」：
@@ -176,6 +178,7 @@ export function useSyncRoom(roomId: string | null): SyncRoomState {
     channelRef.current = channel;
 
     return () => {
+      active = false;
       supabase!.removeChannel(channel);
       channelRef.current = null;
     };

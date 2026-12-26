@@ -1,25 +1,33 @@
-// --- START OF FILE src/app/chat/chat_search.tsx ---
 import type { ChatSearchParams } from '../../types/navigation';
 import type { MessagesRow } from '../../types/database';
 import React, { useCallback, useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { supabase } from '../../services/supabase';
-import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
+import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
+import { chatColors, chatType } from '../../components/chat/chatDesign';
+import GlassSurface from '../../components/ui/GlassSurface';
+import SemanticIcon from '../../components/ui/SemanticIcon';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
 
-// params: targetId, targetName
-// 查找聊天记录（L3 独立页）
+/**
+ * 聊天记录搜索页（Figma `308:1451` / `308:1507` / `320:1823`）：
+ * 保留单边软删除 `deleted_by` 过滤与归属范围校验。
+ */
 export default function ChatSearchScreen() {
-  const { colors: palette } = useAppTheme();
-  const { user } = useAuth()!; // The chat routes are mounted inside AuthProvider.
+  const { isDark } = useAppTheme();
+  const palette = isDark ? chatColors.dark : chatColors.light;
+  const font = useSharedTypography();
+  const { user } = useAuth()!;
   const { targetId, targetName } = useLocalSearchParams<Partial<ChatSearchParams>>();
 
   const [keyword, setKeyword] = useState('');
-  const [results, setResults] = useState<Pick<MessagesRow, 'id' | 'text' | 'type' | 'created_at' | 'user_id'>[]>([]);
+  const [results, setResults] = useState<
+    Pick<MessagesRow, 'id' | 'text' | 'type' | 'created_at' | 'user_id'>[]
+  >([]);
   const [searching, setSearching] = useState(false);
   const [searched, setSearched] = useState(false);
 
@@ -29,17 +37,11 @@ export default function ChatSearchScreen() {
     setSearching(true);
     setSearched(true);
     try {
-      // 🔒 归属校验：只查「我参与的」这段会话
-      //
-      // ⚠️ 软删除过滤：deleted_by 包含当前用户的消息不参与搜索。
-      //    否则「删除该聊天」后，虽然会话窗口和聊天记录都没了，
-      //    但在这里搜关键词仍能搜出已删除的历史消息 —— 等于删除没生效。
-      //    与 useChatMessages / useChatList / CustomTabBar 的过滤条件保持一致。
       const { data } = await supabase!
         .from('messages')
         .select('id, text, type, created_at, user_id')
         .or(
-          `and(user_id.eq.${user.id},receiver_id.eq.${targetId}),and(user_id.eq.${targetId},receiver_id.eq.${user.id})`
+          `and(user_id.eq.${user.id},receiver_id.eq.${targetId}),and(user_id.eq.${targetId},receiver_id.eq.${user.id})`,
         )
         .not('deleted_by', 'cs', `{${user.id}}`)
         .ilike('text', `%${kw}%`)
@@ -54,80 +56,97 @@ export default function ChatSearchScreen() {
   }, [keyword, user, targetId]);
 
   return (
-    <SettingsPage title="查找聊天记录">
-      <GroupTitle>{targetName ? `与「${targetName}」的聊天` : '聊天记录'}</GroupTitle>
-      <Group>
-        <View style={styles.searchRow}>
-          <View
-            style={[
-              styles.inputWrap,
-              { backgroundColor: palette.background, borderColor: palette.cardBorder },
-            ]}
-          >
-            <Ionicons name="search" size={16} color={palette.textSecondary} />
-            <TextInput
-              style={[styles.input, { color: palette.textPrimary }]}
-              placeholder="输入关键词"
-              placeholderTextColor={palette.textSecondary}
-              value={keyword}
-              onChangeText={setKeyword}
-              onSubmitEditing={handleSearch}
-              returnKeyType="search"
-              autoFocus
-            />
-          </View>
-        </View>
-      </Group>
+    <ChatSubPageFrame dark={isDark} title="查找聊天记录">
+      {targetName ? (
+        <Text style={[chatType.rowSubtitle, font('400'), styles.subtitle, { color: palette.secondaryText }]}>
+          与「{targetName}」的聊天
+        </Text>
+      ) : null}
 
-      <GroupTitle>结果</GroupTitle>
-      <Group>
-        {searching && (
-          <Text style={[styles.hint, { color: palette.textSecondary }]}>搜索中...</Text>
-        )}
-        {!searching && searched && results.length === 0 && (
-          <Text style={[styles.hint, { color: palette.textSecondary }]}>没有找到相关记录</Text>
-        )}
-        {!searching && !searched && (
-          <Text style={[styles.hint, { color: palette.textSecondary }]}>
+      <GlassSurface dark={isDark} radius={22} style={styles.searchPill}>
+        <SemanticIcon name="search" size={18} color={palette.mutedText} />
+        <TextInput
+          style={[styles.input, font('400'), { color: palette.primaryText }]}
+          placeholder="搜索聊天内容"
+          placeholderTextColor={palette.mutedText}
+          value={keyword}
+          onChangeText={setKeyword}
+          onSubmitEditing={handleSearch}
+          returnKeyType="search"
+          autoFocus
+        />
+        {searching ? <ActivityIndicator size="small" color={palette.secondaryText} /> : null}
+      </GlassSurface>
+
+      <Text style={[chatType.sectionTitle, font('700'), styles.sectionHeading, { color: palette.primaryText }]}>
+        结果
+      </Text>
+
+      <View style={[styles.card, { backgroundColor: palette.cardBg }]}>
+        {searching ? (
+          <Text style={[chatType.rowSubtitle, font('400'), styles.emptyText, { color: palette.secondaryText }]}>
+            搜索中…
+          </Text>
+        ) : searched && results.length === 0 ? (
+          <Text style={[chatType.rowSubtitle, font('400'), styles.emptyText, { color: palette.secondaryText }]}>
+            没有找到相关记录
+          </Text>
+        ) : !searched ? (
+          <Text style={[chatType.rowSubtitle, font('400'), styles.emptyText, { color: palette.secondaryText }]}>
             输入关键词后按回车开始搜索
           </Text>
+        ) : (
+          results.map((m, index) => (
+            <View
+              key={m.id}
+              style={[
+                styles.resultRow,
+                index > 0 && {
+                  borderTopWidth: StyleSheet.hairlineWidth,
+                  borderTopColor: palette.rowSeparator,
+                },
+              ]}
+            >
+              <Text
+                numberOfLines={2}
+                style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}
+              >
+                {m.text || '[非文本消息]'}
+              </Text>
+              <Text style={[chatType.timestamp, font('400'), styles.resultTime, { color: palette.mutedText }]}>
+                {new Date(m.created_at!).toLocaleString('zh-CN')}
+              </Text>
+            </View>
+          ))
         )}
-        {results.map((m, index) => (
-          <View
-            key={m.id}
-            style={[
-              styles.resultRow,
-              index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.separator },
-            ]}
-          >
-            <Text style={[styles.resultText, { color: palette.textPrimary }]} numberOfLines={2}>
-              {m.text || '[非文本消息]'}
-            </Text>
-            <Text style={[styles.resultTime, { color: palette.textSecondary }]}>
-              {new Date(m.created_at!).toLocaleString('zh-CN')}
-            </Text>
-          </View>
-        ))}
-      </Group>
-    </SettingsPage>
+      </View>
+    </ChatSubPageFrame>
   );
 }
 
 const styles = StyleSheet.create({
-  searchRow: { paddingHorizontal: 16, paddingVertical: 12 },
-  inputWrap: {
+  subtitle: { marginTop: -8, marginBottom: 14 },
+  searchPill: {
+    height: 46,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 10,
-    height: 38,
+    paddingHorizontal: 16,
+    gap: 10,
   },
-  input: { flex: 1, fontSize: 15, padding: 0 },
-  hint: { fontSize: 13, paddingHorizontal: 16, paddingVertical: 14 },
-  resultRow: { paddingHorizontal: 16, paddingVertical: 12 },
-  resultText: { fontSize: 14 },
-  resultTime: { fontSize: 11, marginTop: 4 },
+  input: { flex: 1, fontSize: 16, height: '100%' },
+  sectionHeading: { marginTop: 22, marginBottom: 10 },
+  card: {
+    borderRadius: 18,
+    paddingHorizontal: 16,
+  },
+  emptyText: {
+    paddingVertical: 20,
+    textAlign: 'center',
+  },
+  resultRow: {
+    paddingVertical: 14,
+  },
+  resultTime: {
+    marginTop: 5,
+  },
 });
-// --- END OF FILE src/app/chat/chat_search.tsx ---

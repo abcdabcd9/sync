@@ -6,6 +6,7 @@ import React, {
   useRef,
   useCallback,
   useEffect,
+  useMemo,
   type ReactNode,
 } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -19,7 +20,7 @@ import { createResumeTaskId, RESUME_TASK_STATUS } from '../hooks/browser/watchHi
  * 解决的问题：
  *   1. 历史 / 书签页点击网址时，不再 router.replace 新建第二个浏览器实例，
  *      而是把目标 URL 写入 pendingUrl，然后 router.back() 回到已有浏览器实例。
- *   2. 浏览器每次打开时恢复上次最后访问的网址（而非固定首页）。
+ *   2. 浏览器返回时可以恢复上次最后访问的网址。
  *
  * 设计约束：
  *   - 纯数据层，不触碰任何 UI / 动画 / WebView / 安全注入脚本
@@ -87,6 +88,23 @@ export interface PendingResumeInput {
   episodeLabel?: string;
 }
 
+/**
+ * ⚙️ 浏览器设置交接（独立设置页 → 浏览器实例）
+ *
+ * 独立设置页（`/browser/settings`）不直接持有 WebView / 广告拦截 / 桌面模式
+ * 的真实状态（这些状态由浏览器页内的 useAdBlocker / useBrowserNavigation 持有，
+ * 是唯一事实来源）。设置页只写入「期望状态」，浏览器页消费后按需应用，
+ * 避免出现第二份状态副本导致漂移。
+ *
+ * 字段均为可选：只写用户实际改动的那一项，未改动项不覆盖。
+ */
+export interface PendingSettingsInput {
+  /** 期望的广告拦截开关状态（true=开启） */
+  adBlockEnabled?: boolean;
+  /** 期望的桌面网站模式状态（true=桌面版） */
+  desktopMode?: boolean;
+}
+
 /** 浏览器会话上下文值（键顺序与迁移前一致） */
 export interface BrowserSessionContextValue {
   pendingUrl: string | null;
@@ -102,6 +120,22 @@ export interface BrowserSessionContextValue {
   rememberUrl: (url: string) => void;
 }
 
+interface BrowserSettingsContextValue {
+  pendingSettings: PendingSettingsInput | null;
+  pendingSettingsSeq: number;
+  setPendingSettings: (settings: PendingSettingsInput) => void;
+  consumePendingSettings: () => PendingSettingsInput | null;
+  currentAdBlockEnabled: boolean;
+  currentDesktopMode: boolean;
+  reportBrowserSettings: (settings: Required<PendingSettingsInput>) => void;
+}
+
+interface OwnedSettings {
+  userId: string | null;
+  authEpoch: number;
+  settings: PendingSettingsInput;
+}
+
 /** Provider 入参 */
 export interface BrowserSessionProviderProps {
   children?: ReactNode;
@@ -110,6 +144,7 @@ export interface BrowserSessionProviderProps {
 }
 
 const BrowserSessionContext = createContext<BrowserSessionContextValue | null>(null);
+const BrowserSettingsContext = createContext<BrowserSettingsContextValue | null>(null);
 
 export function BrowserSessionProvider({
   children,
@@ -137,6 +172,14 @@ export function BrowserSessionProvider({
   const [lastUrl, setLastUrlState] = useState<string | null>(null);
   // 🔁 交接序号：同一 URL 连续点击也能触发消费方 effect
   const [pendingSeq, setPendingSeq] = useState(0);
+  // ⚙️ 待应用的浏览器设置（独立设置页写入，浏览器页消费后清空）
+  const [pendingSettings, setPendingSettingsState] = useState<PendingSettingsInput | null>(null);
+  const pendingSettingsRef = useRef<OwnedSettings | null>(null);
+  // 🔁 设置交接序号：同一设置连续写入也能触发消费方 effect
+  const [pendingSettingsSeq, setPendingSettingsSeq] = useState(0);
+  // ⚙️ 浏览器设置当前值镜像（浏览器页上报，设置页只读展示）
+  const [currentAdBlockEnabled, setCurrentAdBlockEnabled] = useState<boolean>(true);
+  const [currentDesktopMode, setCurrentDesktopMode] = useState<boolean>(false);
   // 🧊 首次读取完成标记，避免恢复逻辑与读取竞态
   const hydratedRef = useRef(false);
   // 🛡️ T6-B/X-09a：记录当前 lastUrl 所属账号，供 rememberUrl 写对 key。
@@ -174,6 +217,19 @@ export function BrowserSessionProvider({
     // 🎬 同账号新会话：旧会话的续播任务同样失效
     setPendingResumeState(null);
   }
+
+  if (stateOwner !== userId || stateEpoch !== authEpoch) {
+    setPendingSettingsState(null);
+    setCurrentAdBlockEnabled(true);
+    setCurrentDesktopMode(false);
+  }
+
+  useEffect(() => {
+    const pending = pendingSettingsRef.current;
+    if (pending && (pending.userId !== userId || pending.authEpoch !== authEpoch)) {
+      pendingSettingsRef.current = null;
+    }
+  }, [userId, authEpoch]);
 
   // 🕘 启动 / 账号切换时读取上次网址（容错：脏数据 / 非安全地址直接丢弃）
   //    🛡️ X-09a（CR-04）：按 userId 隔离读取，只读新账号自己的 key。
@@ -223,6 +279,36 @@ export function BrowserSessionProvider({
     setPendingUrlState(null);
     return null;
   }, []);
+
+  const setPendingSettings = useCallback((settings: PendingSettingsInput) => {
+    if (lastUrlOwnerRef.current !== userId || authEpochRef.current !== authEpoch) return;
+    const changes: PendingSettingsInput = {};
+    if (typeof settings.adBlockEnabled === 'boolean') changes.adBlockEnabled = settings.adBlockEnabled;
+    if (typeof settings.desktopMode === 'boolean') changes.desktopMode = settings.desktopMode;
+    if (changes.adBlockEnabled === undefined && changes.desktopMode === undefined) return;
+
+    const pending = pendingSettingsRef.current;
+    const previous = pending?.userId === userId && pending.authEpoch === authEpoch ? pending.settings : null;
+    const next = { ...previous, ...changes };
+    pendingSettingsRef.current = { userId, authEpoch, settings: next };
+    setPendingSettingsState(next);
+    setPendingSettingsSeq((n) => n + 1);
+  }, [userId, authEpoch]);
+
+  const consumePendingSettings = useCallback((): PendingSettingsInput | null => {
+    if (lastUrlOwnerRef.current !== userId || authEpochRef.current !== authEpoch) return null;
+    const pending = pendingSettingsRef.current;
+    if (pending?.userId !== userId || pending.authEpoch !== authEpoch) return null;
+    pendingSettingsRef.current = null;
+    setPendingSettingsState(null);
+    return pending.settings;
+  }, [userId, authEpoch]);
+
+  const reportBrowserSettings = useCallback((settings: Required<PendingSettingsInput>) => {
+    if (lastUrlOwnerRef.current !== userId || authEpochRef.current !== authEpoch) return;
+    setCurrentAdBlockEnabled(settings.adBlockEnabled);
+    setCurrentDesktopMode(settings.desktopMode);
+  }, [userId, authEpoch]);
 
   // 🎬 写入待续播任务（视频观看历史页调用）
   //    🛡️ 与 setPendingUrl 相同的 owner + epoch 双重校验：
@@ -313,7 +399,7 @@ export function BrowserSessionProvider({
     [userId, authEpoch, lastUrl]
   );
 
-  const value: BrowserSessionContextValue = {
+  const value = useMemo<BrowserSessionContextValue>(() => ({
     pendingUrl,
     pendingSeq,
     setPendingUrl,
@@ -325,10 +411,40 @@ export function BrowserSessionProvider({
     consumePendingResume,
     lastUrl,
     rememberUrl,
-  };
+  }), [
+    pendingUrl,
+    pendingSeq,
+    setPendingUrl,
+    consumePendingUrl,
+    pendingResume,
+    setPendingResume,
+    updatePendingResumeStatus,
+    consumePendingResume,
+    lastUrl,
+    rememberUrl,
+  ]);
+  const settingsValue = useMemo<BrowserSettingsContextValue>(() => ({
+    pendingSettings,
+    pendingSettingsSeq,
+    setPendingSettings,
+    consumePendingSettings,
+    currentAdBlockEnabled,
+    currentDesktopMode,
+    reportBrowserSettings,
+  }), [
+    pendingSettings,
+    pendingSettingsSeq,
+    setPendingSettings,
+    consumePendingSettings,
+    currentAdBlockEnabled,
+    currentDesktopMode,
+    reportBrowserSettings,
+  ]);
 
   return (
-    <BrowserSessionContext.Provider value={value}>{children}</BrowserSessionContext.Provider>
+    <BrowserSessionContext.Provider value={value}>
+      <BrowserSettingsContext.Provider value={settingsValue}>{children}</BrowserSettingsContext.Provider>
+    </BrowserSessionContext.Provider>
   );
 }
 
@@ -336,6 +452,14 @@ export function useBrowserSession(): BrowserSessionContextValue {
   const ctx = useContext(BrowserSessionContext);
   if (!ctx) {
     throw new Error('useBrowserSession 必须在 BrowserSessionProvider 内使用');
+  }
+  return ctx;
+}
+
+export function useBrowserSettings(): BrowserSettingsContextValue {
+  const ctx = useContext(BrowserSettingsContext);
+  if (!ctx) {
+    throw new Error('useBrowserSettings 必须在 BrowserSessionProvider 内使用');
   }
   return ctx;
 }

@@ -87,6 +87,7 @@ export interface UseBrowserNavigationResult {
   handleClose: () => void;
   toggleDesktopMode: () => void;
   handleNavigationStateChange: (navState: BrowserNavigationState) => void;
+  updateNavigationAvailability: (state: { canGoBack?: boolean; canGoForward?: boolean }) => void;
   loadUrlInWebView: (url: string) => void;
   injectUrl: (url: string, options?: { forceReload?: boolean }) => void;
   recordLoadedPage: AddHistory;
@@ -118,14 +119,25 @@ export function useBrowserNavigation({
   const actualLoadedTitle = useRef<string>('');
   // 🔙 Android 返回键回调读取的最新 canGoBack（避免 effect 频繁重订阅）
   const canGoBackRef = useRef<boolean>(canGoBack);
+  const canGoForwardRef = useRef<boolean>(canGoForward);
+
+  // Native load/progress events also carry history flags (especially Android).
+  // Never invent a history entry or disable both arrows just because an address was submitted.
+  const updateNavigationAvailability = useCallback((state: { canGoBack?: boolean; canGoForward?: boolean }) => {
+    if (typeof state.canGoBack === 'boolean') {
+      canGoBackRef.current = state.canGoBack;
+      setCanGoBack(state.canGoBack);
+    }
+    if (typeof state.canGoForward === 'boolean') {
+      canGoForwardRef.current = state.canGoForward;
+      setCanGoForward(state.canGoForward);
+    }
+  }, []);
 
   // ⏱️ 定时器句柄（卸载时统一清理）
   const submitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const launchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
-    canGoBackRef.current = canGoBack;
-  }, [canGoBack]);
 
   // 🧹 组件卸载：清理定时器
   useEffect(
@@ -142,18 +154,16 @@ export function useBrowserNavigation({
     []
   );
 
-  // 🔙 统一返回入口：网页内还有历史 → 先回退网页；已到首页 → 退出浏览器
+  // Toolbar arrows navigate the native WebView only. Close/system back are separate.
   const handleGoBack = useCallback(() => {
+    if (!canGoBackRef.current || !webViewRef.current) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    if (canGoBack && webViewRef.current) {
-      webViewRef.current.goBack();
-      return;
-    }
-    router.back();
-  }, [canGoBack, webViewRef, router]);
+    webViewRef.current.goBack();
+  }, [webViewRef]);
 
   const handleGoForward = useCallback(() => {
-    webViewRef.current?.goForward();
+    if (!canGoForwardRef.current || !webViewRef.current) return;
+    webViewRef.current.goForward();
   }, [webViewRef]);
 
   const handleClose = useCallback(() => {
@@ -212,14 +222,16 @@ export function useBrowserNavigation({
     if (!isSafeUrl(url)) return;
     const actual = actualLoadedUrl.current;
     const previous = requestedUrlRef.current;
-    requestedUrlRef.current = url;
     setInputUrl(url);
-    setCanGoBack(false);
-    setCanGoForward(false);
+    // Same observed page: no new navigation, hence no new history event.
+    // In particular, do not erase usable back/forward flags here.
+    if (actual === url && webViewRef.current) {
+      if (forceReload) webViewRef.current.reload();
+      return;
+    }
+    requestedUrlRef.current = url;
     if (previous !== url) setCurrentUrl(url);
-    if (actual === url && forceReload) {
-      webViewRef.current?.reload();
-    } else if (previous === url && actual !== url) {
+    else if (actual !== url) {
       // Ordinary top-level navigation only; no media extraction or access changes.
       webViewRef.current?.injectJavaScript(
         'window.location.assign(' + JSON.stringify(url) + '); true;'
@@ -249,6 +261,7 @@ export function useBrowserNavigation({
   const toggleDesktopMode = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     const nextMode = !isDesktopMode;
+    setIsDesktopMode(nextMode);
     closeMenu();
 
     const targetUrl = actualLoadedUrl.current;
@@ -257,30 +270,25 @@ export function useBrowserNavigation({
     const deskUrl = rewriteDesktopHost(targetUrl, nextMode);
 
     if (deskUrl !== targetUrl) {
-      setCurrentUrl(deskUrl);
       setInputUrl(deskUrl);
-      requestedUrlRef.current = deskUrl;
-    }
-
-    setIsDesktopMode(nextMode);
-
-    // 无 key 强挂载后，需主动重载页面让新的 UA / 注入脚本生效（保留历史栈）
-    if (webViewRef.current) {
-      if (deskUrl !== targetUrl) {
+      // Do not change source and inject a second navigation at the same time.
+      if (webViewRef.current) {
         webViewRef.current.injectJavaScript(
           'window.location.replace(' + JSON.stringify(deskUrl) + '); true;'
         );
       } else {
-        webViewRef.current.reload();
+        requestedUrlRef.current = deskUrl;
+        setCurrentUrl(deskUrl);
       }
+    } else {
+      webViewRef.current?.reload();
     }
   }, [isDesktopMode, closeMenu, webViewRef]);
 
   // 🔄 WebView 导航状态同步 + SPA 路由兜底写历史
   const handleNavigationStateChange = useCallback(
     (navState: BrowserNavigationState) => {
-      setCanGoBack(navState.canGoBack);
-      setCanGoForward(navState.canGoForward);
+      updateNavigationAvailability(navState);
       actualLoadedUrl.current = navState.url;
       // 🏷️ 同步网页标题（空标题时保留空串，书签页会退化为只显示网址）
       actualLoadedTitle.current = typeof navState.title === 'string' ? navState.title.trim() : '';
@@ -294,7 +302,7 @@ export function useBrowserNavigation({
         onUrlVisited?.(navState.url);
       }
     },
-    [inputUrl, addHistory, onUrlVisited]
+    [inputUrl, addHistory, onUrlVisited, updateNavigationAvailability]
   );
 
   const recordLoadedPage = useCallback((url: string, title?: string | null) => {
@@ -324,6 +332,7 @@ export function useBrowserNavigation({
     handleClose,
     toggleDesktopMode,
     handleNavigationStateChange,
+    updateNavigationAvailability,
     recordLoadedPage,
     loadUrlInWebView,
     injectUrl,
