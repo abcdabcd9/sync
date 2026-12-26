@@ -691,8 +691,8 @@ export default function CinemaOrdinaryPlayer({
           accessibilityLabel="全屏"
           style={({ pressed }) => [styles.toolbarItem, pressed && styles.pressed]}
         >
-          <SemanticIcon name="viewfinder" size={21} color={accentColor} />
-          <Text style={[typeStyle(glassControlType.playbackActionLabel), type('500'), { color: accentColor }]}>
+          <SemanticIcon name="viewfinder" size={21} color={palette.primaryText} />
+          <Text style={[typeStyle(glassControlType.playbackActionLabel), type('500'), { color: palette.primaryText }]}>
             全屏
           </Text>
         </Pressable>
