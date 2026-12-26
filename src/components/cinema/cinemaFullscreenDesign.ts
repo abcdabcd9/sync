@@ -33,6 +33,17 @@ export function fullscreenGeometry(width: number, height: number): FullscreenGeo
       danmakuWidth: 260,
     };
   }
+  const narrowPortrait = width < 580;
+  if (narrowPortrait) {
+    return {
+      tablet: false,
+      headerTop: 14,
+      actionsBottom: 16,
+      trackBottom: 132,
+      edge: 16,
+      danmakuWidth: Math.max(160, width - 32),
+    };
+  }
   return {
     tablet: false,
     headerTop: 22,
@@ -45,7 +56,7 @@ export function fullscreenGeometry(width: number, height: number): FullscreenGeo
 
 /**
  * Figma `03 · 全屏播放器` 四类浮层定位（`105:*` Phone Landscape / `111:*` Tablet Landscape），
- * 并在小横屏视口下自动夹紧到安全边距（≥12dp）内，确保始终完整可达。
+ * 并在竖屏窄视口或小横屏视口下自动夹紧到安全边距（≥12dp）内，确保始终完整可达。
  */
 export function fullscreenPanelRect(
   panel: FullscreenPanelKind,
@@ -53,6 +64,7 @@ export function fullscreenPanelRect(
   height: number,
 ): FullscreenPanelRect {
   const tablet = getDeviceLayout(width, height) !== 'compact';
+  const narrowPortrait = !tablet && width < 580;
   const margin = 12;
 
   let raw: FullscreenPanelRect;
@@ -69,6 +81,21 @@ export function fullscreenPanelRect(
         break;
       case 'invite':
         raw = { left: Math.round((width - 424) / 2), top: Math.round((height - 440) / 2), width: 424, height: 440 };
+        break;
+    }
+  } else if (narrowPortrait) {
+    switch (panel) {
+      case 'speed':
+        raw = { left: width - 196, top: height - 418, width: 180, height: 246 };
+        break;
+      case 'more':
+        raw = { left: width - 252, top: height - 372, width: 236, height: 200 };
+        break;
+      case 'episodes':
+        raw = { left: Math.round((width - 336) / 2), top: Math.round((height - 380) / 2), width: 336, height: 380 };
+        break;
+      case 'invite':
+        raw = { left: Math.round((width - 348) / 2), top: Math.round((height - 400) / 2), width: 348, height: 400 };
         break;
     }
   } else {

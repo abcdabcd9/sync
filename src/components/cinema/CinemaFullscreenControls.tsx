@@ -145,9 +145,15 @@ export default function CinemaFullscreenControls({
   const seekTimeAt = (pageX: number) =>
     trackWidth > 0 ? Math.min(Math.max((pageX - trackPageX.current) / trackWidth, 0), 1) * duration : 0;
 
+  const isNarrow = width < 580;
   const sideInset = Math.max(geo.edge, insets.left + 12, insets.right + 12);
   const topInset = Math.max(geo.headerTop, insets.top + 8);
   const bottomInset = Math.max(geo.actionsBottom, insets.bottom + 12);
+  const availableRowWidth = Math.max(240, width - sideInset * 2);
+  const landscapeDanmakuWidth = Math.min(
+    geo.danmakuWidth,
+    Math.max(96, availableRowWidth - 100 - 150 - 40 - 36),
+  );
   const chipNum = formatEpisodeChipLabel(episodeLabel, 0);
   const displayEpisode = episodeLabel?.trim() || `第${chipNum}集`;
   const thumbSize = scrubbing ? 14 : 10;
@@ -186,10 +192,11 @@ export default function CinemaFullscreenControls({
       <View
         style={[
           styles.topBar,
+          isNarrow && styles.topBarNarrow,
           { top: topInset, left: sideInset, right: sideInset },
         ]}
       >
-        <View style={styles.topLeft}>
+        <View style={[styles.topLeft, isNarrow && styles.topLeftNarrow]}>
           <SpringGlassPressable
             onPress={onBack}
             onLongPress={onChangeMedia}
@@ -202,8 +209,8 @@ export default function CinemaFullscreenControls({
               if (nativeEvent.actionName === 'changeMedia') onChangeMedia();
             }}
           >
-            <GlassSurface dark radius={20} interactive={false} blurTarget={blurTarget} style={styles.circleBtn}>
-              <SemanticIcon name="chevronBack" size={20} color="#f5f5f7" />
+            <GlassSurface dark radius={20} interactive={false} blurTarget={blurTarget} style={[styles.circleBtn, isNarrow && styles.circleBtnNarrow]}>
+              <SemanticIcon name="chevronBack" size={isNarrow ? 18 : 20} color="#f5f5f7" />
             </GlassSurface>
           </SpringGlassPressable>
 
@@ -251,7 +258,7 @@ export default function CinemaFullscreenControls({
           </View>
         </View>
 
-        <GlassSurface dark radius={20} interactive={false} blurTarget={blurTarget} style={styles.headerActionsPill}>
+        <GlassSurface dark radius={20} interactive={false} blurTarget={blurTarget} style={[styles.headerActionsPill, isNarrow && styles.headerActionsPillNarrow]}>
           <SpringGlassPressable
             onPress={onResync}
             scaleTo={0.86}
@@ -405,8 +412,122 @@ export default function CinemaFullscreenControls({
           )}
         </View>
 
-        {/* 底部控制行（仅非 scrubOnly 态渲染） */}
+        {/* 底部控制行（仅非 scrubOnly 态渲染；竖屏窄屏自动切换两行排布，绝不溢出屏幕） */}
         {!scrubOnly && (
+          isNarrow ? (
+            <View style={styles.actionsNarrowWrap}>
+              <SpringGlassPressable
+                onPress={onOpenDanmakuInput}
+                scaleTo={0.97}
+                accessibilityRole="button"
+                accessibilityLabel="发送弹幕"
+              >
+                <GlassSurface
+                  dark
+                  radius={19}
+                  interactive={false}
+                  blurTarget={blurTarget}
+                  style={styles.danmakuPillNarrow}
+                >
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      typeStyle(glassControlType.fullscreenDanmuPlaceholder),
+                      type('400'),
+                      styles.danmakuPlaceholder,
+                    ]}
+                  >
+                    发送弹幕
+                  </Text>
+                </GlassSurface>
+              </SpringGlassPressable>
+
+              <View style={styles.actionsRowNarrow}>
+                <GlassSurface dark radius={19} interactive={false} blurTarget={blurTarget} style={styles.playbackPillNarrow}>
+                  <SpringGlassPressable
+                    onPress={onTogglePlay}
+                    scaleTo={0.86}
+                    accessibilityRole="button"
+                    accessibilityLabel={playing ? '暂停' : '播放'}
+                    contentStyle={styles.pillIconBtnNarrow}
+                  >
+                    <SemanticIcon name={playing ? 'pause' : 'play'} size={18} color="#f5f5f7" />
+                  </SpringGlassPressable>
+                  <SpringGlassPressable
+                    onPress={onNextEpisode}
+                    scaleTo={0.86}
+                    accessibilityRole="button"
+                    accessibilityLabel="下一集"
+                    contentStyle={styles.pillIconBtnNarrow}
+                  >
+                    <SemanticIcon name="skipForward" size={18} color="#f5f5f7" />
+                  </SpringGlassPressable>
+                </GlassSurface>
+
+                <View style={styles.actionsRightNarrow}>
+                  <GlassSurface dark radius={19} interactive={false} blurTarget={blurTarget} style={styles.toolsPillNarrow}>
+                    <PlaybackSpeedButton
+                      testID="fullscreen-speed-btn"
+                      accessibilityLabel={`播放倍速，当前 ${rate} 倍`}
+                      accessibilityHint="短按选择倍速，长按临时 2 倍速"
+                      onSpeedPressIn={onSpeedPressIn}
+                      onSpeedPressOut={onSpeedPressOut}
+                      onSpeedPressCancel={onSpeedPressCancel}
+                      onActivate={onOpenSpeed}
+                      style={styles.pillIconBtnNarrow}
+                    >
+                      <SemanticIcon
+                        name="speed"
+                        size={19}
+                        color={speedPanelOpen || rate !== 1 ? '#409cff' : '#f5f5f7'}
+                      />
+                    </PlaybackSpeedButton>
+
+                    <SpringGlassPressable
+                      onPress={onOpenEpisodes}
+                      scaleTo={0.86}
+                      accessibilityRole="button"
+                      accessibilityLabel="全部选集"
+                      accessibilityState={{ expanded: episodePanelOpen }}
+                      contentStyle={styles.pillIconBtnNarrow}
+                    >
+                      <SemanticIcon
+                        name="list"
+                        size={19}
+                        color={episodePanelOpen ? '#409cff' : '#f5f5f7'}
+                      />
+                    </SpringGlassPressable>
+
+                    <SpringGlassPressable
+                      onPress={onOpenMore}
+                      scaleTo={0.86}
+                      accessibilityRole="button"
+                      accessibilityLabel="更多设置"
+                      accessibilityState={{ expanded: morePanelOpen }}
+                      contentStyle={styles.pillIconBtnNarrow}
+                    >
+                      <SemanticIcon
+                        name="ellipsis"
+                        size={19}
+                        color={morePanelOpen ? '#409cff' : '#f5f5f7'}
+                      />
+                    </SpringGlassPressable>
+                  </GlassSurface>
+
+                  <SpringGlassPressable
+                    onPress={onExitFullscreen}
+                    scaleTo={0.88}
+                    accessibilityRole="button"
+                    accessibilityLabel="退出全屏"
+                  >
+                    <GlassSurface dark radius={19} interactive={false} blurTarget={blurTarget} style={styles.circleBtnNarrow}>
+                      <SemanticIcon name="contract" size={18} color="#f5f5f7" />
+                    </GlassSurface>
+                  </SpringGlassPressable>
+                </View>
+              </View>
+            </View>
+          ) : (
         <View style={styles.actionsRow}>
           <View style={styles.actionsLeft}>
             <GlassSurface dark radius={20} interactive={false} blurTarget={blurTarget} style={styles.playbackPill}>
@@ -441,7 +562,7 @@ export default function CinemaFullscreenControls({
                 radius={20}
                 interactive={false}
                 blurTarget={blurTarget}
-                style={[styles.danmakuPill, { width: geo.danmakuWidth }]}
+                style={[styles.danmakuPill, { width: landscapeDanmakuWidth }]}
               >
                 <Text
                   numberOfLines={1}
@@ -519,6 +640,7 @@ export default function CinemaFullscreenControls({
             </SpringGlassPressable>
           </View>
         </View>
+          )
         )}
       </View>
     </Animated.View>
@@ -557,11 +679,18 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 16,
   },
+  topBarNarrow: {
+    gap: 10,
+  },
   topLeft: {
     flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 14,
+  },
+  topLeftNarrow: {
+    gap: 10,
   },
   circleBtn: {
     width: 40,
@@ -569,8 +698,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  circleBtnNarrow: {
+    width: 38,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   titleBlock: {
     flex: 1,
+    minWidth: 0,
     gap: 3,
   },
   titleRow: {
@@ -605,6 +741,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-evenly',
+  },
+  headerActionsPillNarrow: {
+    width: 84,
+    height: 38,
   },
   bottomArea: {
     position: 'absolute',
@@ -689,6 +829,46 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-evenly',
+  },
+  actionsNarrowWrap: {
+    gap: 10,
+  },
+  danmakuPillNarrow: {
+    width: '100%',
+    height: 38,
+    paddingHorizontal: 16,
+    justifyContent: 'center',
+  },
+  actionsRowNarrow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  actionsRightNarrow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  playbackPillNarrow: {
+    width: 88,
+    height: 38,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-evenly',
+  },
+  toolsPillNarrow: {
+    width: 128,
+    height: 38,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-evenly',
+  },
+  pillIconBtnNarrow: {
+    width: 38,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   pillIconBtn: {
     width: 44,
