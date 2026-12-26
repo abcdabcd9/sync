@@ -424,7 +424,7 @@ export default function ProfileMainView({
 
       <View style={styles.brandFooter}>
         <Text style={[profileType.caption, font('400'), { color: palette.secondaryText }]}>
-          Sync App v2.0.0
+          Sync App v2.0.1
         </Text>
       </View>
     </View>
