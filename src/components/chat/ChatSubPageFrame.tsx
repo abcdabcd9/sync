@@ -51,13 +51,16 @@ export default function ChatSubPageFrame({
   const horizontalInset = Math.max(geo.inset, insets.left + 12, insets.right + 12);
 
   const handleBack = onBack ?? (() => router.back());
+  const headerTop = Math.max(insets.top + 8, 16);
+  const contentTopOffset = headerTop + 54;
 
   const headerBar = (
     <View
+      pointerEvents="box-none"
       style={[
         styles.topBar,
         {
-          paddingTop: Math.max(insets.top + 8, 16),
+          top: headerTop,
           paddingHorizontal: horizontalInset,
         },
       ]}
@@ -72,7 +75,7 @@ export default function ChatSubPageFrame({
           <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
         </GlassSurface>
       </Pressable>
-      <View style={styles.rightWrap}>{rightSlot}</View>
+      <View style={styles.rightWrap} pointerEvents="box-none">{rightSlot}</View>
     </View>
   );
 
@@ -96,31 +99,45 @@ export default function ChatSubPageFrame({
 
   return (
     <View style={[styles.root, { backgroundColor: palette.pageBg }]}>
-      {headerBar}
       {scroll ? (
         <ScrollView
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ paddingBottom: Math.max(insets.bottom + 28, 36) }}
+          contentContainerStyle={{
+            paddingTop: contentTopOffset,
+            paddingBottom: Math.max(insets.bottom + 28, 36),
+          }}
         >
           {body}
         </ScrollView>
       ) : (
-        <View style={[styles.flexBody, { paddingBottom: Math.max(insets.bottom + 12, 16) }]}>
+        <View
+          style={[
+            styles.flexBody,
+            {
+              paddingTop: contentTopOffset,
+              paddingBottom: Math.max(insets.bottom + 12, 16),
+            },
+          ]}
+        >
           {body}
         </View>
       )}
+      {headerBar}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1 },
+  root: { flex: 1, position: 'relative' },
   topBar: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    zIndex: 20,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingBottom: 10,
   },
   circleBtn: {
     width: 44,

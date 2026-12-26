@@ -577,52 +577,18 @@ export default function HealthCategoryDetailScreen() {
   const daysInMonth = new Date(yearNum, monthNum + 1, 0).getDate();
   const firstDayOffset = (new Date(yearNum, monthNum, 1).getDay() + 6) % 7; // 周一为 0
 
+  const headerTop = Math.max(insets.top + 8, 16);
+  const contentTopOffset = headerTop + 56;
+
   return (
     <View style={[styles.container, { backgroundColor: palette.pageBg }]}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
-
-      {/* 顶部栏：左上 Liquid Glass 返回圆钮 + 右上 Liquid Glass「添加记录」胶囊 */}
-      <View
-        style={[
-          styles.topBar,
-          {
-            paddingTop: Math.max(insets.top + 8, 16),
-            paddingHorizontal: horizontalInset,
-          },
-        ]}
-      >
-        <Pressable
-          onPress={() => {
-            haptic.light();
-            router.back();
-          }}
-          accessibilityRole="button"
-          accessibilityLabel="返回"
-          style={({ pressed }) => [pressed && styles.pressed]}
-        >
-          <GlassSurface dark={isDark} radius={22} style={styles.circleBtn}>
-            <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
-          </GlassSurface>
-        </Pressable>
-
-        <Pressable
-          onPress={openAddModal}
-          accessibilityRole="button"
-          accessibilityLabel={spec.addLabel}
-          style={({ pressed }) => [pressed && styles.pressed]}
-        >
-          <GlassSurface dark={isDark} radius={22} style={styles.addPillBtn}>
-            <Text style={[styles.addPillText, font('500'), { color: palette.primaryText }]}>
-              {spec.addLabel}
-            </Text>
-          </GlassSurface>
-        </Pressable>
-      </View>
 
       <ScrollView
         showsVerticalScrollIndicator={false}
         scrollEnabled={scrollEnabled}
         contentContainerStyle={{
+          paddingTop: contentTopOffset,
           paddingHorizontal: horizontalInset,
           paddingBottom: Math.max(insets.bottom + 40, 56),
         }}
@@ -1139,6 +1105,45 @@ export default function HealthCategoryDetailScreen() {
         </View>
       </ScrollView>
 
+      {/* 顶部悬浮 Liquid Glass 导航栏：左上返回圆钮 + 右上「添加记录」胶囊 */}
+      <View
+        pointerEvents="box-none"
+        style={[
+          styles.topBar,
+          {
+            top: headerTop,
+            paddingHorizontal: horizontalInset,
+          },
+        ]}
+      >
+        <Pressable
+          onPress={() => {
+            haptic.light();
+            router.back();
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="返回"
+          style={({ pressed }) => [pressed && styles.pressed]}
+        >
+          <GlassSurface dark={isDark} radius={22} style={styles.circleBtn}>
+            <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
+          </GlassSurface>
+        </Pressable>
+
+        <Pressable
+          onPress={openAddModal}
+          accessibilityRole="button"
+          accessibilityLabel={spec.addLabel}
+          style={({ pressed }) => [pressed && styles.pressed]}
+        >
+          <GlassSurface dark={isDark} radius={22} style={styles.addPillBtn}>
+            <Text style={[styles.addPillText, font('500'), { color: palette.primaryText }]}>
+              {spec.addLabel}
+            </Text>
+          </GlassSurface>
+        </Pressable>
+      </View>
+
       {/* 饮食打卡与食谱抽屉 */}
       <MealDetailSheet
         meal={selectedMeal}
@@ -1490,12 +1495,15 @@ export default function HealthCategoryDetailScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
+  container: { flex: 1, position: 'relative' },
   topBar: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    zIndex: 20,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingBottom: 12,
   },
   circleBtn: {
     width: 44,

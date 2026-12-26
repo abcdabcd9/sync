@@ -2,6 +2,7 @@ import type { ReactElement, ReactNode } from 'react';
 import { Pressable, SectionList, StyleSheet, Text, View } from 'react-native';
 import { useSharedTypography } from '../ui/sharedTypography';
 import { browserChromeColors, browserChromeMetrics, browserChromeType } from './browserDesign';
+import { useBrowserPageScroll } from './BrowserPageFrame';
 
 type Colors = (typeof browserChromeColors)[keyof typeof browserChromeColors];
 
@@ -40,6 +41,7 @@ export default function BrowserRecordList<T>({
   colors, sections, keyExtractor, renderRow, empty,
 }: BrowserRecordListProps<T>) {
   const type = useSharedTypography();
+  const pageScroll = useBrowserPageScroll();
 
   return (
     <SectionList<T, BrowserRecordSection<T>>
@@ -47,7 +49,11 @@ export default function BrowserRecordList<T>({
       keyExtractor={keyExtractor}
       stickySectionHeadersEnabled={false}
       showsVerticalScrollIndicator={false}
-      contentContainerStyle={styles.list}
+      contentContainerStyle={[
+        styles.list,
+        pageScroll && { paddingTop: pageScroll.topPadding, paddingBottom: pageScroll.bottomPadding },
+      ]}
+      ListHeaderComponent={pageScroll ? <>{pageScroll.renderTitle()}</> : undefined}
       ListEmptyComponent={empty}
       renderSectionHeader={({ section }) => (
         <Text

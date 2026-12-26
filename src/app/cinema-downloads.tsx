@@ -18,6 +18,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { cinemaHomeColors, cinemaHomeType } from '../components/cinema/cinemaHomeDesign';
 import { getDeviceLayout } from '../components/ui/adaptiveLayout';
+import GlassSurface from '../components/ui/GlassSurface';
 import SemanticIcon from '../components/ui/SemanticIcon';
 import { useSharedTypography } from '../components/ui/sharedTypography';
 import { haptic } from '../constants/haptics';
@@ -129,39 +130,10 @@ export default function CinemaDownloadsScreen() {
     <View style={[styles.screen, { backgroundColor: palette.pageBg }]}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
 
-      {/* 顶栏 */}
-      <View
-        style={[
-          styles.header,
-          {
-            paddingTop: topPad,
-            paddingHorizontal: tablet ? 28 : 16,
-            borderBottomColor: palette.cardBorder,
-          },
-        ]}
-      >
-        <Pressable
-          onPress={() => router.back()}
-          accessibilityRole="button"
-          accessibilityLabel="返回影院"
-          style={({ pressed }) => [
-            styles.backBtn,
-            { backgroundColor: palette.historyButtonBg, borderColor: palette.cardBorder },
-            pressed && styles.pressed,
-          ]}
-        >
-          <SemanticIcon name="chevronBack" size={18} color={palette.primaryText} />
-        </Pressable>
-        <Text style={[styles.headerTitle, font('700'), { color: palette.primaryText }]}>
-          离线与本地视频
-        </Text>
-        <View style={styles.headerRightSpacer} />
-      </View>
-
       <ScrollView
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{
-          paddingTop: 18,
+          paddingTop: topPad + 58,
           paddingBottom: bottomPad,
           paddingHorizontal: tablet ? 28 : 16,
           alignItems: tablet ? 'center' : undefined,
@@ -409,30 +381,65 @@ export default function CinemaDownloadsScreen() {
           )}
         </View>
       </ScrollView>
+
+      {/* 顶部悬浮 Liquid Glass 导航栏：上滑时列表自然穿透到玻璃胶囊后方 */}
+      <View
+        pointerEvents="box-none"
+        style={[
+          styles.header,
+          {
+            top: topPad,
+            paddingHorizontal: tablet ? 28 : 16,
+          },
+        ]}
+      >
+        <Pressable
+          onPress={() => router.back()}
+          accessibilityRole="button"
+          accessibilityLabel="返回影院"
+          style={({ pressed }) => [pressed && styles.pressed]}
+        >
+          <GlassSurface dark={isDark} radius={22} style={styles.backBtn}>
+            <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
+          </GlassSurface>
+        </Pressable>
+        <GlassSurface dark={isDark} radius={22} style={styles.headerTitlePill}>
+          <Text style={[styles.headerTitle, font('700'), { color: palette.primaryText }]}>
+            离线与本地视频
+          </Text>
+        </GlassSurface>
+        <View style={styles.headerRightSpacer} pointerEvents="none" />
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1 },
+  screen: { flex: 1, position: 'relative' },
   pressed: { opacity: 0.72 },
   header: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    zIndex: 20,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingBottom: 12,
-    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   backBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    borderWidth: StyleSheet.hairlineWidth,
+    width: 44,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  headerTitle: { fontSize: 17, lineHeight: 22 },
-  headerRightSpacer: { width: 36 },
+  headerTitlePill: {
+    height: 44,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerTitle: { fontSize: 16, lineHeight: 22 },
+  headerRightSpacer: { width: 44, height: 44 },
   body: { gap: 8 },
   section: { marginTop: 18 },
   sectionTitle: { marginBottom: 12 },

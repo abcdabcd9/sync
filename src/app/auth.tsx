@@ -159,40 +159,16 @@ export default function AuthScreen() {
   };
 
   const horizontalInset = Math.max(20, insets.left + 12, insets.right + 12);
+  const headerTop = Math.max(insets.top + 8, 16);
   const canDismiss = router.canGoBack();
 
   return (
     <View style={[styles.container, { backgroundColor: palette.pageBg }]}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
 
-      <View
-        style={[
-          styles.topBar,
-          {
-            paddingTop: Math.max(insets.top + 8, 16),
-            paddingHorizontal: horizontalInset,
-          },
-        ]}
-      >
-        {canDismiss ? (
-          <Pressable
-            onPress={() => router.back()}
-            accessibilityRole="button"
-            accessibilityLabel="关闭"
-            style={({ pressed }) => [pressed && styles.pressed]}
-          >
-            <GlassSurface dark={isDark} radius={22} style={styles.closeCircle}>
-              <SemanticIcon name="close" size={18} color={palette.primaryText} />
-            </GlassSurface>
-          </Pressable>
-        ) : (
-          <View style={styles.closePlaceholder} />
-        )}
-      </View>
-
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        style={[styles.content, { paddingHorizontal: horizontalInset }]}
+        style={[styles.content, { paddingHorizontal: horizontalInset, paddingTop: headerTop + 44 }]}
       >
         <Animated.View
           style={[
@@ -291,13 +267,41 @@ export default function AuthScreen() {
           </Pressable>
         </Animated.View>
       </KeyboardAvoidingView>
+
+      {canDismiss ? (
+        <View
+          pointerEvents="box-none"
+          style={[
+            styles.topBar,
+            {
+              top: headerTop,
+              paddingHorizontal: horizontalInset,
+            },
+          ]}
+        >
+          <Pressable
+            onPress={() => router.back()}
+            accessibilityRole="button"
+            accessibilityLabel="关闭"
+            style={({ pressed }) => [pressed && styles.pressed]}
+          >
+            <GlassSurface dark={isDark} radius={22} style={styles.closeCircle}>
+              <SemanticIcon name="close" size={18} color={palette.primaryText} />
+            </GlassSurface>
+          </Pressable>
+        </View>
+      ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
+  container: { flex: 1, position: 'relative' },
   topBar: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    zIndex: 20,
     flexDirection: 'row',
     alignItems: 'center',
   },

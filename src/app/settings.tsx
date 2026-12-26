@@ -234,22 +234,10 @@ export default function SettingsScreen() {
             },
           ]}
         >
-          <View style={[styles.tabletTopBar, { paddingTop: topInset, paddingLeft: leftInset }]}>
-            <Pressable
-              onPress={handleBack}
-              accessibilityRole="button"
-              accessibilityLabel="返回"
-              style={({ pressed }) => [pressed && styles.pressed]}
-            >
-              <GlassSurface dark={isDark} radius={22} style={styles.backCircle}>
-                <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
-              </GlassSurface>
-            </Pressable>
-          </View>
-
           <ScrollView
             showsVerticalScrollIndicator={false}
             contentContainerStyle={{
+              paddingTop: topInset + 58,
               paddingHorizontal: leftInset,
               paddingBottom: Math.max(insets.bottom + 28, 36),
             }}
@@ -346,6 +334,22 @@ export default function SettingsScreen() {
               </Text>
             </Pressable>
           </ScrollView>
+
+          <View
+            pointerEvents="box-none"
+            style={[styles.tabletTopBar, { top: topInset, left: leftInset }]}
+          >
+            <Pressable
+              onPress={handleBack}
+              accessibilityRole="button"
+              accessibilityLabel="返回"
+              style={({ pressed }) => [pressed && styles.pressed]}
+            >
+              <GlassSurface dark={isDark} radius={22} style={styles.backCircle}>
+                <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
+              </GlassSurface>
+            </Pressable>
+          </View>
         </View>
 
         <View style={styles.tabletDetailHost}>
@@ -435,10 +439,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
   },
   tabletSidebar: {
+    position: 'relative',
     borderRightWidth: 1,
   },
   tabletTopBar: {
-    paddingBottom: 14,
+    position: 'absolute',
+    zIndex: 20,
   },
   backCircle: {
     width: 44,

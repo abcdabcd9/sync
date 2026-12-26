@@ -30,14 +30,13 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-n
 import { router } from 'expo-router';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useBrowserSettings } from '../../context/BrowserSessionContext';
-import BrowserPageFrame from '../../components/browser/BrowserPageFrame';
+import BrowserPageFrame, { useBrowserPageScroll } from '../../components/browser/BrowserPageFrame';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import { haptic } from '../../constants/haptics';
 import { browserChromeColors, browserChromeMetrics as M, browserChromeType as T } from '../../components/browser/browserDesign';
 
 export default function BrowserSettings() {
   const { isDark } = useAppTheme();
-  const type = useSharedTypography();
   const {
     currentAdBlockEnabled,
     currentDesktopMode,
@@ -71,43 +70,77 @@ export default function BrowserSettings() {
 
   return (
     <BrowserPageFrame dark={isDark} title="浏览器设置" onBack={handleBack}>
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <Text style={[T.groupLabel, type('400'), { color: palette.secondaryText }]}>网页浏览</Text>
-        <View testID="browser-settings-card" style={[styles.group, { backgroundColor: palette.card }]}>
-          <View style={styles.row}>
-            <Text style={[T.settingTitle, type('500'), { color: palette.primaryText }]}>广告过滤</Text>
-            <Toggle
-              value={adBlockEnabled}
-              onToggle={handleToggleAdBlock}
-              onColor={palette.toggleOn}
-              offColor={palette.toggleOff}
-              thumbColor={palette.toggleThumb}
-              label="广告过滤"
-            />
-            <View style={[styles.divider, { backgroundColor: palette.divider }]} />
-          </View>
-          <View style={styles.row}>
-            <Text style={[T.settingTitle, type('500'), { color: palette.primaryText }]}>桌面网站</Text>
-            <Toggle
-              value={desktopMode}
-              onToggle={handleToggleDesktop}
-              onColor={palette.toggleOn}
-              offColor={palette.toggleOff}
-              thumbColor={palette.toggleThumb}
-              label="桌面网站"
-            />
-          </View>
-        </View>
-        <View style={styles.captions}>
-          <Text style={[T.settingCaption, type('400'), styles.caption, { color: palette.secondaryText }]}>
-            过滤网页中的广告内容。
-          </Text>
-          <Text style={[T.settingCaption, type('400'), styles.caption, { color: palette.secondaryText }]}>
-            桌面网站模式会请求网页的桌面版本。
-          </Text>
-        </View>
-      </ScrollView>
+      <BrowserSettingsBody
+        palette={palette}
+        adBlockEnabled={adBlockEnabled}
+        desktopMode={desktopMode}
+        onToggleAdBlock={handleToggleAdBlock}
+        onToggleDesktop={handleToggleDesktop}
+      />
     </BrowserPageFrame>
+  );
+}
+
+function BrowserSettingsBody({
+  palette,
+  adBlockEnabled,
+  desktopMode,
+  onToggleAdBlock,
+  onToggleDesktop,
+}: {
+  palette: (typeof browserChromeColors)[keyof typeof browserChromeColors];
+  adBlockEnabled: boolean;
+  desktopMode: boolean;
+  onToggleAdBlock: () => void;
+  onToggleDesktop: () => void;
+}) {
+  const type = useSharedTypography();
+  const pageScroll = useBrowserPageScroll();
+
+  return (
+    <ScrollView
+      contentContainerStyle={[
+        styles.content,
+        pageScroll && { paddingTop: pageScroll.topPadding, paddingBottom: pageScroll.bottomPadding },
+      ]}
+      showsVerticalScrollIndicator={false}
+    >
+      {pageScroll?.renderTitle()}
+      <Text style={[T.groupLabel, type('400'), { color: palette.secondaryText }]}>网页浏览</Text>
+      <View testID="browser-settings-card" style={[styles.group, { backgroundColor: palette.card }]}>
+        <View style={styles.row}>
+          <Text style={[T.settingTitle, type('500'), { color: palette.primaryText }]}>广告过滤</Text>
+          <Toggle
+            value={adBlockEnabled}
+            onToggle={onToggleAdBlock}
+            onColor={palette.toggleOn}
+            offColor={palette.toggleOff}
+            thumbColor={palette.toggleThumb}
+            label="广告过滤"
+          />
+          <View style={[styles.divider, { backgroundColor: palette.divider }]} />
+        </View>
+        <View style={styles.row}>
+          <Text style={[T.settingTitle, type('500'), { color: palette.primaryText }]}>桌面网站</Text>
+          <Toggle
+            value={desktopMode}
+            onToggle={onToggleDesktop}
+            onColor={palette.toggleOn}
+            offColor={palette.toggleOff}
+            thumbColor={palette.toggleThumb}
+            label="桌面网站"
+          />
+        </View>
+      </View>
+      <View style={styles.captions}>
+        <Text style={[T.settingCaption, type('400'), styles.caption, { color: palette.secondaryText }]}>
+          过滤网页中的广告内容。
+        </Text>
+        <Text style={[T.settingCaption, type('400'), styles.caption, { color: palette.secondaryText }]}>
+          桌面网站模式会请求网页的桌面版本。
+        </Text>
+      </View>
+    </ScrollView>
   );
 }
 

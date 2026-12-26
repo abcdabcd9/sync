@@ -496,15 +496,152 @@ function BindPartnerContent({
 
   const boundFriend = boundPartnerId ? friends.find((f) => f.id === boundPartnerId) : null;
   const boundPartnerLabel = boundFriend?.nickname || boundFriend?.username || '当前搭子';
+  const headerTop = Math.max(insets.top + 8, 16);
+  const contentTopOffset = headerTop + 54;
+
+  const listHeader = (
+    <>
+      <Text
+        style={[
+          profileType.subPageTitle,
+          font('700'),
+          styles.pageTitle,
+          { color: palette.primaryText },
+        ]}
+      >
+        搭子关系
+      </Text>
+
+      {boundPartnerId ? (
+        <>
+          <View style={[styles.relationCard, { backgroundColor: palette.cardBg }]}>
+            <Text style={[styles.relationName, font('600'), { color: palette.primaryText }]}>
+              {boundPartnerLabel}
+            </Text>
+            <Text style={[profileType.body, font('400'), styles.relationState, { color: palette.secondaryText }]}>
+              已建立搭子关系
+            </Text>
+            <Text style={[profileType.caption, font('400'), styles.relationNote, { color: palette.secondaryText }]}>
+              打卡进度将仅向绑定的搭子发送实时通知
+            </Text>
+          </View>
+
+          <View style={[styles.manageCard, { backgroundColor: palette.cardBg }]}>
+            <Pressable
+              style={({ pressed }) => [styles.manageRow, pressed && styles.pressed]}
+              onPress={onUnbind}
+              accessibilityRole="button"
+              accessibilityLabel="解除搭子关系"
+            >
+              <Text style={[profileType.rowTitle, font('500'), { color: palette.danger }]}>
+                解除搭子关系
+              </Text>
+            </Pressable>
+          </View>
+        </>
+      ) : (
+        <View style={[styles.relationCard, { backgroundColor: palette.cardBg }]}>
+          <Text style={[styles.relationName, font('600'), { color: palette.primaryText }]}>
+            尚未绑定搭子
+          </Text>
+          <Text style={[profileType.caption, font('400'), styles.relationNote, { color: palette.secondaryText }]}>
+            从下方好友中选择一位发送搭子邀请，对方同意后双方打卡进度将互相通知。
+          </Text>
+        </View>
+      )}
+
+      <Text
+        style={[
+          profileType.sectionTitle,
+          font('700'),
+          styles.listHeading,
+          { color: palette.primaryText },
+        ]}
+      >
+        选择好友
+      </Text>
+    </>
+  );
 
   return (
     <View style={[styles.container, { backgroundColor: palette.pageBg }]}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
+
+      <FlatList
+        data={loading ? [] : friends}
+        keyExtractor={(item) => item.id}
+        showsVerticalScrollIndicator={false}
+        style={styles.inner}
+        contentContainerStyle={[
+          geo.tablet && { maxWidth: geo.maxSubPageWidth, alignSelf: 'center', width: '100%' },
+          {
+            paddingTop: contentTopOffset,
+            paddingHorizontal: horizontalInset,
+            paddingBottom: Math.max(insets.bottom + 28, 36),
+          },
+        ]}
+        ListHeaderComponent={listHeader}
+        ListEmptyComponent={
+          loading ? (
+            <View style={styles.center}>
+              <ActivityIndicator color={palette.accent} />
+            </View>
+          ) : (
+            <View style={[styles.emptyCard, { backgroundColor: palette.cardBg }]}>
+              <SemanticIcon name="room" size={32} color={palette.mutedText} />
+              <Text style={[profileType.body, font('400'), styles.emptyText, { color: palette.secondaryText }]}>
+                你还没有添加好友
+              </Text>
+            </View>
+          )
+        }
+        renderItem={({ item, index }) => {
+          const label = item.nickname || item.username || '好友';
+          const isBound = boundPartnerId === item.id;
+          const isFirst = index === 0;
+          const isLast = index === friends.length - 1;
+          return (
+            <Pressable
+              style={({ pressed }) => [
+                styles.friendRow,
+                { backgroundColor: palette.cardBg },
+                isFirst && styles.friendRowFirst,
+                isLast && styles.friendRowLast,
+                !isLast && {
+                  borderBottomWidth: StyleSheet.hairlineWidth,
+                  borderBottomColor: palette.separator,
+                },
+                pressed && styles.pressed,
+              ]}
+              onPress={() => onBindPartner(item.id, label)}
+              accessibilityRole="button"
+              accessibilityLabel={`${label}${isBound ? '，当前已绑定' : '，发送搭子邀请'}`}
+            >
+              <ChatAvatar seed={item.id} name={label} size={42} radius={12} dark={isDark} />
+              <Text
+                numberOfLines={1}
+                style={[profileType.rowTitle, font('500'), styles.friendName, { color: palette.primaryText }]}
+              >
+                {label}
+              </Text>
+              {isBound ? (
+                <SemanticIcon name="check" size={18} color={palette.success} />
+              ) : (
+                <Text style={[profileType.caption, font('500'), { color: palette.accent }]}>
+                  邀请
+                </Text>
+              )}
+            </Pressable>
+          );
+        }}
+      />
+
       <View
+        pointerEvents="box-none"
         style={[
           styles.topBar,
           {
-            paddingTop: Math.max(insets.top + 8, 16),
+            top: headerTop,
             paddingHorizontal: horizontalInset,
           },
         ]}
@@ -520,143 +657,19 @@ function BindPartnerContent({
           </GlassSurface>
         </Pressable>
       </View>
-
-      <View
-        style={[
-          styles.inner,
-          geo.tablet && { maxWidth: geo.maxSubPageWidth, alignSelf: 'center', width: '100%' },
-          { paddingHorizontal: horizontalInset },
-        ]}
-      >
-        <Text
-          style={[
-            profileType.subPageTitle,
-            font('700'),
-            styles.pageTitle,
-            { color: palette.primaryText },
-          ]}
-        >
-          搭子关系
-        </Text>
-
-        {boundPartnerId ? (
-          <>
-            <View style={[styles.relationCard, { backgroundColor: palette.cardBg }]}>
-              <Text style={[styles.relationName, font('600'), { color: palette.primaryText }]}>
-                {boundPartnerLabel}
-              </Text>
-              <Text style={[profileType.body, font('400'), styles.relationState, { color: palette.secondaryText }]}>
-                已建立搭子关系
-              </Text>
-              <Text style={[profileType.caption, font('400'), styles.relationNote, { color: palette.secondaryText }]}>
-                打卡进度将仅向绑定的搭子发送实时通知
-              </Text>
-            </View>
-
-            <View style={[styles.manageCard, { backgroundColor: palette.cardBg }]}>
-              <Pressable
-                style={({ pressed }) => [styles.manageRow, pressed && styles.pressed]}
-                onPress={onUnbind}
-                accessibilityRole="button"
-                accessibilityLabel="解除搭子关系"
-              >
-                <Text style={[profileType.rowTitle, font('500'), { color: palette.danger }]}>
-                  解除搭子关系
-                </Text>
-              </Pressable>
-            </View>
-          </>
-        ) : (
-          <View style={[styles.relationCard, { backgroundColor: palette.cardBg }]}>
-            <Text style={[styles.relationName, font('600'), { color: palette.primaryText }]}>
-              尚未绑定搭子
-            </Text>
-            <Text style={[profileType.caption, font('400'), styles.relationNote, { color: palette.secondaryText }]}>
-              从下方好友中选择一位发送搭子邀请，对方同意后双方打卡进度将互相通知。
-            </Text>
-          </View>
-        )}
-
-        <Text
-          style={[
-            profileType.sectionTitle,
-            font('700'),
-            styles.listHeading,
-            { color: palette.primaryText },
-          ]}
-        >
-          选择好友
-        </Text>
-
-        {loading ? (
-          <View style={styles.center}>
-            <ActivityIndicator color={palette.accent} />
-          </View>
-        ) : friends.length === 0 ? (
-          <View style={[styles.emptyCard, { backgroundColor: palette.cardBg }]}>
-            <SemanticIcon name="room" size={32} color={palette.mutedText} />
-            <Text style={[profileType.body, font('400'), styles.emptyText, { color: palette.secondaryText }]}>
-              你还没有添加好友
-            </Text>
-          </View>
-        ) : (
-          <FlatList
-            data={friends}
-            keyExtractor={(item) => item.id}
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={{ paddingBottom: Math.max(insets.bottom + 28, 36) }}
-            renderItem={({ item, index }) => {
-              const label = item.nickname || item.username || '好友';
-              const isBound = boundPartnerId === item.id;
-              const isFirst = index === 0;
-              const isLast = index === friends.length - 1;
-              return (
-                <Pressable
-                  style={({ pressed }) => [
-                    styles.friendRow,
-                    { backgroundColor: palette.cardBg },
-                    isFirst && styles.friendRowFirst,
-                    isLast && styles.friendRowLast,
-                    !isLast && {
-                      borderBottomWidth: StyleSheet.hairlineWidth,
-                      borderBottomColor: palette.separator,
-                    },
-                    pressed && styles.pressed,
-                  ]}
-                  onPress={() => onBindPartner(item.id, label)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${label}${isBound ? '，当前已绑定' : '，发送搭子邀请'}`}
-                >
-                  <ChatAvatar seed={item.id} name={label} size={42} radius={12} dark={isDark} />
-                  <Text
-                    numberOfLines={1}
-                    style={[profileType.rowTitle, font('500'), styles.friendName, { color: palette.primaryText }]}
-                  >
-                    {label}
-                  </Text>
-                  {isBound ? (
-                    <SemanticIcon name="check" size={18} color={palette.success} />
-                  ) : (
-                    <Text style={[profileType.caption, font('500'), { color: palette.accent }]}>
-                      邀请
-                    </Text>
-                  )}
-                </Pressable>
-              );
-            }}
-          />
-        )}
-      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
+  container: { flex: 1, position: 'relative' },
   topBar: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    zIndex: 20,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingBottom: 10,
   },
   circleBtn: {
     width: 44,

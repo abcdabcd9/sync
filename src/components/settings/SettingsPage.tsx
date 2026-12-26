@@ -103,51 +103,18 @@ export default function SettingsPage({
     else router.replace('/settings');
   };
 
+  const headerTop = Math.max(insets.top + 8, 16);
+  const contentTopOffset = headerTop + 54;
+
   return (
     <View style={[styles.container, { backgroundColor: bg }]}>
       {!embedded ? <StatusBar style={isDark ? 'light' : 'dark'} /> : null}
-
-      {!embedded ? (
-        <View
-          style={[
-            styles.topBar,
-            {
-              paddingTop: Math.max(insets.top + 8, 16),
-              paddingHorizontal: horizontalInset,
-            },
-          ]}
-        >
-          <Pressable
-            onPress={handleBack}
-            accessibilityRole="button"
-            accessibilityLabel="返回"
-            style={({ pressed }) => [pressed && styles.pressed]}
-          >
-            <GlassSurface dark={isDark} radius={22} style={styles.circleBtn}>
-              <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
-            </GlassSurface>
-          </Pressable>
-
-          {centeredNavTitle ? (
-            <Text
-              numberOfLines={1}
-              style={[profileType.navTitle, font('700'), styles.centeredTitle, { color: palette.primaryText }]}
-            >
-              {title}
-            </Text>
-          ) : (
-            <View style={styles.flexSpacer} />
-          )}
-
-          <View style={styles.rightWrap}>{rightSlot}</View>
-        </View>
-      ) : null}
 
       <ScrollView
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{
-          paddingTop: embedded ? Math.max(insets.top + 28, 36) : 0,
+          paddingTop: embedded ? Math.max(insets.top + 28, 36) : contentTopOffset,
           paddingBottom: Math.max(insets.bottom + 36, 48),
         }}
       >
@@ -212,6 +179,45 @@ export default function SettingsPage({
           ) : null}
         </View>
       </ScrollView>
+
+      {!embedded ? (
+        <View
+          pointerEvents="box-none"
+          style={[
+            styles.topBar,
+            {
+              top: headerTop,
+              paddingHorizontal: horizontalInset,
+            },
+          ]}
+        >
+          <Pressable
+            onPress={handleBack}
+            accessibilityRole="button"
+            accessibilityLabel="返回"
+            style={({ pressed }) => [pressed && styles.pressed]}
+          >
+            <GlassSurface dark={isDark} radius={22} style={styles.circleBtn}>
+              <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
+            </GlassSurface>
+          </Pressable>
+
+          {centeredNavTitle ? (
+            <GlassSurface dark={isDark} radius={22} style={styles.centeredTitlePill}>
+              <Text
+                numberOfLines={1}
+                style={[profileType.navTitle, font('700'), { color: palette.primaryText }]}
+              >
+                {title}
+              </Text>
+            </GlassSurface>
+          ) : (
+            <View style={styles.flexSpacer} pointerEvents="none" />
+          )}
+
+          <View style={styles.rightWrap} pointerEvents="box-none">{rightSlot}</View>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -258,12 +264,15 @@ export function GroupTitle({
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
+  container: { flex: 1, position: 'relative' },
   topBar: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    zIndex: 20,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingBottom: 10,
   },
   circleBtn: {
     width: 44,
@@ -271,10 +280,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  centeredTitle: {
-    flex: 1,
-    textAlign: 'center',
-    marginHorizontal: 12,
+  centeredTitlePill: {
+    height: 44,
+    paddingHorizontal: 20,
+    maxWidth: 220,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   flexSpacer: { flex: 1 },
   rightWrap: {

@@ -119,38 +119,17 @@ export default function PartnerHealthDetailScreen() {
   ];
 
   const cardWidth = geo.columns === 3 ? '48.2%' : geo.columns === 2 ? '48.2%' : '100%';
+  const headerTop = Math.max(insets.top + 8, 16);
+  const contentTopOffset = headerTop + 54;
 
   return (
     <View style={[styles.container, { backgroundColor: palette.pageBg }]}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
 
-      <View
-        style={[
-          styles.topBar,
-          {
-            paddingTop: Math.max(insets.top + 8, 16),
-            paddingHorizontal: horizontalInset,
-          },
-        ]}
-      >
-        <Pressable
-          onPress={() => {
-            haptic.light();
-            router.back();
-          }}
-          accessibilityRole="button"
-          accessibilityLabel="返回"
-          style={({ pressed }) => [pressed && styles.pressed]}
-        >
-          <GlassSurface dark={isDark} radius={22} style={styles.circleBtn}>
-            <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
-          </GlassSurface>
-        </Pressable>
-      </View>
-
       <ScrollView
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{
+          paddingTop: contentTopOffset,
           paddingHorizontal: horizontalInset,
           paddingBottom: Math.max(insets.bottom + 40, 56),
         }}
@@ -218,14 +197,44 @@ export default function PartnerHealthDetailScreen() {
           </Text>
         </View>
       </ScrollView>
+
+      <View
+        pointerEvents="box-none"
+        style={[
+          styles.topBar,
+          {
+            top: headerTop,
+            paddingHorizontal: horizontalInset,
+          },
+        ]}
+      >
+        <Pressable
+          onPress={() => {
+            haptic.light();
+            router.back();
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="返回"
+          style={({ pressed }) => [pressed && styles.pressed]}
+        >
+          <GlassSurface dark={isDark} radius={22} style={styles.circleBtn}>
+            <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
+          </GlassSurface>
+        </Pressable>
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
+  container: { flex: 1, position: 'relative' },
   topBar: {
-    paddingBottom: 10,
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    zIndex: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   circleBtn: {
     width: 44,

@@ -389,92 +389,17 @@ export default function HealthDetailScreen() {
     }
   };
 
+  const headerTop = Math.max(insets.top + 8, 16);
+  const contentTopOffset = headerTop + 56;
+
   return (
     <View style={[styles.container, { backgroundColor: palette.pageBg }]}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
 
-      {/* 顶部 Liquid Glass 导航栏：返回 + 摘要/共享/浏览 三段胶囊 + 设置 */}
-      <View
-        style={[
-          styles.topBar,
-          {
-            paddingTop: Math.max(insets.top + 8, 16),
-            paddingHorizontal: horizontalInset,
-          },
-        ]}
-      >
-        <Pressable
-          onPress={() => {
-            haptic.light();
-            router.back();
-          }}
-          accessibilityRole="button"
-          accessibilityLabel="返回"
-          style={({ pressed }) => [pressed && styles.pressed]}
-        >
-          <GlassSurface dark={isDark} radius={22} style={styles.circleBtn}>
-            <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
-          </GlassSurface>
-        </Pressable>
-
-        <GlassSurface dark={isDark} radius={22} style={styles.segmentPill}>
-          {(
-            [
-              { key: 'summary', label: '摘要' },
-              { key: 'sharing', label: '共享' },
-              { key: 'browse', label: '浏览' },
-            ] as const
-          ).map((tab) => {
-            const active = segment === tab.key;
-            return (
-              <Pressable
-                key={tab.key}
-                onPress={() => {
-                  haptic.selection();
-                  setSegment(tab.key);
-                }}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: active }}
-                style={[
-                  styles.segmentBtn,
-                  active && [
-                    styles.segmentBtnActive,
-                    { backgroundColor: palette.segmentActiveBg },
-                  ],
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.segmentText,
-                    font(active ? '600' : '400'),
-                    { color: active ? palette.primaryText : palette.secondaryText },
-                  ]}
-                >
-                  {tab.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </GlassSurface>
-
-        <Pressable
-          onPress={() => {
-            haptic.light();
-            router.push('/settings/health');
-          }}
-          accessibilityRole="button"
-          accessibilityLabel="健康设置"
-          style={({ pressed }) => [pressed && styles.pressed]}
-        >
-          <GlassSurface dark={isDark} radius={22} style={styles.circleBtn}>
-            <SemanticIcon name="settings" size={19} color={palette.primaryText} />
-          </GlassSurface>
-        </Pressable>
-      </View>
-
       <ScrollView
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{
+          paddingTop: contentTopOffset,
           paddingBottom: Math.max(insets.bottom + 40, 56),
           paddingHorizontal: horizontalInset,
         }}
@@ -872,17 +797,100 @@ export default function HealthDetailScreen() {
           )}
         </View>
       </ScrollView>
+
+      {/* 顶部悬浮 Liquid Glass 导航栏：返回 + 摘要/共享/浏览 三段胶囊 + 设置 */}
+      <View
+        pointerEvents="box-none"
+        style={[
+          styles.topBar,
+          {
+            top: headerTop,
+            paddingHorizontal: horizontalInset,
+          },
+        ]}
+      >
+        <Pressable
+          onPress={() => {
+            haptic.light();
+            router.back();
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="返回"
+          style={({ pressed }) => [pressed && styles.pressed]}
+        >
+          <GlassSurface dark={isDark} radius={22} style={styles.circleBtn}>
+            <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
+          </GlassSurface>
+        </Pressable>
+
+        <GlassSurface dark={isDark} radius={22} style={styles.segmentPill}>
+          {(
+            [
+              { key: 'summary', label: '摘要' },
+              { key: 'sharing', label: '共享' },
+              { key: 'browse', label: '浏览' },
+            ] as const
+          ).map((tab) => {
+            const active = segment === tab.key;
+            return (
+              <Pressable
+                key={tab.key}
+                onPress={() => {
+                  haptic.selection();
+                  setSegment(tab.key);
+                }}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                style={[
+                  styles.segmentBtn,
+                  active && [
+                    styles.segmentBtnActive,
+                    { backgroundColor: palette.segmentActiveBg },
+                  ],
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.segmentText,
+                    font(active ? '600' : '400'),
+                    { color: active ? palette.primaryText : palette.secondaryText },
+                  ]}
+                >
+                  {tab.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </GlassSurface>
+
+        <Pressable
+          onPress={() => {
+            haptic.light();
+            router.push('/settings/health');
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="健康设置"
+          style={({ pressed }) => [pressed && styles.pressed]}
+        >
+          <GlassSurface dark={isDark} radius={22} style={styles.circleBtn}>
+            <SemanticIcon name="settings" size={19} color={palette.primaryText} />
+          </GlassSurface>
+        </Pressable>
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
+  container: { flex: 1, position: 'relative' },
   topBar: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    zIndex: 20,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingBottom: 12,
     gap: 10,
   },
   circleBtn: {

@@ -273,41 +273,26 @@ export default function ChatMainScreen() {
         },
       ]}
     >
-      <View
-        style={[
-          styles.header,
-          { paddingTop: topPad, paddingLeft: headerPaddingLeft, paddingRight: headerPaddingRight },
-        ]}
-      >
-        <Text style={[chatType.pageTitle, font('700'), { color: palette.primaryText }]}>
-          聊天
-        </Text>
-        <Pressable
-          onPress={() => {
-            haptic.light();
-            setPlusMenuVisible(true);
-          }}
-          accessibilityRole="button"
-          accessibilityLabel="更多操作"
-          accessibilityHint="打开联系人或添加好友菜单"
-          style={({ pressed }) => [pressed && styles.pressed]}
-        >
-          <GlassSurface dark={isDark} radius={22} style={styles.plusBtn}>
-            <SemanticIcon name="add" size={22} color={palette.primaryText} />
-          </GlassSurface>
-        </Pressable>
-      </View>
-
       {loading || isOwnerMismatch ? (
-        <View style={styles.center}>
+        <View style={[styles.center, { paddingTop: topPad + 56 }]}>
           <ActivityIndicator color={palette.secondaryText} />
         </View>
       ) : (
         <Animated.View style={[styles.flex, { transform: [{ translateY: listSlideAnim }] }]}>
           <ScrollView
             showsVerticalScrollIndicator={false}
-            contentContainerStyle={{ paddingTop: 6, paddingBottom: bottomPad }}
+            contentContainerStyle={{ paddingTop: topPad, paddingBottom: bottomPad }}
           >
+            <View
+              style={[
+                styles.header,
+                { paddingLeft: headerPaddingLeft, paddingRight: headerPaddingRight + 52 },
+              ]}
+            >
+              <Text style={[chatType.pageTitle, font('700'), { color: palette.primaryText }]}>
+                聊天
+              </Text>
+            </View>
             {visibleConversations.length === 0 ? (
               <View style={styles.emptyBox}>
                 <SemanticIcon name="chatBubbles" size={48} color={palette.mutedText} />
@@ -340,6 +325,27 @@ export default function ChatMainScreen() {
           </ScrollView>
         </Animated.View>
       )}
+
+      {/* 右上悬浮 Liquid Glass「+」圆钮：上滑会话列表时内容自然穿透到玻璃按钮后方 */}
+      <View
+        pointerEvents="box-none"
+        style={[styles.floatingPlusWrap, { top: topPad, right: headerPaddingRight }]}
+      >
+        <Pressable
+          onPress={() => {
+            haptic.light();
+            setPlusMenuVisible(true);
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="更多操作"
+          accessibilityHint="打开联系人或添加好友菜单"
+          style={({ pressed }) => [pressed && styles.pressed]}
+        >
+          <GlassSurface dark={isDark} radius={22} style={styles.plusBtn}>
+            <SemanticIcon name="add" size={22} color={palette.primaryText} />
+          </GlassSurface>
+        </Pressable>
+      </View>
     </View>
   );
 
@@ -523,7 +529,8 @@ export default function ChatMainScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   flex: { flex: 1 },
-  masterColumn: { flex: 1 },
+  masterColumn: { flex: 1, position: 'relative' },
+  floatingPlusWrap: { position: 'absolute', zIndex: 20 },
   tabletRow: { flex: 1, flexDirection: 'row' },
   authGate: { justifyContent: 'center', alignItems: 'center' },
   authGateText: { fontSize: 17, lineHeight: 23 },

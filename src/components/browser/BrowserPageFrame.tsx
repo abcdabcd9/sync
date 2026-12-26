@@ -1,4 +1,4 @@
-import { useRef, type ComponentRef, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useRef, type ComponentRef, type ReactNode } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { BlurTargetView } from 'expo-blur';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -7,6 +7,18 @@ import SemanticIcon from '../ui/SemanticIcon';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
 import { useSharedTypography } from '../ui/sharedTypography';
 import { browserChromeColors, browserChromeType, browserPageGeometry } from './browserDesign';
+
+export interface BrowserPageScrollContextValue {
+  topPadding: number;
+  bottomPadding: number;
+  renderTitle: () => ReactNode;
+}
+
+const BrowserPageScrollContext = createContext<BrowserPageScrollContextValue | null>(null);
+
+export function useBrowserPageScroll(): BrowserPageScrollContextValue | null {
+  return useContext(BrowserPageScrollContext);
+}
 
 interface BrowserPageFrameProps {
   dark: boolean;
@@ -28,23 +40,33 @@ export default function BrowserPageFrame({
   const type = useSharedTypography();
   const blurTarget = useRef<ComponentRef<typeof View> | null>(null);
 
+  const scrollCtx = useMemo<BrowserPageScrollContextValue>(
+    () => ({
+      topPadding: geometry.titleY,
+      bottomPadding: Math.max(insets.bottom + 24, 32),
+      renderTitle: () => (
+        <Text
+          accessibilityRole="header"
+          testID="browser-page-title"
+          style={[browserChromeType.pageTitle, type('700'), { color: colors.primaryText }]}
+        >
+          {title}
+        </Text>
+      ),
+    }),
+    [geometry.titleY, insets.bottom, colors.primaryText, title, type],
+  );
+
   // 🚨 P0 Android 原生闪退隔离：Android 不使用 BlurTargetView 采样（见 GlassSurface）。
   const ContentContainer = Platform.OS === 'android' ? View : BlurTargetView;
   return (
     <View style={[styles.root, { backgroundColor: colors.canvas }]}>
       <ContentContainer ref={Platform.OS === 'android' ? undefined : blurTarget} style={styles.root}>
-        <View
-          style={[styles.body, { marginTop: geometry.titleY, paddingBottom: insets.bottom }]}
-        >
+        <View style={styles.body}>
           <View style={[styles.column, { maxWidth: geometry.columnWidth, width: width - 2 * geometry.contentInset }]}>
-            <Text
-              accessibilityRole="header"
-              testID="browser-page-title"
-              style={[browserChromeType.pageTitle, type('700'), { color: colors.primaryText }]}
-            >
-              {title}
-            </Text>
-            {children}
+            <BrowserPageScrollContext.Provider value={scrollCtx}>
+              {children}
+            </BrowserPageScrollContext.Provider>
           </View>
         </View>
       </ContentContainer>
@@ -90,6 +112,7 @@ const styles = StyleSheet.create({
   column: { flex: 1 },
   navBar: {
     position: 'absolute',
+    zIndex: 20,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
