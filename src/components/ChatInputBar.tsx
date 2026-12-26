@@ -1086,7 +1086,7 @@ const styles = StyleSheet.create({
   },
   pillTextInput: {
     flex: 1,
-    fontSize: 16,
+    fontSize: 15,
     lineHeight: 20,
     maxHeight: 112,
     paddingTop: Platform.OS === 'ios' ? 6 : 4,

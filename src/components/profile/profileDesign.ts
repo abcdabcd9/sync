@@ -47,7 +47,8 @@ export const profileColors = {
 } as const;
 
 export const profileType = {
-  pageTitle: { fontSize: 30, lineHeight: 38, fontWeight: '700' },
+  // 与全站所有一级主页面（首页 / 影院 / 聊天 / 健康 / 浏览器 / 设置）统一为 34px Bold
+  pageTitle: { fontSize: 34, lineHeight: 41, fontWeight: '700' },
   subPageTitle: { fontSize: 34, lineHeight: 41, fontWeight: '700' },
   navTitle: { fontSize: 19, lineHeight: 24, fontWeight: '700' },
   nickname: { fontSize: 24, lineHeight: 32, fontWeight: '700' },

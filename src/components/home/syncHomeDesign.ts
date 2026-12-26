@@ -35,7 +35,7 @@ export const syncHomeColors = {
 } as const;
 
 export const syncHomeType = {
-  brandTitle: { fontSize: 34, lineHeight: 42, fontWeight: '700' },
+  brandTitle: { fontSize: 34, lineHeight: 41, fontWeight: '700' },
   brandSubtitle: { fontSize: 14, lineHeight: 20, fontWeight: '400' },
   sectionTitle: { fontSize: 22, lineHeight: 28, fontWeight: '700' },
   cardTitle: { fontSize: 17, lineHeight: 23, fontWeight: '500' },
@@ -61,8 +61,8 @@ export interface SyncHomeGeometry {
 
 /**
  * Figma `06 · Sync 主界面` 三档标准视口几何：
- * - Phone `247:403` / `251:452` (402×874)：24dp 边距，2×2 快捷入口高 136
- * - iPad Portrait `252:491` / `252:658` (834×1194)：40dp 边距，顶部居中胶囊，快捷入口高 144
+ * - Phone `247:403` / `251:452` (402×874)：24dp 边距，2×2 快捷入口紧凑高 118（与影院入口卡片比例协调）
+ * - iPad Portrait `252:491` / `252:658` (834×1194)：40dp 边距，顶部居中胶囊，快捷入口高 124
  * - iPad Landscape `252:574` / `252:741` (1194×834)：左右双栏（左 2×2 快捷入口，右 410dp 我的搭子 + 最近活动）
  */
 export function getSyncHomeGeometry(layout: DeviceLayout, viewportWidth: number): SyncHomeGeometry {
@@ -78,7 +78,7 @@ export function getSyncHomeGeometry(layout: DeviceLayout, viewportWidth: number)
       topPadding: 92,
       sectionGap: 24,
       gridGap: 16,
-      entryHeight: 144,
+      entryHeight: 124,
       rightColumnWidth,
       splitGap: 28,
     };
@@ -93,7 +93,7 @@ export function getSyncHomeGeometry(layout: DeviceLayout, viewportWidth: number)
       topPadding: 92,
       sectionGap: 26,
       gridGap: 18,
-      entryHeight: 144,
+      entryHeight: 124,
       rightColumnWidth: 0,
       splitGap: 0,
     };
@@ -105,9 +105,9 @@ export function getSyncHomeGeometry(layout: DeviceLayout, viewportWidth: number)
     landscape: false,
     inset: 24,
     topPadding: 20,
-    sectionGap: 26,
+    sectionGap: 24,
     gridGap: 10,
-    entryHeight: 136,
+    entryHeight: 118,
     rightColumnWidth: 0,
     splitGap: 0,
   };

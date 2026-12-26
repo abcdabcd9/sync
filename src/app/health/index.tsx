@@ -534,7 +534,11 @@ export default function HealthDetailScreen() {
                         <View style={styles.metricValueRow}>
                           <Text
                             numberOfLines={1}
-                            style={[healthType.metricValue, font('700'), { color: palette.primaryText }]}
+                            style={[
+                              card.value.length > 6 ? healthType.metricValueCompact : healthType.metricValue,
+                              font('600'),
+                              { color: palette.primaryText },
+                            ]}
                           >
                             {card.value}
                           </Text>
@@ -861,12 +865,12 @@ export default function HealthDetailScreen() {
                   >
                     <View style={[styles.browseBar, { backgroundColor: cat.color }]} />
                     <View style={styles.browseTextCol}>
-                      <Text style={[styles.browseTitle, font('600'), { color: cat.color }]}>
+                      <Text style={[styles.browseTitle, font('500'), { color: cat.color }]}>
                         {cat.title}
                       </Text>
                       <Text
                         numberOfLines={1}
-                        style={[healthType.caption, font('400'), { color: palette.secondaryText }]}
+                        style={[healthType.micro, font('400'), { color: palette.secondaryText }]}
                       >
                         {cat.desc}
                       </Text>
@@ -1066,7 +1070,7 @@ const styles = StyleSheet.create({
   },
   dateLabel: { marginTop: 4 },
   editLink: { paddingVertical: 6, paddingHorizontal: 4 },
-  editLinkText: { fontSize: 15, lineHeight: 20 },
+  editLinkText: { fontSize: 14, lineHeight: 19 },
   metricGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -1243,8 +1247,8 @@ const styles = StyleSheet.create({
     gap: 3,
   },
   browseTitle: {
-    fontSize: 16,
-    lineHeight: 21,
+    fontSize: 17,
+    lineHeight: 22,
   },
   pressed: { opacity: 0.68 },
 });

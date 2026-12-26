@@ -1002,7 +1002,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  headerTitle: { fontSize: 16, fontWeight: '600' },
+  headerTitle: { fontSize: 17, fontWeight: '500' },
   chatArea: { flex: 1, position: 'relative' }, listContent: { paddingHorizontal: 16 },
   loadingContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   timeDividerContainer: { alignItems: 'center', justifyContent: 'center', marginVertical: 10, width: '100%' },

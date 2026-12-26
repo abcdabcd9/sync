@@ -181,8 +181,8 @@ const styles = StyleSheet.create({
   },
   unreadText: {
     color: '#ffffff',
-    fontSize: 12,
-    lineHeight: 15,
+    fontSize: 13,
+    lineHeight: 16,
   },
   mutedDot: {
     width: 8,

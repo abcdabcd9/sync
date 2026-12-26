@@ -444,7 +444,7 @@ export default function CinemaHomeView({
                     numberOfLines={1}
                     style={[
                       cinemaHomeType.thumbTitle,
-                      font('600'),
+                      font('500'),
                       styles.tileTitle,
                       { color: palette.primaryText },
                     ]}

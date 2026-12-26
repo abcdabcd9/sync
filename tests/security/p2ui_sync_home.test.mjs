@@ -9,13 +9,13 @@ test('Sync Home responsive geometry matches Phone, iPad Portrait, and iPad Lands
   assert.equal(phone.tablet, false);
   assert.equal(phone.landscape, false);
   assert.equal(phone.inset, 24);
-  assert.equal(phone.entryHeight, 136);
+  assert.equal(phone.entryHeight, 118);
 
   const portrait = getSyncHomeGeometry(getDeviceLayout(834, 1194), 834);
   assert.equal(portrait.tablet, true);
   assert.equal(portrait.landscape, false);
   assert.equal(portrait.inset, 40);
-  assert.equal(portrait.entryHeight, 144);
+  assert.equal(portrait.entryHeight, 124);
 
   const landscape = getSyncHomeGeometry(getDeviceLayout(1194, 834), 1194);
   assert.equal(landscape.tablet, true);

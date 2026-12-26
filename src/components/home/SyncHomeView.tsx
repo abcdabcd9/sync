@@ -447,10 +447,10 @@ const styles = StyleSheet.create({
     alignItems: 'stretch',
   },
   entryCard: {
-    flex: 1,
+    width: '100%',
     borderRadius: 22,
     paddingHorizontal: 16,
-    paddingVertical: 15,
+    paddingVertical: 14,
     justifyContent: 'space-between',
   },
   entryHeader: {
@@ -464,7 +464,7 @@ const styles = StyleSheet.create({
     borderRadius: 2.5,
   },
   entryDesc: {
-    marginTop: 12,
+    marginTop: 8,
   },
   entryFooter: {
     flexDirection: 'row',

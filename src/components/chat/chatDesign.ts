@@ -66,10 +66,10 @@ export const chatColors = {
 } as const;
 
 export const chatType = {
-  pageTitle: { fontSize: 34, lineHeight: 42, fontWeight: '700' },
+  pageTitle: { fontSize: 34, lineHeight: 41, fontWeight: '700' },
   sectionTitle: { fontSize: 20, lineHeight: 26, fontWeight: '700' },
-  rowTitle: { fontSize: 16, lineHeight: 22, fontWeight: '500' },
-  rowSubtitle: { fontSize: 13, lineHeight: 18, fontWeight: '400' },
+  rowTitle: { fontSize: 17, lineHeight: 22, fontWeight: '500' },
+  rowSubtitle: { fontSize: 14, lineHeight: 19, fontWeight: '400' },
   timestamp: { fontSize: 12, lineHeight: 16, fontWeight: '400' },
   bubble: { fontSize: 16, lineHeight: 22, fontWeight: '400' },
   actionPill: { fontSize: 15, lineHeight: 20, fontWeight: '500' },

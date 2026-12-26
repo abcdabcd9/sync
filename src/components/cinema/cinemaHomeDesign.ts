@@ -41,14 +41,14 @@ export const cinemaHomeColors = {
 } as const;
 
 export const cinemaHomeType = {
-  pageTitle: { fontSize: 34, lineHeight: 42, fontWeight: '700' },
-  sectionTitle: { fontSize: 22, lineHeight: 28, fontWeight: '700' },
+  pageTitle: { fontSize: 34, lineHeight: 41, fontWeight: '700' },
+  sectionTitle: { fontSize: 23, lineHeight: 28, fontWeight: '700' },
   sectionAction: { fontSize: 14, lineHeight: 19, fontWeight: '500' },
   hero: { fontSize: 19, lineHeight: 24, fontWeight: '700' },
   heroTablet: { fontSize: 24, lineHeight: 30, fontWeight: '700' },
   cardTitle: { fontSize: 18, lineHeight: 23, fontWeight: '700' },
-  cardSubtitle: { fontSize: 13, lineHeight: 18, fontWeight: '400' },
-  thumbTitle: { fontSize: 14, lineHeight: 19, fontWeight: '600' },
+  cardSubtitle: { fontSize: 12, lineHeight: 16, fontWeight: '400' },
+  thumbTitle: { fontSize: 14, lineHeight: 19, fontWeight: '500' },
   thumbMeta: { fontSize: 12, lineHeight: 16, fontWeight: '400' },
 } as const satisfies Record<string, TextStyle>;
 
