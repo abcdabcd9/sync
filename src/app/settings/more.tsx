@@ -55,30 +55,25 @@ export default function MoreSettingsScreen() {
   return (
     <SettingsPage
       title="更多"
-      footer="关怀模式与界面语言将在后续版本接入全局渲染，当前仅保存你的偏好。"
+      footer="恢复默认设置将重置应用偏好。"
     >
-      <GroupTitle style={styles.firstTitle}>无障碍</GroupTitle>
+      <GroupTitle style={styles.firstTitle}>偏好设置</GroupTitle>
       <Group>
         <SwitchRow
-          title="关怀模式"
+          title="关怀"
           desc="放大全局字号与行高，方便长辈使用"
           value={settings.careMode}
           onValueChange={(v) => updateSetting('careMode', v)}
           isFirst
-          isLast
         />
-      </Group>
-
-      <GroupTitle>语言</GroupTitle>
-      <Group>
         <Pressable
           style={({ pressed }) => [styles.row, pressed && styles.pressed]}
           onPress={handlePickLanguage}
           accessibilityRole="button"
-          accessibilityLabel={`界面语言，当前${currentLang}`}
+          accessibilityLabel={`语言，当前${currentLang}`}
         >
           <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
-            界面语言
+            语言
           </Text>
           <View style={styles.right}>
             <Text style={[profileType.rowValue, font('400'), { color: palette.secondaryText }]}>
@@ -89,7 +84,7 @@ export default function MoreSettingsScreen() {
         </Pressable>
       </Group>
 
-      <GroupTitle>重置</GroupTitle>
+      <GroupTitle>恢复设置</GroupTitle>
       <Group>
         <Pressable
           style={({ pressed }) => [styles.resetRow, pressed && styles.pressed]}

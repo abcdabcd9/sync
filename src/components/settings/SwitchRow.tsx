@@ -41,7 +41,7 @@ export default function SwitchRow({
         style={[
           styles.row,
           !isLast && {
-            borderBottomWidth: StyleSheet.hairlineWidth,
+            borderBottomWidth: 1,
             borderBottomColor: palette.separator,
           },
         ]}

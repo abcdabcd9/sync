@@ -49,10 +49,10 @@ test('videoSource: buildPlaybackSource respects platform caching & local file pa
   assert.equal(iosHls.useCaching, undefined);
   assert.equal(iosHls.headers.Referer, 'https://site.com/play/1-1-1.html');
 
-  // Android HLS enables useCaching
+  // Android HLS must NOT enable useCaching (prevents Media3 ABR locking to cached low-res rendition)
   const androidHls = videoSource.buildPlaybackSource('https://cdn.example.com/live/index.m3u8', 'https://site.com/play/1-1-1.html', 'android');
   assert.equal(androidHls.contentType, 'hls');
-  assert.equal(androidHls.useCaching, true);
+  assert.equal(androidHls.useCaching, undefined);
 
   // Progressive MP4 enables useCaching on both iOS & Android
   const iosMp4 = videoSource.buildPlaybackSource('https://cdn.example.com/v.mp4', null, 'ios');
@@ -269,7 +269,9 @@ test('source contracts: stability upgrades, pre-sniffing, offline MP4 download &
   const useCinemaSrc = fs.readFileSync(path.join(ROOT, 'src/hooks/useCinema.tsx'), 'utf8');
   assert.ok(useCinemaSrc.includes('p.bufferOptions ='), 'bufferOptions must be configured');
   assert.ok(useCinemaSrc.includes("p.audioMixingMode = 'mixWithOthers'"), 'audioMixingMode must align');
-  assert.ok(useCinemaSrc.includes('preferredForwardBufferDuration: 45'), '45s forward buffer expected');
+  assert.ok(useCinemaSrc.includes('p.maxResolution = null'), 'maxResolution must remain uncapped for HD');
+  assert.ok(useCinemaSrc.includes('preferredForwardBufferDuration: 20'), 'iOS 20s ABR-friendly forward buffer expected');
+  assert.ok(useCinemaSrc.includes('preferredForwardBufferDuration: 15'), 'Android 15s ABR-friendly forward buffer expected');
   assert.ok(useCinemaSrc.includes('registerPreSniffedEpisode'), 'pre-sniff cache must be exposed');
   assert.ok(useCinemaSrc.includes('retryPlayback'), 'manual retry must be exposed');
   assert.ok(!useCinemaSrc.includes('localReplaceTailRef'), 'blocking serial replace queue must be removed');

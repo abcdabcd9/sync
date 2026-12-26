@@ -45,7 +45,7 @@ export default function AppearanceSettingsScreen() {
                 style={({ pressed }) => [
                   styles.row,
                   !isLast && {
-                    borderBottomWidth: StyleSheet.hairlineWidth,
+                    borderBottomWidth: 1,
                     borderBottomColor: palette.separator,
                   },
                   pressed && styles.pressed,

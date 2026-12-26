@@ -61,6 +61,7 @@ export function useSettingsSplit(): SettingsSplitContextValue {
  */
 interface SettingsPageProps {
   title: string;
+  subtitle?: string;
   children?: ReactNode;
   footer?: ReactNode;
   onBack?: () => void;
@@ -71,6 +72,7 @@ interface SettingsPageProps {
 
 export default function SettingsPage({
   title,
+  subtitle,
   children,
   footer,
   onBack,
@@ -161,30 +163,44 @@ export default function SettingsPage({
           ]}
         >
           {embedded ? (
-            <View style={styles.embeddedHeaderRow}>
+            <View style={styles.embeddedHeaderBlock}>
+              <View style={styles.embeddedHeaderRow}>
+                <Text
+                  style={[
+                    profileType.subPageTitle,
+                    font('700'),
+                    styles.embeddedTitle,
+                    { color: palette.primaryText },
+                  ]}
+                >
+                  {title}
+                </Text>
+                {rightSlot ? <View style={styles.rightWrap}>{rightSlot}</View> : null}
+              </View>
+              {subtitle ? (
+                <Text style={[styles.subtitleText, font('400'), { color: palette.secondaryText }]}>
+                  {subtitle}
+                </Text>
+              ) : null}
+            </View>
+          ) : !centeredNavTitle ? (
+            <View style={styles.titleBlock}>
               <Text
                 style={[
                   profileType.subPageTitle,
                   font('700'),
-                  styles.embeddedTitle,
+                  styles.largeTitle,
                   { color: palette.primaryText },
                 ]}
               >
                 {title}
               </Text>
-              {rightSlot ? <View style={styles.rightWrap}>{rightSlot}</View> : null}
+              {subtitle ? (
+                <Text style={[styles.subtitleText, font('400'), { color: palette.secondaryText }]}>
+                  {subtitle}
+                </Text>
+              ) : null}
             </View>
-          ) : !centeredNavTitle ? (
-            <Text
-              style={[
-                profileType.subPageTitle,
-                font('700'),
-                styles.largeTitle,
-                { color: palette.primaryText },
-              ]}
-            >
-              {title}
-            </Text>
           ) : null}
 
           {children}
@@ -270,18 +286,28 @@ const styles = StyleSheet.create({
   inner: {
     width: '100%',
   },
-  largeTitle: {
+  titleBlock: {
     marginTop: 6,
     marginBottom: 18,
+  },
+  largeTitle: {
+    marginBottom: 0,
+  },
+  embeddedHeaderBlock: {
+    marginBottom: 20,
   },
   embeddedHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 20,
   },
   embeddedTitle: {
     flex: 1,
+  },
+  subtitleText: {
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: 6,
   },
   group: {
     borderRadius: 18,

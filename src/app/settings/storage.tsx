@@ -172,7 +172,7 @@ export default function StorageSettingsScreen() {
               style={[
                 styles.row,
                 index < rows.length - 1 && {
-                  borderBottomWidth: StyleSheet.hairlineWidth,
+                  borderBottomWidth: 1,
                   borderBottomColor: palette.separator,
                 },
               ]}

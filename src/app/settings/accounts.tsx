@@ -181,7 +181,7 @@ export default function AccountsSettingsScreen() {
                   style={[
                     styles.row,
                     !isLast && {
-                      borderBottomWidth: StyleSheet.hairlineWidth,
+                      borderBottomWidth: 1,
                       borderBottomColor: palette.separator,
                     },
                   ]}

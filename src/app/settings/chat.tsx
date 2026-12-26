@@ -36,9 +36,10 @@ export default function ChatSettingsScreen() {
   return (
     <SettingsPage
       title="聊天设置"
-      footer="听筒模式与消息预览将在后续版本接入聊天页，当前仅保存你的偏好。"
+      subtitle="管理聊天的显示与使用偏好。"
+      footer="听筒模式与消息预览已保存偏好，聊天背景实时生效。"
     >
-      <GroupTitle style={styles.firstTitle}>外观</GroupTitle>
+      <GroupTitle style={styles.firstTitle}>聊天外观</GroupTitle>
       <Group>
         <Pressable
           style={({ pressed }) => [styles.row, pressed && styles.pressed]}
@@ -58,10 +59,10 @@ export default function ChatSettingsScreen() {
         </Pressable>
       </Group>
 
-      <GroupTitle>播放与提醒</GroupTitle>
+      <GroupTitle>聊天偏好</GroupTitle>
       <Group>
         <SwitchRow
-          title="听筒模式"
+          title="使用听筒播放语音"
           desc="播放语音消息时使用听筒而非扬声器"
           value={settings.earpieceMode}
           onValueChange={(v) => updateSetting('earpieceMode', v)}

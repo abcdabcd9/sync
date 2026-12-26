@@ -175,16 +175,20 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     p.audioMixingMode = 'mixWithOthers';
     // 放宽 seek 容差到 ±1.5s，匹配常见 HLS 关键帧间隔，显著缩短拖动/快进起播延迟
     p.seekTolerance = { toleranceBefore: 1.5, toleranceAfter: 1.5 };
-    // 跨平台前向缓冲配置：
-    // - iOS：从系统默认 0（极短保守缓冲）提升到 45s，避免第三方慢 CDN 稍有波动即枯竭转圈
-    // - Android：预缓冲 45s，卡顿后仅需 1.5s 即可恢复播放（默认 ExoPlayer 需攒满 5s）
+    // 解除分辨率上限，允许自适应流优先选择最高清晰度（1080p / 原画）
+    p.maxResolution = null;
+    // 跨平台前向缓冲配置（兼顾抗抖动与高清 ABR 升档）：
+    // - iOS：20s 前向缓冲（避免过长 45s 促使 AVPlayer 降码率起播，同时足够抗 CDN 短时波动）
+    // - Android：15s 目标缓冲（expo-video 会同时把 minBufferUs 与 maxBufferUs 设为该值；
+    //   若设成 45s，ExoPlayer ABR 在攒满 45s 前会长期锁定在低清档位导致画面发糊，15s 与默认
+    //   minBuffer 对齐，既防转圈又能快速升至原画）
     p.bufferOptions = Platform.OS === 'ios'
       ? {
-          preferredForwardBufferDuration: 45,
+          preferredForwardBufferDuration: 20,
           waitsToMinimizeStalling: true,
         }
       : {
-          preferredForwardBufferDuration: 45,
+          preferredForwardBufferDuration: 15,
           minBufferForPlayback: 1.5,
           maxBufferBytes: 0,
           prioritizeTimeOverSizeThreshold: true,

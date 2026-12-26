@@ -98,20 +98,21 @@ export function buildVideoSource(
  * 策略：
  * - 本地文件（`file://` / `content://` / `ph://`）原样返回，零网络开销直接秒开；
  * - 显式标注 `contentType`（`'hls'` / `'progressive'` / `'auto'`）；
- * - `useCaching`：MP4 等 progressive 源双端开启；HLS 仅在 Android 端开启
- *   （SDK 58 明确限制 iOS 不支持对 HLS 开启 `useCaching`）。
+ * - `useCaching`：仅对 MP4 等单码率 progressive 源开启缓存；
+ *   对 HLS（`.m3u8`）自适应多码率流在双端均关闭 `useCaching`（iOS 本身不支持；
+ *   Android 开启后会启用 `TransportFallbackLoadErrorHandlingPolicy`，容易把多码率
+ *   HLS 锁定在起播阶段缓存的低清档位导致画质发糊）。
  */
 export function buildPlaybackSource(
   url: string | null | undefined,
   referer: string | null | undefined,
   platform: string = 'ios',
 ): string | null | VideoSourceObject {
+  void platform;
   const base = buildVideoSource(url, referer);
   if (!base || typeof base === 'string') return base;
   const contentType = inferVideoContentType(base.uri);
-  const useCaching =
-    contentType === 'progressive' ||
-    (contentType === 'hls' && platform === 'android');
+  const useCaching = contentType === 'progressive';
   const result: PlaybackSourceResult = {
     ...base,
     contentType,

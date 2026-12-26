@@ -1,4 +1,4 @@
-import React, { type ComponentRef, useRef, useState } from 'react';
+import React, { type ComponentRef, useEffect, useRef, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -7,16 +7,24 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 
 import { useHealthData } from '../../hooks/useHealthData';
+import { useAuth } from '../../hooks/useAuth';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
 import MealListItem from '../../components/MealListItem';
 import MealDetailSheet from '../../components/MealDetailSheet';
 import WaterProgress from '../../components/WaterProgress';
+import HealthV2ModuleModal, {
+  DEFAULT_HEALTH_V2_DATA,
+  getHealthV2ModuleMeta,
+  type HealthV2LocalData,
+  type HealthV2ModuleKey,
+} from '../../components/health/HealthV2ModuleModal';
 import GlassSurface from '../../components/ui/GlassSurface';
 import SemanticIcon from '../../components/ui/SemanticIcon';
 import { getDeviceLayout } from '../../components/ui/adaptiveLayout';
@@ -98,6 +106,36 @@ export default function HealthDetailScreen() {
   const [segment, setSegment] = useState<HealthSegment>('summary');
   const [scrollEnabled, setScrollEnabled] = useState(true);
   const [todayLabel] = useState(() => formatHealthDateLabel(new Date()));
+  const { user } = useAuth()!;
+  const v2StorageKey = `@health_v2_records_${user?.id || 'guest'}`;
+  const [v2Data, setV2Data] = useState<HealthV2LocalData>(DEFAULT_HEALTH_V2_DATA);
+  const [activeV2Module, setActiveV2Module] = useState<HealthV2ModuleKey | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const raw = await AsyncStorage.getItem(v2StorageKey);
+        if (!cancelled && raw) {
+          const parsed = JSON.parse(raw) as Partial<HealthV2LocalData>;
+          setV2Data({ ...DEFAULT_HEALTH_V2_DATA, ...parsed });
+        }
+      } catch {
+        // 忽略本地扩展健康记录读取异常
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [v2StorageKey]);
+
+  const updateV2Data = (updater: (prev: HealthV2LocalData) => HealthV2LocalData) => {
+    setV2Data((prev) => {
+      const next = updater(prev);
+      AsyncStorage.setItem(v2StorageKey, JSON.stringify(next)).catch(() => {});
+      return next;
+    });
+  };
 
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const mealsSectionYRef = useRef(0);
@@ -148,6 +186,48 @@ export default function HealthDetailScreen() {
       color: palette.diet,
     },
     {
+      key: 'activity',
+      title: '活动',
+      desc: v2Data.steps > 0 ? `今日 ${v2Data.steps.toLocaleString()} 步 · 活动 ${v2Data.activeMinutes} 分钟` : '步数与每日活动时长记录',
+      color: getHealthV2ModuleMeta('activity').color,
+    },
+    {
+      key: 'sleep',
+      title: '睡眠',
+      desc: v2Data.sleepHours > 0 ? `昨夜睡眠 ${v2Data.sleepHours} 小时` : '记录每日睡眠时长与作息目标',
+      color: getHealthV2ModuleMeta('sleep').color,
+    },
+    {
+      key: 'body',
+      title: '身体测量',
+      desc: v2Data.weightKg ? `当前体重 ${v2Data.weightKg} kg` : '体重、身高与 BMI 记录',
+      color: getHealthV2ModuleMeta('body').color,
+    },
+    {
+      key: 'mental',
+      title: '心理健康',
+      desc: `今日心情：${v2Data.mood}`,
+      color: getHealthV2ModuleMeta('mental').color,
+    },
+    {
+      key: 'habits',
+      title: '生活习惯',
+      desc: `今日已完成 ${v2Data.habitsDone.length} / 4 项习惯`,
+      color: getHealthV2ModuleMeta('habits').color,
+    },
+    {
+      key: 'medication',
+      title: '用药管理',
+      desc: `今日已记录 ${v2Data.medsTaken.length} 项服药状态`,
+      color: getHealthV2ModuleMeta('medication').color,
+    },
+    {
+      key: 'cycle',
+      title: '经期管理',
+      desc: `当前状态：${v2Data.cycleStatus}`,
+      color: getHealthV2ModuleMeta('cycle').color,
+    },
+    {
       key: 'streak',
       title: '连续打卡',
       desc: '每日健康任务完成度与连续坚持天数',
@@ -156,13 +236,13 @@ export default function HealthDetailScreen() {
     {
       key: 'partner',
       title: '搭子健康',
-      desc: '查看搭子已授权共享的饮水与三餐进度',
+      desc: '查看搭子已授权共享的健康与打卡进度',
       color: palette.partner,
     },
     {
       key: 'goals',
-      title: '目标与食谱设置',
-      desc: '调整饮水目标、首页寄语、三餐食谱与重置',
+      title: '目标与权限设置',
+      desc: '调整每日目标、提醒、数据来源与共享权限',
       color: '#5b7699',
     },
     {
@@ -189,8 +269,77 @@ export default function HealthDetailScreen() {
     } else if (key === 'relationship') {
       haptic.light();
       router.push('/bind_partner');
+    } else {
+      haptic.light();
+      setActiveV2Module(key);
     }
   };
+
+  const extendedSummaryCards: readonly {
+    key: HealthV2ModuleKey;
+    value: string;
+    unit: string;
+    sub: string;
+    ratio: number;
+    bars: readonly [number, number, number, number, number, number];
+  }[] = [
+    {
+      key: 'activity',
+      value: v2Data.steps.toLocaleString(),
+      unit: '步',
+      sub: `活动 ${v2Data.activeMinutes} 分钟`,
+      ratio: Math.min(1, v2Data.steps / 8000),
+      bars: [22, 34, 28, 38, 26, 32],
+    },
+    {
+      key: 'sleep',
+      value: v2Data.sleepHours > 0 ? String(v2Data.sleepHours) : '--',
+      unit: '小时',
+      sub: v2Data.sleepHours > 0 ? '昨夜睡眠时长' : '点击记录睡眠',
+      ratio: Math.min(1, v2Data.sleepHours / 8),
+      bars: [30, 34, 28, 36, 32, 34],
+    },
+    {
+      key: 'body',
+      value: v2Data.weightKg || '--',
+      unit: 'kg',
+      sub: v2Data.heightCm ? `身高 ${v2Data.heightCm} cm` : '点击记录体重',
+      ratio: v2Data.weightKg ? 0.72 : 0.12,
+      bars: [26, 26, 25, 25, 24, 24],
+    },
+    {
+      key: 'mental',
+      value: v2Data.mood,
+      unit: '',
+      sub: v2Data.moodNote || '点击记录今日心情',
+      ratio: 0.78,
+      bars: [28, 32, 30, 36, 34, 38],
+    },
+    {
+      key: 'habits',
+      value: `${v2Data.habitsDone.length} / 4`,
+      unit: '项',
+      sub: '今日生活习惯打卡',
+      ratio: v2Data.habitsDone.length / 4,
+      bars: [18, 24, 30, 26, 34, 32],
+    },
+    {
+      key: 'medication',
+      value: `${v2Data.medsTaken.length} / 3`,
+      unit: '项',
+      sub: '今日用药管理记录',
+      ratio: v2Data.medsTaken.length / 3,
+      bars: [24, 24, 32, 32, 24, 32],
+    },
+    {
+      key: 'cycle',
+      value: v2Data.cycleStatus,
+      unit: '',
+      sub: v2Data.cycleSymptoms.length > 0 ? v2Data.cycleSymptoms.join('、') : '点击记录周期与症状',
+      ratio: v2Data.cycleStatus === '未记录' ? 0.15 : 0.7,
+      bars: [16, 20, 24, 28, 24, 20],
+    },
+  ];
 
   return (
     <View style={[styles.container, { backgroundColor: palette.pageBg }]}>
@@ -487,6 +636,69 @@ export default function HealthDetailScreen() {
                     />
                   </View>
                 </Pressable>
+
+                {/* Figma Health V2.0 其余全部健康模块摘要卡 */}
+                {extendedSummaryCards.map((card) => {
+                  const meta = getHealthV2ModuleMeta(card.key);
+                  return (
+                    <Pressable
+                      key={card.key}
+                      onPress={() => {
+                        haptic.light();
+                        setActiveV2Module(card.key);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${meta.title} ${card.value} ${card.unit}`}
+                      style={({ pressed }) => [
+                        styles.metricCard,
+                        { backgroundColor: palette.cardBg, width: metricCardWidth },
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <View style={styles.metricTop}>
+                        <Text style={[healthType.metricLabel, font('500'), { color: meta.color }]}>
+                          {meta.title}
+                        </Text>
+                        <View style={styles.metricTopRight}>
+                          <Text style={[healthType.micro, font('400'), { color: palette.secondaryText }]}>
+                            今天
+                          </Text>
+                          <SemanticIcon name="chevronRight" size={11} color={palette.mutedText} />
+                        </View>
+                      </View>
+
+                      <View style={styles.metricBody}>
+                        <View style={styles.metricLeftCol}>
+                          <View style={styles.metricValueRow}>
+                            <Text
+                              numberOfLines={1}
+                              style={[healthType.metricValue, font('700'), { color: palette.primaryText }]}
+                            >
+                              {card.value}
+                            </Text>
+                            {card.unit ? (
+                              <Text style={[healthType.metricUnit, font('400'), { color: palette.secondaryText }]}>
+                                {card.unit}
+                              </Text>
+                            ) : null}
+                          </View>
+                          <Text
+                            numberOfLines={1}
+                            style={[healthType.micro, font('400'), { color: palette.secondaryText }]}
+                          >
+                            {card.sub}
+                          </Text>
+                        </View>
+                        <SevenDaySparkBars
+                          color={meta.color}
+                          softColor={meta.soft}
+                          todayRatio={card.ratio}
+                          baseHeights={card.bars}
+                        />
+                      </View>
+                    </Pressable>
+                  );
+                })}
               </View>
 
               {/* 饮食记录交互区 */}
@@ -785,7 +997,7 @@ export default function HealthDetailScreen() {
                     style={({ pressed }) => [
                       styles.browseRow,
                       idx < browseCategories.length - 1 && {
-                        borderBottomWidth: StyleSheet.hairlineWidth,
+                        borderBottomWidth: 1,
                         borderBottomColor: palette.separator,
                       },
                       pressed && styles.pressed,
@@ -820,6 +1032,15 @@ export default function HealthDetailScreen() {
         onClose={closeMeal}
         onConfirm={confirmCheck}
         onUndo={undoCheck}
+      />
+
+      <HealthV2ModuleModal
+        visible={activeV2Module !== null}
+        moduleKey={activeV2Module}
+        dark={isDark}
+        data={v2Data}
+        onUpdate={updateV2Data}
+        onClose={() => setActiveV2Module(null)}
       />
     </View>
   );

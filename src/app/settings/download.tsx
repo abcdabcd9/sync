@@ -11,9 +11,10 @@ export default function DownloadSettingsScreen() {
   return (
     <SettingsPage
       title="自动下载"
+      subtitle="管理媒体自动下载偏好。"
       footer="自动下载会消耗流量，建议在 Wi-Fi 环境下开启视频与文件。"
     >
-      <GroupTitle style={styles.firstTitle}>自动下载媒体</GroupTitle>
+      <GroupTitle style={styles.firstTitle}>媒体类型</GroupTitle>
       <Group>
         <SwitchRow
           title="图片"

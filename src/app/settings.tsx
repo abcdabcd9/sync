@@ -78,7 +78,7 @@ function SettingRow({ title, value, onPress, isLast = false, dark }: SettingRowP
         style={({ pressed }) => [
           styles.row,
           !isLast && {
-            borderBottomWidth: StyleSheet.hairlineWidth,
+            borderBottomWidth: 1,
             borderBottomColor: palette.separator,
           },
           pressed && styles.pressed,
@@ -220,7 +220,7 @@ export default function SettingsScreen() {
     const topInset = Math.max(insets.top + 12, 24);
     const leftInset = Math.max(24, insets.left + 16);
     const ActiveDetailScreen = selectedRoute ? DETAIL_SCREEN_MAP[selectedRoute] : null;
-    const activeRowBg = isDark ? 'rgba(64,156,255,0.18)' : 'rgba(0,122,255,0.12)';
+    const activeRowBg = isDark ? 'rgba(64,156,255,0.22)' : '#e1e9f5';
 
     return (
       <View style={[styles.tabletRoot, { backgroundColor: palette.settingsBg }]}>
@@ -276,65 +276,83 @@ export default function SettingsScreen() {
                 >
                   {sec.title}
                 </Text>
-                {sec.items.map((item) => {
-                  const isSelected = selectedRoute === item.route;
-                  return (
-                    <Pressable
-                      key={item.title}
-                      onPress={() => {
-                        haptic.light();
-                        setSelectedRoute(item.route);
-                      }}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: isSelected }}
-                      accessibilityLabel={item.value ? `${item.title}，${item.value}` : item.title}
-                      style={({ pressed }) => [
-                        styles.tabletItemRow,
-                        isSelected && { backgroundColor: activeRowBg },
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          profileType.rowTitle,
-                          font(isSelected ? '600' : '400'),
-                          { color: isSelected ? palette.accent : palette.primaryText },
-                        ]}
-                      >
-                        {item.title}
-                      </Text>
-                      {item.value ? (
-                        <Text
-                          style={[
-                            profileType.rowValue,
-                            font('400'),
-                            { color: isSelected ? palette.accent : palette.secondaryText },
+                <View style={[styles.tabletGroupCard, { backgroundColor: palette.cardBg }]}>
+                  {sec.items.map((item, idx) => {
+                    const isSelected = selectedRoute === item.route;
+                    const isLast = idx === sec.items.length - 1;
+                    return (
+                      <View key={item.title} style={styles.tabletRowWrap}>
+                        <Pressable
+                          onPress={() => {
+                            haptic.light();
+                            setSelectedRoute(item.route);
+                          }}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: isSelected }}
+                          accessibilityLabel={item.value ? `${item.title}，${item.value}` : item.title}
+                          style={({ pressed }) => [
+                            styles.tabletItemRow,
+                            isSelected && { backgroundColor: activeRowBg },
+                            pressed && styles.pressed,
                           ]}
                         >
-                          {item.value}
-                        </Text>
-                      ) : null}
-                    </Pressable>
-                  );
-                })}
+                          <Text
+                            style={[
+                              profileType.rowTitle,
+                              font(isSelected ? '600' : '400'),
+                              { color: isSelected ? palette.accent : palette.primaryText },
+                            ]}
+                          >
+                            {item.title}
+                          </Text>
+                          <View style={styles.rowRight}>
+                            {item.value ? (
+                              <Text
+                                style={[
+                                  profileType.rowValue,
+                                  font('400'),
+                                  { color: isSelected ? palette.accent : palette.secondaryText },
+                                ]}
+                              >
+                                {item.value}
+                              </Text>
+                            ) : null}
+                            <SemanticIcon
+                              name="chevronRight"
+                              size={12}
+                              color={isSelected ? palette.accent : palette.mutedText}
+                            />
+                          </View>
+                        </Pressable>
+                        {!isLast && !isSelected ? (
+                          <View
+                            style={[styles.tabletRowDivider, { backgroundColor: palette.separator }]}
+                          />
+                        ) : null}
+                      </View>
+                    );
+                  })}
+                </View>
               </View>
             ))}
 
-            <Pressable
-              style={({ pressed }) => [
-                styles.tabletLogoutRow,
-                isIdentityTransitioning && styles.disabled,
-                pressed && styles.pressed,
-              ]}
-              disabled={isIdentityTransitioning}
-              onPress={isIdentityTransitioning ? undefined : handleSignOut}
-              accessibilityRole="button"
-              accessibilityLabel={isIdentityTransitioning ? '正在退出' : '退出登录'}
-            >
-              <Text style={[profileType.rowTitle, font('400'), { color: palette.danger }]}>
-                {isIdentityTransitioning ? '正在退出…' : '退出登录'}
-              </Text>
-            </Pressable>
+            <View style={[styles.tabletGroupCard, styles.tabletLogoutCard, { backgroundColor: palette.cardBg }]}>
+              <Pressable
+                style={({ pressed }) => [
+                  styles.tabletLogoutRow,
+                  isIdentityTransitioning && styles.disabled,
+                  pressed && styles.pressed,
+                ]}
+                disabled={isIdentityTransitioning}
+                onPress={isIdentityTransitioning ? undefined : handleSignOut}
+                accessibilityRole="button"
+                accessibilityLabel={isIdentityTransitioning ? '正在退出' : '退出登录'}
+              >
+                <Text style={[profileType.rowTitle, font('500'), { color: palette.danger }]}>
+                  {isIdentityTransitioning ? '正在退出…' : '退出登录'}
+                </Text>
+              </Pressable>
+            </View>
           </ScrollView>
         </View>
 
@@ -425,7 +443,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
   },
   tabletSidebar: {
-    borderRightWidth: StyleSheet.hairlineWidth,
+    borderRightWidth: 1,
   },
   tabletTopBar: {
     paddingBottom: 14,
@@ -440,27 +458,43 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   tabletGroup: {
-    marginBottom: 16,
+    marginBottom: 18,
+  },
+  tabletGroupCard: {
+    borderRadius: 16,
+    overflow: 'hidden',
   },
   tabletSectionLabel: {
     fontSize: 13,
     lineHeight: 20,
-    marginBottom: 4,
+    marginBottom: 6,
+    paddingHorizontal: 4,
+  },
+  tabletRowWrap: {
+    paddingHorizontal: 4,
   },
   tabletItemRow: {
-    height: 44,
+    height: 48,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 12,
-    marginHorizontal: -8,
+    marginVertical: 2,
     borderRadius: 12,
   },
+  tabletRowDivider: {
+    height: 1,
+    marginLeft: 12,
+    marginRight: 12,
+  },
+  tabletLogoutCard: {
+    marginTop: 6,
+  },
   tabletLogoutRow: {
-    height: 44,
+    height: 48,
+    alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 4,
-    marginTop: 8,
+    paddingHorizontal: 12,
   },
   tabletDetailHost: {
     flex: 1,

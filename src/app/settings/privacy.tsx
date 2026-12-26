@@ -36,18 +36,37 @@ export default function PrivacySettingsScreen() {
   return (
     <SettingsPage
       title="朋友权限"
-      footer="这些设置只影响新朋友与朋友圈的可见性，不会改变已有的好友关系。"
+      subtitle="管理好友请求、搜索与动态可见偏好。"
+      footer="动态功能尚未开放。"
     >
-      <GroupTitle style={styles.firstTitle}>动态可见范围</GroupTitle>
+      <GroupTitle style={styles.firstTitle}>好友与搜索</GroupTitle>
+      <Group>
+        <SwitchRow
+          title="允许好友请求"
+          desc="关闭后，别人无法向你发送好友请求"
+          value={settings.allowFriendRequest}
+          onValueChange={(v) => updateSetting('allowFriendRequest', v)}
+          isFirst
+        />
+        <SwitchRow
+          title="允许通过 Sync ID 搜索"
+          desc="关闭后，你只能被已有好友看到"
+          value={settings.allowSearch}
+          onValueChange={(v) => updateSetting('allowSearch', v)}
+          isLast
+        />
+      </Group>
+
+      <GroupTitle>动态隐私</GroupTitle>
       <Group>
         <Pressable
           style={({ pressed }) => [styles.row, pressed && styles.pressed]}
           onPress={handlePickVisibility}
           accessibilityRole="button"
-          accessibilityLabel={`朋友圈可见范围，当前${currentVisibility}`}
+          accessibilityLabel={`动态可见范围，当前${currentVisibility}`}
         >
           <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
-            谁可以看我的动态
+            动态可见范围
           </Text>
           <View style={styles.right}>
             <Text style={[profileType.rowValue, font('400'), { color: palette.secondaryText }]}>
@@ -56,24 +75,6 @@ export default function PrivacySettingsScreen() {
             <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
           </View>
         </Pressable>
-      </Group>
-
-      <GroupTitle>添加方式</GroupTitle>
-      <Group>
-        <SwitchRow
-          title="允许他人加我为好友"
-          desc="关闭后，别人无法向你发送好友请求"
-          value={settings.allowFriendRequest}
-          onValueChange={(v) => updateSetting('allowFriendRequest', v)}
-          isFirst
-        />
-        <SwitchRow
-          title="允许通过 Sync ID 搜索到我"
-          desc="关闭后，你只能被已有好友看到"
-          value={settings.allowSearch}
-          onValueChange={(v) => updateSetting('allowSearch', v)}
-          isLast
-        />
       </Group>
     </SettingsPage>
   );
