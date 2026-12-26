@@ -73,8 +73,8 @@ export default { useState, useEffect, useRef, useCallback, useMemo, memo };
   mk('react-native', {
     'package.json': JSON.stringify({ name: 'react-native', version: '0.0.0', type: 'module', main: 'index.js' }),
     'index.js': `
-export const View = () => null; export const Text = () => null; export const StyleSheet = { create: (o) => o };
-export const TouchableOpacity = () => null; export const Platform = { OS: 'ios', select: (o) => o.ios };
+export const View = () => null; export const Text = () => null; export const StyleSheet = { create: (o) => o, absoluteFill: {}, hairlineWidth: 0.5 };
+export const TouchableOpacity = () => null; export const Pressable = () => null; export const ScrollView = () => null; export const Platform = { OS: 'ios', select: (o) => o.ios };
 export const useWindowDimensions = () => ({ width: 400, height: 800 });
 export const PanResponder = { create: () => ({ panHandlers: {} }) };
 export const Animated = { Value: class { constructor(v){ this.v=v; } interpolate(){ return this; } }, timing: () => ({ start(){} }), spring: () => ({ start(){} }), parallel: () => ({ start(){} }), View: () => null };
@@ -194,6 +194,7 @@ export default {};
   relStub('src/services/cinema/episodeListFetcher', `export const fetchEpisodeListFast = async () => [];`);
   relStub('src/services/cinema/webPosterResolver', `export const getCachedWebPoster = () => ''; export const isPlaceholderMediaTitle = () => false; export const useWebMediaTitle = () => '';`);
   relStub('src/components/ui/GlassSurface', `export default () => null;`);
+  relStub('src/components/ui/FigmaSwitch', `export default () => null;`);
   relStub('src/components/ui/SemanticIcon', `export default () => null;`);
   for (const component of [
     'CinemaOrdinaryPlayer', 'CinemaFullscreenControls', 'FullscreenSpeedPopover',

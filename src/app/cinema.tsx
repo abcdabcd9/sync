@@ -4,7 +4,7 @@ import type { PendingResumeTask } from '../context/BrowserSessionContext';
 import type { EpisodeItem } from '../types/cinema';
 import type { CinemaParams } from '../types/navigation';
 import React, { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Platform, useWindowDimensions, PanResponder, Animated, TextInput, KeyboardAvoidingView, Keyboard, Dimensions, StatusBar, BackHandler, ActivityIndicator, AppState, Alert } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Pressable, ScrollView, Platform, useWindowDimensions, PanResponder, Animated, TextInput, KeyboardAvoidingView, Keyboard, Dimensions, StatusBar, BackHandler, ActivityIndicator, AppState, Alert } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import * as Crypto from 'expo-crypto';
@@ -34,6 +34,7 @@ import CinemaInviteFriends from '../components/cinema/CinemaInviteFriends';
 import GestureFeedbackHud, { type GestureFeedbackHandle } from '../components/cinema/GestureFeedbackHud';
 import { usePopupPresence } from '../components/ui/usePopupPresence';
 import GlassSurface from '../components/ui/GlassSurface';
+import FigmaSwitch from '../components/ui/FigmaSwitch';
 import SemanticIcon from '../components/ui/SemanticIcon';
 // 🔤 §10：影院模块字体统一 —— 所有 Text 的字重/字体族统一由 useSharedTypography 决定，
 //    禁止在样式里硬编码 fontWeight（Android 会触发系统字体回退，出现字重异常/裁切）。
@@ -1933,7 +1934,11 @@ export default function CinemaScreen() {
   const popoverOnDark = isImmersive || isDark;
   const moreMenuTextColor = popoverOnDark ? '#FFFFFF' : palette.textPrimary;
   const moreMenuMutedColor = popoverOnDark ? '#A1A1A6' : palette.textSecondary;
-  const skipInputBg = popoverOnDark ? 'rgba(255,255,255,0.12)' : palette.background;
+  const skipInputBg = popoverOnDark ? 'rgba(255,255,255,0.11)' : 'rgba(118,118,128,0.10)';
+  const skipSectionBg = popoverOnDark ? 'rgba(255,255,255,0.07)' : 'rgba(118,118,128,0.07)';
+  const skipBorderColor = popoverOnDark ? 'rgba(255,255,255,0.16)' : 'rgba(23,23,26,0.08)';
+  const skipSwitchInactive = popoverOnDark ? 'rgba(120,120,128,0.42)' : '#e5e5ea';
+  const skipCardWidth = Math.min(344, Math.max(268, SCREEN_WIDTH - Math.max(insets.left, insets.right) * 2 - 32));
   const mediaTitle = realShowTitle || deriveMediaTitle(episodePageUrl);
   const introLabel = skipSettings.introEnabled ? formatSkipDuration(skipSettings.introSeconds) : undefined;
   const outroLabel = skipSettings.outroEnabled ? formatSkipDuration(skipSettings.outroSeconds) : undefined;
@@ -2276,129 +2281,243 @@ export default function CinemaScreen() {
         </FullscreenInviteOverlay>
       )}
 
-      {/* ⏭️ 跳过片头/片尾设置面板（自由输入分钟 + 秒） */}
+      {/* ⏭️ 跳过片头 / 片尾设置面板（现代 Liquid Glass 卡片 + FigmaSwitch，适配全屏横屏与键盘） */}
       {skipPresence.present && (
-        <View style={styles.skipSettingsOverlay} pointerEvents={skipPresence.interactive ? "auto" : "none"} importantForAccessibility={skipPresence.interactive ? "auto" : "no-hide-descendants"}>
-          <TouchableOpacity
+        <View
+          style={[
+            styles.skipSettingsOverlay,
+            { backgroundColor: popoverOnDark ? 'rgba(0,0,0,0.42)' : 'rgba(0,0,0,0.20)' },
+          ]}
+          pointerEvents={skipPresence.interactive ? 'auto' : 'none'}
+          importantForAccessibility={skipPresence.interactive ? 'auto' : 'no-hide-descendants'}
+        >
+          <Pressable
             style={StyleSheet.absoluteFill}
-            activeOpacity={1}
-            onPress={() => { setShowSkipSettings(false); if (isImmersive) showUI(); }}
+            onPress={() => {
+              Keyboard.dismiss();
+              setShowSkipSettings(false);
+              if (isImmersive) showUI();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="关闭跳过片头片尾设置"
           />
           <KeyboardAvoidingView
             behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-            style={[styles.skipSettingsPanel, { paddingBottom: Math.max(insets.bottom + 8, 24) }]}
+            style={styles.skipSettingsKbd}
+            pointerEvents="box-none"
           >
-            <Animated.View style={{ opacity: skipPresence.progress, transform: [{ translateY: skipPresence.progress.interpolate({ inputRange: [0, 1], outputRange: [18, 0] }) }] }}>
-            <GlassSurface
-              dark={isImmersive || isDark}
-              radius={18}
-              blurTarget={blurTargetRef}
-              style={[styles.skipSettingsCard, { paddingHorizontal: 20, paddingVertical: 16 }]}
+            <ScrollView
+              contentContainerStyle={[
+                styles.skipSettingsScroll,
+                {
+                  paddingTop: Math.max(insets.top + 12, 20),
+                  paddingBottom: Math.max(insets.bottom + 12, 20),
+                },
+              ]}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
             >
-              <Text style={[type('700'), { color: moreMenuTextColor, fontSize: 16, lineHeight: 21, marginBottom: 4 }]}>跳过片头 / 片尾</Text>
-              <Text style={[type('400'), { color: moreMenuMutedColor, fontSize: 12, lineHeight: 16, marginBottom: 16 }]}>
-                {currentShowKey ? '设置对本剧所有集生效' : '当前剧集无法识别，设置无法保存'}
-              </Text>
-
-              {/* 片头 */}
-              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
-                <TouchableOpacity
-                  onPress={() => { Haptics.selectionAsync(); setIntroEnabledInput((v) => !v); }}
-                  style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}
+              <Animated.View
+                style={{
+                  width: skipCardWidth,
+                  opacity: skipPresence.progress,
+                  transform: [
+                    {
+                      scale: skipPresence.progress.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [0.95, 1],
+                      }),
+                    },
+                    {
+                      translateY: skipPresence.progress.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [12, 0],
+                      }),
+                    },
+                  ],
+                }}
+              >
+                <GlassSurface
+                  dark={popoverOnDark}
+                  radius={24}
+                  interactive={false}
+                  style={[styles.skipSettingsCard, { borderColor: skipBorderColor }]}
                 >
-                  <SemanticIcon
-                    name={introEnabledInput ? 'checkboxOn' : 'checkboxOff'}
-                    size={22}
-                    color={introEnabledInput ? '#34C759' : moreMenuMutedColor}
-                  />
-                  <Text style={[type('400'), { color: moreMenuTextColor, fontSize: 14, lineHeight: 19, marginLeft: 8 }]}>跳过片头</Text>
-                </TouchableOpacity>
-              </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 16 }}>
-                <TextInput
-                  style={[styles.skipInput, { color: moreMenuTextColor, backgroundColor: skipInputBg }]}
-                  keyboardType="number-pad"
-                  placeholder="分"
-                  placeholderTextColor={moreMenuMutedColor}
-                  value={introMinInput}
-                  onChangeText={setIntroMinInput}
-                  editable={introEnabledInput}
-                />
-                <Text style={{ color: moreMenuMutedColor, marginHorizontal: 8 }}>分</Text>
-                <TextInput
-                  style={[styles.skipInput, { color: moreMenuTextColor, backgroundColor: skipInputBg }]}
-                  keyboardType="number-pad"
-                  placeholder="秒"
-                  placeholderTextColor={moreMenuMutedColor}
-                  value={introSecInput}
-                  onChangeText={setIntroSecInput}
-                  editable={introEnabledInput}
-                />
-                <Text style={{ color: moreMenuMutedColor, marginLeft: 8 }}>秒</Text>
-              </View>
+                  <View style={styles.skipHeader}>
+                    <View style={styles.skipHeaderText}>
+                      <Text style={[styles.skipTitle, type('700'), { color: moreMenuTextColor }]}>
+                        跳过片头 / 片尾
+                      </Text>
+                      <Text style={[styles.skipSubtitle, type('400'), { color: moreMenuMutedColor }]}>
+                        {currentShowKey ? '设置将自动应用于本剧所有集数' : '当前剧集无法识别，暂不可保存'}
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={() => {
+                        Keyboard.dismiss();
+                        setShowSkipSettings(false);
+                        if (isImmersive) showUI();
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel="关闭"
+                      style={({ pressed }) => [
+                        styles.skipCloseBtn,
+                        { backgroundColor: skipInputBg },
+                        pressed && { opacity: 0.65 },
+                      ]}
+                    >
+                      <SemanticIcon name="close" size={14} color={moreMenuMutedColor} />
+                    </Pressable>
+                  </View>
 
-              {/* 片尾 */}
-              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
-                <TouchableOpacity
-                  onPress={() => { Haptics.selectionAsync(); setOutroEnabledInput((v) => !v); }}
-                  style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}
-                >
-                  <SemanticIcon
-                    name={outroEnabledInput ? 'checkboxOn' : 'checkboxOff'}
-                    size={22}
-                    color={outroEnabledInput ? '#34C759' : moreMenuMutedColor}
-                  />
-                  <Text style={[type('400'), { color: moreMenuTextColor, fontSize: 14, lineHeight: 19, marginLeft: 8 }]}>片尾提示（剩余时长）</Text>
-                </TouchableOpacity>
-              </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 16 }}>
-                <TextInput
-                  style={[styles.skipInput, { color: moreMenuTextColor, backgroundColor: skipInputBg }]}
-                  keyboardType="number-pad"
-                  placeholder="分"
-                  placeholderTextColor={moreMenuMutedColor}
-                  value={outroMinInput}
-                  onChangeText={setOutroMinInput}
-                  editable={outroEnabledInput}
-                />
-                <Text style={{ color: moreMenuMutedColor, marginHorizontal: 8 }}>分</Text>
-                <TextInput
-                  style={[styles.skipInput, { color: moreMenuTextColor, backgroundColor: skipInputBg }]}
-                  keyboardType="number-pad"
-                  placeholder="秒"
-                  placeholderTextColor={moreMenuMutedColor}
-                  value={outroSecInput}
-                  onChangeText={setOutroSecInput}
-                  editable={outroEnabledInput}
-                />
-                <Text style={{ color: moreMenuMutedColor, marginLeft: 8 }}>秒</Text>
-              </View>
+                  {/* 片头设置卡片 */}
+                  <View style={[styles.skipSection, { backgroundColor: skipSectionBg }]}>
+                    <View style={styles.skipSectionRow}>
+                      <View style={styles.skipSectionTitleCol}>
+                        <Text style={[styles.skipSectionTitle, type('600'), { color: moreMenuTextColor }]}>
+                          跳过片头
+                        </Text>
+                        <Text style={[styles.skipSectionHint, type('400'), { color: moreMenuMutedColor }]}>
+                          片头区间内显示跳过按钮
+                        </Text>
+                      </View>
+                      <FigmaSwitch
+                        value={introEnabledInput}
+                        onValueChange={(next) => {
+                          Haptics.selectionAsync();
+                          setIntroEnabledInput(next);
+                        }}
+                        inactiveColor={skipSwitchInactive}
+                        accessibilityLabel="开启跳过片头"
+                      />
+                    </View>
+                    <View style={[styles.skipInputRow, !introEnabledInput && styles.skipInputRowDisabled]}>
+                      <TextInput
+                        style={[styles.skipInput, type('600'), { color: moreMenuTextColor, backgroundColor: skipInputBg }]}
+                        keyboardType="number-pad"
+                        placeholder="00"
+                        placeholderTextColor={moreMenuMutedColor}
+                        value={introMinInput}
+                        onChangeText={setIntroMinInput}
+                        editable={introEnabledInput}
+                        selectTextOnFocus
+                      />
+                      <Text style={[styles.skipUnit, type('500'), { color: moreMenuMutedColor }]}>分</Text>
+                      <TextInput
+                        style={[styles.skipInput, type('600'), { color: moreMenuTextColor, backgroundColor: skipInputBg }]}
+                        keyboardType="number-pad"
+                        placeholder="00"
+                        placeholderTextColor={moreMenuMutedColor}
+                        value={introSecInput}
+                        onChangeText={setIntroSecInput}
+                        editable={introEnabledInput}
+                        selectTextOnFocus
+                      />
+                      <Text style={[styles.skipUnit, type('500'), { color: moreMenuMutedColor }]}>秒</Text>
+                    </View>
+                  </View>
 
-              {syncActive && (
-                <Text style={[type('400'), { color: '#FF9F0A', fontSize: 12, lineHeight: 16, marginBottom: 12 }]}>
-                  同步观影中：点击「跳过片头」会同步双方进度，避免进度分叉
-                </Text>
-              )}
-              {skipInputError !== '' && (
-                <Text style={[type('400'), { color: '#FF453A', fontSize: 12, lineHeight: 16, marginBottom: 12 }]}>{skipInputError}</Text>
-              )}
+                  {/* 片尾设置卡片 */}
+                  <View style={[styles.skipSection, { backgroundColor: skipSectionBg, marginTop: 10 }]}>
+                    <View style={styles.skipSectionRow}>
+                      <View style={styles.skipSectionTitleCol}>
+                        <Text style={[styles.skipSectionTitle, type('600'), { color: moreMenuTextColor }]}>
+                          片尾提示
+                        </Text>
+                        <Text style={[styles.skipSectionHint, type('400'), { color: moreMenuMutedColor }]}>
+                          距结束剩余时长内提示切集
+                        </Text>
+                      </View>
+                      <FigmaSwitch
+                        value={outroEnabledInput}
+                        onValueChange={(next) => {
+                          Haptics.selectionAsync();
+                          setOutroEnabledInput(next);
+                        }}
+                        inactiveColor={skipSwitchInactive}
+                        accessibilityLabel="开启片尾提示"
+                      />
+                    </View>
+                    <View style={[styles.skipInputRow, !outroEnabledInput && styles.skipInputRowDisabled]}>
+                      <TextInput
+                        style={[styles.skipInput, type('600'), { color: moreMenuTextColor, backgroundColor: skipInputBg }]}
+                        keyboardType="number-pad"
+                        placeholder="00"
+                        placeholderTextColor={moreMenuMutedColor}
+                        value={outroMinInput}
+                        onChangeText={setOutroMinInput}
+                        editable={outroEnabledInput}
+                        selectTextOnFocus
+                      />
+                      <Text style={[styles.skipUnit, type('500'), { color: moreMenuMutedColor }]}>分</Text>
+                      <TextInput
+                        style={[styles.skipInput, type('600'), { color: moreMenuTextColor, backgroundColor: skipInputBg }]}
+                        keyboardType="number-pad"
+                        placeholder="00"
+                        placeholderTextColor={moreMenuMutedColor}
+                        value={outroSecInput}
+                        onChangeText={setOutroSecInput}
+                        editable={outroEnabledInput}
+                        selectTextOnFocus
+                      />
+                      <Text style={[styles.skipUnit, type('500'), { color: moreMenuMutedColor }]}>秒</Text>
+                    </View>
+                  </View>
 
-              <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
-                <TouchableOpacity
-                  onPress={() => { setShowSkipSettings(false); if (isImmersive) showUI(); }}
-                  style={{ paddingHorizontal: 16, paddingVertical: 10, marginRight: 8 }}
-                >
-                  <Text style={[type('400'), { color: moreMenuMutedColor, fontSize: 14, lineHeight: 19 }]}>取消</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={handleSaveSkipSettings}
-                  style={{ paddingHorizontal: 20, paddingVertical: 10, backgroundColor: '#0A84FF', borderRadius: 10 }}
-                >
-                  <Text style={[type('500'), { color: '#FFF', fontSize: 14, lineHeight: 19 }]}>保存</Text>
-                </TouchableOpacity>
-              </View>
-            </GlassSurface>
-            </Animated.View>
+                  {syncActive && (
+                    <View style={styles.skipNoticePill}>
+                      <Text style={[styles.skipNoticeText, type('400')]}>
+                        同步观影中点击「跳过片头」将同步双方进度
+                      </Text>
+                    </View>
+                  )}
+                  {skipInputError !== '' && (
+                    <View style={styles.skipErrorPill}>
+                      <Text style={[styles.skipErrorText, type('500')]}>{skipInputError}</Text>
+                    </View>
+                  )}
+
+                  <View style={styles.skipActionsRow}>
+                    <Pressable
+                      onPress={() => {
+                        Keyboard.dismiss();
+                        setShowSkipSettings(false);
+                        if (isImmersive) showUI();
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel="取消"
+                      style={({ pressed }) => [
+                        styles.skipCancelBtn,
+                        { backgroundColor: skipInputBg },
+                        pressed && { opacity: 0.7 },
+                      ]}
+                    >
+                      <Text style={[styles.skipActionLabel, type('600'), { color: moreMenuTextColor }]}>
+                        取消
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => {
+                        Keyboard.dismiss();
+                        handleSaveSkipSettings();
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel="保存设置"
+                      style={({ pressed }) => [
+                        styles.skipSaveBtn,
+                        { backgroundColor: popoverOnDark ? '#0A84FF' : '#007AFF' },
+                        !currentShowKey && { opacity: 0.45 },
+                        pressed && { opacity: 0.78 },
+                      ]}
+                    >
+                      <Text style={[styles.skipActionLabel, type('600'), { color: '#FFFFFF' }]}>
+                        保存
+                      </Text>
+                    </Pressable>
+                  </View>
+                </GlassSurface>
+              </Animated.View>
+            </ScrollView>
           </KeyboardAvoidingView>
         </View>
       )}
@@ -2568,21 +2687,137 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    zIndex: 40,
-    justifyContent: 'flex-end',
-    alignItems: 'flex-end',
+    zIndex: 50,
   },
-  skipSettingsPanel: {
+  skipSettingsKbd: {
+    flex: 1,
+  },
+  skipSettingsScroll: {
+    flexGrow: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
     paddingHorizontal: 16,
-    paddingRight: 24,
-    marginBottom: 76,
   },
   skipSettingsCard: {
-    minWidth: 210,
-    borderRadius: 18,
-    paddingVertical: 8,
-    paddingHorizontal: 8,
+    paddingHorizontal: 18,
+    paddingVertical: 18,
+    borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 16 },
+    shadowOpacity: 0.28,
+    shadowRadius: 30,
+    elevation: 14,
+  },
+  skipHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 12,
+    marginBottom: 14,
+  },
+  skipHeaderText: {
+    flex: 1,
+    gap: 3,
+  },
+  skipTitle: {
+    fontSize: 17,
+    lineHeight: 22,
+  },
+  skipSubtitle: {
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  skipCloseBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  skipSection: {
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 10,
+  },
+  skipSectionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  skipSectionTitleCol: {
+    flex: 1,
+    gap: 2,
+  },
+  skipSectionTitle: {
+    fontSize: 15,
+    lineHeight: 20,
+  },
+  skipSectionHint: {
+    fontSize: 11,
+    lineHeight: 15,
+  },
+  skipInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  skipInputRowDisabled: {
+    opacity: 0.42,
+  },
+  skipUnit: {
+    fontSize: 13,
+    lineHeight: 18,
+    marginHorizontal: 8,
+  },
+  skipNoticePill: {
+    marginTop: 10,
+    backgroundColor: 'rgba(255, 159, 10, 0.14)',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  skipNoticeText: {
+    color: '#FF9F0A',
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  skipErrorPill: {
+    marginTop: 10,
+    backgroundColor: 'rgba(255, 69, 58, 0.14)',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  skipErrorText: {
+    color: '#FF453A',
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  skipActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 16,
+  },
+  skipCancelBtn: {
+    flex: 1,
+    height: 42,
+    borderRadius: 21,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  skipSaveBtn: {
+    flex: 1,
+    height: 42,
+    borderRadius: 21,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  skipActionLabel: {
+    fontSize: 15,
+    lineHeight: 20,
   },
   inputOverlay: { position: 'absolute', width: '100%', height: '100%', justifyContent: 'flex-end', zIndex: 999 },
   inputRow: { flexDirection: 'row', alignItems: 'center', padding: 8 },
@@ -2620,13 +2855,12 @@ const styles = StyleSheet.create({
   // ⏭️ 跳过片头/片尾设置面板的数字输入框
   skipInput: {
     flex: 1,
-    height: 40,
-    backgroundColor: 'rgba(255,255,255,0.12)',
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    color: '#FFF',
-    fontSize: 16,
+    height: 38,
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    fontSize: 15,
     textAlign: 'center',
+    fontVariant: ['tabular-nums'],
   },
 });
 // --- END OF FILE src/app/cinema.tsx ---
