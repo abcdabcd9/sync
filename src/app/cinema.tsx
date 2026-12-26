@@ -929,7 +929,7 @@ export default function CinemaScreen() {
   //    · showKey 由播放页 URL 的剧集三元组（vodId + sourceId）推导，同剧所有集共享；
   //    · 无法确定剧集（showKey 为 null）时安全降级：不持久化、不自动跳过。
   const { getShowSettings, saveShowSettings } = useSkipIntroOutro(user?.id ?? null, authEpoch);
-  const currentShowKey = buildShowKey(episodePageUrl || '');
+  const currentShowKey = buildShowKey(episodePageUrl || mediaPageUrl || '');
   const skipSettings = getShowSettings(currentShowKey);
   useEffect(() => {
     skipSettingsRef.current = skipSettings;
@@ -1462,30 +1462,39 @@ export default function CinemaScreen() {
   ]);
 
   // ⏭️ 保存「跳过片头/片尾」设置
-  //    · 自由输入分钟 + 秒，经 parseDurationInput 校验换算；
-  //    · 任一非法 → 显示错误、不保存；
-  //    · 无法确定剧集（showKey 为 null）→ 提示无法保存（安全降级）。
+  //    · 仅校验已启用的项；支持用户输入 >=60 秒自动进位到分钟（如 90 秒 → 1 分 30 秒），避免误判失灵；
+  //    · 先完成状态保存与关闭，再收起键盘，防止 KeyboardAvoidingView 抢先位移吞掉点击事件。
   const handleSaveSkipSettings = () => {
     if (!currentShowKey) {
       setSkipInputError('无法识别当前剧集，设置无法保存');
       return;
     }
-    const introParsed = parseDurationInput(introMinInput, introSecInput);
+    const normalizeMinSec = (rawMin: string, rawSec: string) => {
+      const mNum = Number((rawMin || '').replace(/\D/g, '') || '0');
+      const sNum = Number((rawSec || '').replace(/\D/g, '') || '0');
+      const extraMin = Math.floor(sNum / 60);
+      return parseDurationInput(mNum + extraMin, sNum % 60);
+    };
+    const introParsed = introEnabledInput
+      ? normalizeMinSec(introMinInput, introSecInput)
+      : { ok: true, totalSeconds: skipSettings.introSeconds };
     if (!introParsed.ok) {
-      setSkipInputError('片头时长输入无效（秒需小于 60，且不能为负）');
+      setSkipInputError('片头时长输入无效');
       return;
     }
-    const outroParsed = parseDurationInput(outroMinInput, outroSecInput);
+    const outroParsed = outroEnabledInput
+      ? normalizeMinSec(outroMinInput, outroSecInput)
+      : { ok: true, totalSeconds: skipSettings.outroSeconds };
     if (!outroParsed.ok) {
-      setSkipInputError('片尾时长输入无效（秒需小于 60，且不能为负）');
+      setSkipInputError('片尾时长输入无效');
       return;
     }
     if (introEnabledInput && introParsed.totalSeconds <= 0) {
-      setSkipInputError('启用片头跳过时，时长必须大于 0');
+      setSkipInputError('启用片头跳过时，请填写大于 0 的时长');
       return;
     }
     if (outroEnabledInput && outroParsed.totalSeconds <= 0) {
-      setSkipInputError('启用片尾跳过时，时长必须大于 0');
+      setSkipInputError('启用片尾提示时，请填写大于 0 的时长');
       return;
     }
     saveShowSettings(currentShowKey, {
@@ -1497,6 +1506,8 @@ export default function CinemaScreen() {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     setSkipInputError('');
     setShowSkipSettings(false);
+    Keyboard.dismiss();
+    flashIndicator('已保存跳过设置');
   };
 
   // Playback-rate writes: iOS keeps rate intent separate from waiting events.
@@ -2432,7 +2443,7 @@ export default function CinemaScreen() {
                   paddingBottom: Math.max(insets.bottom + 12, 20),
                 },
               ]}
-              keyboardShouldPersistTaps="handled"
+              keyboardShouldPersistTaps="always"
               showsVerticalScrollIndicator={false}
             >
               {/* 点击卡片外部任意空白区域 → 自动取消并关闭弹窗（放在 ScrollView 内底层，避免被 ScrollView 吞掉触摸） */}
@@ -2519,7 +2530,10 @@ export default function CinemaScreen() {
                         placeholder="00"
                         placeholderTextColor={moreMenuMutedColor}
                         value={introMinInput}
-                        onChangeText={setIntroMinInput}
+                        onChangeText={(t) => {
+                          setIntroMinInput(t.replace(/\D/g, ''));
+                          if (skipInputError) setSkipInputError('');
+                        }}
                         editable={introEnabledInput}
                         selectTextOnFocus
                       />
@@ -2530,7 +2544,10 @@ export default function CinemaScreen() {
                         placeholder="00"
                         placeholderTextColor={moreMenuMutedColor}
                         value={introSecInput}
-                        onChangeText={setIntroSecInput}
+                        onChangeText={(t) => {
+                          setIntroSecInput(t.replace(/\D/g, ''));
+                          if (skipInputError) setSkipInputError('');
+                        }}
                         editable={introEnabledInput}
                         selectTextOnFocus
                       />
@@ -2566,7 +2583,10 @@ export default function CinemaScreen() {
                         placeholder="00"
                         placeholderTextColor={moreMenuMutedColor}
                         value={outroMinInput}
-                        onChangeText={setOutroMinInput}
+                        onChangeText={(t) => {
+                          setOutroMinInput(t.replace(/\D/g, ''));
+                          if (skipInputError) setSkipInputError('');
+                        }}
                         editable={outroEnabledInput}
                         selectTextOnFocus
                       />
@@ -2577,7 +2597,10 @@ export default function CinemaScreen() {
                         placeholder="00"
                         placeholderTextColor={moreMenuMutedColor}
                         value={outroSecInput}
-                        onChangeText={setOutroSecInput}
+                        onChangeText={(t) => {
+                          setOutroSecInput(t.replace(/\D/g, ''));
+                          if (skipInputError) setSkipInputError('');
+                        }}
                         editable={outroEnabledInput}
                         selectTextOnFocus
                       />
@@ -2614,10 +2637,7 @@ export default function CinemaScreen() {
                       </Text>
                     </Pressable>
                     <Pressable
-                      onPress={() => {
-                        Keyboard.dismiss();
-                        handleSaveSkipSettings();
-                      }}
+                      onPress={handleSaveSkipSettings}
                       accessibilityRole="button"
                       accessibilityLabel="保存设置"
                       style={({ pressed }) => [

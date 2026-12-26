@@ -148,14 +148,15 @@ export default function OrdinaryMorePopover({
           >
             <Text style={[styles.label, type('500'), { color: palette.primaryText }]}>跳过片头 / 片尾</Text>
             <View style={styles.trailing}>
-              <Text style={[styles.value, type('400'), { color: palette.secondaryText }]} numberOfLines={1}>
-                {menu.introLabel && menu.outroLabel
-                  ? `头 ${menu.introLabel}  尾 ${menu.outroLabel}`
-                  : menu.introLabel
-                    ? `片头 ${menu.introLabel}`
-                    : menu.outroLabel
-                      ? `片尾 ${menu.outroLabel}`
-                      : '设置'}
+              <Text
+                style={[
+                  styles.value,
+                  type('400'),
+                  { color: menu.introLabel || menu.outroLabel ? accentColor : palette.secondaryText },
+                ]}
+                numberOfLines={1}
+              >
+                {menu.introLabel || menu.outroLabel ? '已设置' : '设置'}
               </Text>
               <SemanticIcon name="chevronRight" size={11} color={palette.secondaryText} />
             </View>

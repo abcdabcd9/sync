@@ -75,14 +75,15 @@ export default function FullscreenMorePopover({
       >
         <Text style={[styles.label, type('500')]}>跳过片头 / 片尾</Text>
         <View style={styles.trailing}>
-          <Text style={[styles.value, type('400')]} numberOfLines={1}>
-            {introLabel && outroLabel
-              ? `头 ${introLabel}  尾 ${outroLabel}`
-              : introLabel
-                ? `片头 ${introLabel}`
-                : outroLabel
-                  ? `片尾 ${outroLabel}`
-                  : '设置'}
+          <Text
+            style={[
+              styles.value,
+              type('400'),
+              (introLabel || outroLabel) && { color: '#409cff' },
+            ]}
+            numberOfLines={1}
+          >
+            {introLabel || outroLabel ? '已设置' : '设置'}
           </Text>
           <SemanticIcon name="chevronRight" size={11} color="#d1d1d6" />
         </View>
