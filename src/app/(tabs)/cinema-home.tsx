@@ -14,6 +14,7 @@ import { useOwnerKey } from '../../hooks/useOwnerKey';
 import { useWatchHistory } from '../../hooks/browser/useWatchHistory';
 import { useOfflineDownloads } from '../../hooks/cinema/useOfflineDownloads';
 import type { WatchRecord } from '../../hooks/browser/watchHistoryLogic';
+import { useCinemaRecordPosters } from '../../services/cinema/webPosterResolver';
 
 function CinemaHomeContent({ userId, authEpoch }: { userId: string | null; authEpoch: number }) {
   const { isDark } = useAppTheme();
@@ -21,6 +22,7 @@ function CinemaHomeContent({ userId, authEpoch }: { userId: string | null; authE
   const { activeCount, completedCount } = useOfflineDownloads(userId);
   const { setPendingResume, setPendingUrl } = useBrowserSession();
   const { featured, recent } = selectCinemaHomeHistory(watchList);
+  const posters = useCinemaRecordPosters([featured, ...recent]);
 
   const handleResume = (record: WatchRecord) => {
     if (!userId) return;
@@ -41,6 +43,7 @@ function CinemaHomeContent({ userId, authEpoch }: { userId: string | null; authE
       status={loadStatus}
       featured={featured}
       recent={recent}
+      posters={posters}
       activeDownloadCount={activeCount}
       offlineCount={completedCount}
       onResume={handleResume}

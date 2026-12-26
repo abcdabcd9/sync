@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
+import { File, Paths } from 'expo-file-system';
 import { useRouter, useFocusEffect } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -75,7 +76,9 @@ export default function AccountInfoScreen() {
 
   const [activeModal, setActiveModal] = useState<'nickname' | 'syncId' | null>(null);
   const [avatarSheetVisible, setAvatarSheetVisible] = useState(false);
+  const [coverSheetVisible, setCoverSheetVisible] = useState(false);
   const [localAvatarUri, setLocalAvatarUri] = useState<string | null>(null);
+  const [localCoverUri, setLocalCoverUri] = useState<string | null>(null);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [editValue, setEditValue] = useState<string | null | undefined>('');
   const [isSaving, setIsSaving] = useState(false);
@@ -373,10 +376,25 @@ export default function AccountInfoScreen() {
         if (!cancelled && uri) setLocalAvatarUri(uri);
       })
       .catch(() => {});
+    AsyncStorage.getItem(`@profile_cover_${user.id}`)
+      .then((uri) => {
+        if (!cancelled && uri) setLocalCoverUri(uri);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [user?.id]);
+
+  const persistPickedImage = (sourceUri: string, prefix: string, uid: string): string => {
+    try {
+      const dest = new File(Paths.document, `${prefix}_${uid}_${Date.now()}.jpg`);
+      new File(sourceUri).copy(dest);
+      return dest.uri;
+    } catch {
+      return sourceUri;
+    }
+  };
 
   const handlePickAvatar = async () => {
     setAvatarSheetVisible(false);
@@ -394,10 +412,10 @@ export default function AccountInfoScreen() {
         quality: 0.75,
       });
       if (res.canceled || !res.assets?.[0]?.uri) return;
-      const pickedUri = res.assets[0].uri;
+      const savedUri = persistPickedImage(res.assets[0].uri, 'profile_avatar', user.id);
       setUploadingAvatar(true);
-      setLocalAvatarUri(pickedUri);
-      await AsyncStorage.setItem(`@profile_avatar_${user.id}`, pickedUri);
+      setLocalAvatarUri(savedUri);
+      await AsyncStorage.setItem(`@profile_avatar_${user.id}`, savedUri);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       Alert.alert('头像已更新', '新头像已保存并同步到个人主页。');
     } catch {
@@ -405,6 +423,40 @@ export default function AccountInfoScreen() {
     } finally {
       setUploadingAvatar(false);
     }
+  };
+
+  const handlePickCover = async () => {
+    setCoverSheetVisible(false);
+    if (!user?.id) return;
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('需要相册权限', '请在系统设置中允许访问相册以更换主页背景。');
+        return;
+      }
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [16, 9],
+        quality: 0.82,
+      });
+      if (res.canceled || !res.assets?.[0]?.uri) return;
+      const savedUri = persistPickedImage(res.assets[0].uri, 'profile_cover', user.id);
+      setLocalCoverUri(savedUri);
+      await AsyncStorage.setItem(`@profile_cover_${user.id}`, savedUri);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Alert.alert('背景已更新', '新的个人主页背景图片已保存。');
+    } catch {
+      Alert.alert('更换失败', '请稍后重试选择照片。');
+    }
+  };
+
+  const handleResetCover = async () => {
+    setCoverSheetVisible(false);
+    if (!user?.id) return;
+    setLocalCoverUri(null);
+    await AsyncStorage.removeItem(`@profile_cover_${user.id}`).catch(() => {});
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   };
 
   const displayNickname = profile?.nickname || '我的昵称';
@@ -458,6 +510,37 @@ export default function AccountInfoScreen() {
           </View>
 
           <Group style={styles.cardGroup}>
+            <Pressable
+              style={({ pressed }) => [
+                styles.row,
+                { borderBottomColor: palette.separator },
+                pressed && styles.pressed,
+              ]}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                setCoverSheetVisible(true);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={localCoverUri ? '主页背景，已自定义图片' : '主页背景，默认渐变'}
+            >
+              <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
+                主页背景
+              </Text>
+              <View style={styles.rowRight}>
+                {localCoverUri ? (
+                  <Image source={{ uri: localCoverUri }} style={styles.coverThumb} resizeMode="cover" />
+                ) : (
+                  <Text
+                    numberOfLines={1}
+                    style={[profileType.rowValue, font('400'), styles.rowValue, { color: palette.secondaryText }]}
+                  >
+                    默认渐变
+                  </Text>
+                )}
+                <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+              </View>
+            </Pressable>
+
             <Pressable
               style={({ pressed }) => [
                 styles.row,
@@ -602,6 +685,57 @@ export default function AccountInfoScreen() {
         </Pressable>
       </Modal>
 
+      {/* 更换主页背景底部 Liquid Glass 卡片 */}
+      <Modal
+        visible={coverSheetVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCoverSheetVisible(false)}
+      >
+        <Pressable style={styles.avatarSheetOverlay} onPress={() => setCoverSheetVisible(false)}>
+          <GlassSurface dark={isDark} radius={26} style={styles.avatarSheetCard}>
+            <Text style={[styles.avatarSheetTitle, font('700'), { color: palette.primaryText }]}>
+              更换主页背景
+            </Text>
+            <Text style={[styles.avatarSheetSub, font('400'), { color: palette.secondaryText }]}>
+              从相册选择图片作为个人主页头部背景。
+            </Text>
+            <View style={styles.avatarSheetActions}>
+              <Pressable
+                onPress={() => setCoverSheetVisible(false)}
+                style={({ pressed }) => [styles.avatarSheetBtn, pressed && styles.pressed]}
+              >
+                <Text style={[styles.avatarSheetBtnText, font('500'), { color: palette.primaryText }]}>
+                  取消
+                </Text>
+              </Pressable>
+              {localCoverUri ? (
+                <Pressable
+                  onPress={() => {
+                    void handleResetCover();
+                  }}
+                  style={({ pressed }) => [styles.avatarSheetBtn, pressed && styles.pressed]}
+                >
+                  <Text style={[styles.avatarSheetBtnText, font('500'), { color: palette.danger }]}>
+                    恢复默认
+                  </Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                onPress={() => {
+                  void handlePickCover();
+                }}
+                style={({ pressed }) => [styles.avatarSheetBtn, pressed && styles.pressed]}
+              >
+                <Text style={[styles.avatarSheetBtnText, font('600'), { color: palette.accent }]}>
+                  选择照片
+                </Text>
+              </Pressable>
+            </View>
+          </GlassSurface>
+        </Pressable>
+      </Modal>
+
       <Modal
         visible={activeModal !== null}
         transparent
@@ -686,6 +820,11 @@ const styles = StyleSheet.create({
   avatarImage: {
     width: '100%',
     height: '100%',
+  },
+  coverThumb: {
+    width: 48,
+    height: 28,
+    borderRadius: 6,
   },
   avatarSheetOverlay: {
     flex: 1,

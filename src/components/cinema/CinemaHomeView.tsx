@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -32,6 +32,7 @@ export interface CinemaHomeViewProps {
   status: WatchHistoryLoadStatus;
   featured?: WatchRecord;
   recent: WatchRecord[];
+  posters?: Record<string, string>;
   activeDownloadCount?: number;
   offlineCount?: number;
   onResume: (record: WatchRecord) => void;
@@ -79,6 +80,7 @@ export default function CinemaHomeView({
   status,
   featured,
   recent,
+  posters,
   activeDownloadCount = 0,
   offlineCount = 0,
   onResume,
@@ -111,6 +113,17 @@ export default function CinemaHomeView({
   const heroRatio = featured ? progressRatio(featured) : 0;
   const playSize = tablet ? 64 : 50;
 
+  const [failedPosterUrls, setFailedPosterUrls] = useState<Record<string, true>>({});
+  const markPosterFailed = (url: string) => {
+    setFailedPosterUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
+  };
+
+  const heroRemotePoster = featured ? (featured.posterUrl || posters?.[featured.id] || '') : '';
+  const heroSource =
+    heroRemotePoster && !failedPosterUrls[heroRemotePoster]
+      ? { uri: heroRemotePoster }
+      : cinemaHomePlaceholderAssets.hero;
+
   const heroCard = (
     <Pressable
       testID="cinema-home-hero"
@@ -128,9 +141,10 @@ export default function CinemaHomeView({
       ]}
     >
       <Image
-        source={cinemaHomePlaceholderAssets.hero}
+        source={heroSource}
         contentFit="cover"
         style={StyleSheet.absoluteFill}
+        onError={heroRemotePoster ? () => markPosterFailed(heroRemotePoster) : undefined}
       />
       <LinearGradient
         pointerEvents="none"
@@ -339,7 +353,12 @@ export default function CinemaHomeView({
         ) : (
           <View style={[styles.historyRow, { gap: geometry.historyGap }]}>
             {recent.slice(0, 3).map((item, idx) => {
-              const thumbAsset = cinemaHomePlaceholderAssets.thumbs[idx % 3]!;
+              const fallbackThumb = cinemaHomePlaceholderAssets.thumbs[idx % 3]!;
+              const remotePoster = item.posterUrl || posters?.[item.id] || '';
+              const thumbSource =
+                remotePoster && !failedPosterUrls[remotePoster]
+                  ? { uri: remotePoster }
+                  : fallbackThumb;
               const ratio = progressRatio(item);
               return (
                 <Pressable
@@ -364,7 +383,12 @@ export default function CinemaHomeView({
                       },
                     ]}
                   >
-                    <Image source={thumbAsset} contentFit="cover" style={StyleSheet.absoluteFill} />
+                    <Image
+                      source={thumbSource}
+                      contentFit="cover"
+                      style={StyleSheet.absoluteFill}
+                      onError={remotePoster ? () => markPosterFailed(remotePoster) : undefined}
+                    />
                     <View style={[styles.tileTrack, { backgroundColor: palette.progressTrack }]}>
                       <View
                         style={[

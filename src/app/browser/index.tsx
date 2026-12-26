@@ -15,6 +15,10 @@ import { useAppTheme } from '../../context/ThemeContext';
 import { useBrowserSession, useBrowserSettings } from '../../context/BrowserSessionContext';
 import { useCinema } from '../../hooks/useCinema';
 import { startOfflineDownload } from '../../services/cinema/offlineDownloadManager';
+import {
+  PAGE_POSTER_EXTRACT_SCRIPT,
+  rememberWebPoster,
+} from '../../services/cinema/webPosterResolver';
 import { useAuth } from '../../hooks/useAuth';
 
 // 🧩 领域 Hook（阶段 2~5 抽离）
@@ -486,6 +490,9 @@ export default function BrowserScreen() {
   const onNativeLoadEnd = useCallback<NonNullable<BrowserWebViewProps['onLoadEnd']>>((event) => {
     updateNavigationAvailability(event.nativeEvent);
     handleLoadEnd(event);
+    try {
+      webViewRef.current?.injectJavaScript(PAGE_POSTER_EXTRACT_SCRIPT);
+    } catch {}
   }, [handleLoadEnd, updateNavigationAvailability]);
   const hasNavigated = isSafeUrl(currentUrl);
   const addingBookmark = !hasNavigated && bookmarkEntryEpoch === authEpoch;
@@ -546,6 +553,13 @@ export default function BrowserScreen() {
         if (data.type === 'AD_BLOCKED') {
           const n = typeof data.count === 'number' && data.count > 0 ? data.count : 1;
           bumpBlockedAdCount(n);
+          return;
+        }
+        if (data.type === 'PAGE_POSTER') {
+          rememberWebPoster(
+            typeof data.pageUrl === 'string' && data.pageUrl ? data.pageUrl : actualLoadedUrl.current,
+            data.url,
+          );
           return;
         }
       } catch {

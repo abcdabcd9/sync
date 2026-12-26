@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Alert } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as ImagePicker from 'expo-image-picker';
+import { File, Paths } from 'expo-file-system';
 import { useFocusEffect, useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
@@ -31,6 +34,7 @@ export default function ProfileScreen() {
   const { watchList } = useWatchHistory(user?.id);
 
   const [localAvatarUri, setLocalAvatarUri] = useState<string | null>(null);
+  const [localCoverUri, setLocalCoverUri] = useState<string | null>(null);
   const [friendsCountState, setFriendsCountState] = useState<{
     ownerKey: string;
     count: number;
@@ -82,8 +86,12 @@ export default function ProfileScreen() {
         AsyncStorage.getItem(`@profile_avatar_${userId}`)
           .then((uri) => setLocalAvatarUri(uri || null))
           .catch(() => {});
+        AsyncStorage.getItem(`@profile_cover_${userId}`)
+          .then((uri) => setLocalCoverUri(uri || null))
+          .catch(() => {});
       } else {
         setLocalAvatarUri(null);
+        setLocalCoverUri(null);
       }
     }, [refresh, refreshFriendsCount, userId]),
   );
@@ -135,6 +143,71 @@ export default function ProfileScreen() {
       : '已建立搭子关系'
     : '邀请好友建立搭子关系';
 
+  const handlePickCoverImage = useCallback(async () => {
+    if (!userId) return;
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('需要相册权限', '请在系统设置中允许访问相册以更换背景图片。');
+        return;
+      }
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [16, 9],
+        quality: 0.82,
+      });
+      if (res.canceled || !res.assets?.[0]?.uri) return;
+      let savedUri = res.assets[0].uri;
+      try {
+        const dest = new File(Paths.document, `profile_cover_${userId}_${Date.now()}.jpg`);
+        new File(savedUri).copy(dest);
+        savedUri = dest.uri;
+      } catch {
+        // 沙盒拷贝失败时回退原 URI
+      }
+      setLocalCoverUri(savedUri);
+      await AsyncStorage.setItem(`@profile_cover_${userId}`, savedUri);
+      haptic.success();
+    } catch {
+      Alert.alert('更换失败', '请稍后重试选择图片。');
+    }
+  }, [userId]);
+
+  const handleEditCover = () => {
+    haptic.light();
+    if (!userId) {
+      router.push('/auth');
+      return;
+    }
+    Alert.alert(
+      '更换主页背景',
+      '选择一张照片作为个人主页顶部背景',
+      [
+        { text: '取消', style: 'cancel' },
+        ...(localCoverUri
+          ? [
+              {
+                text: '恢复默认渐变',
+                style: 'destructive' as const,
+                onPress: () => {
+                  setLocalCoverUri(null);
+                  AsyncStorage.removeItem(`@profile_cover_${userId}`).catch(() => {});
+                  haptic.light();
+                },
+              },
+            ]
+          : []),
+        {
+          text: '从相册选择照片',
+          onPress: () => {
+            void handlePickCoverImage();
+          },
+        },
+      ],
+    );
+  };
+
   const handleEditProfile = () => {
     haptic.medium();
     if (!user) router.push('/auth');
@@ -152,6 +225,7 @@ export default function ProfileScreen() {
       isSignedIn={isSignedIn}
       loadingProfile={loadingProfile}
       avatarUrl={isSignedIn ? (localAvatarUri || profile?.avatar_url || null) : null}
+      coverUrl={isSignedIn ? localCoverUri : null}
       nickname={nickname}
       syncIdText={syncIdText}
       bioText={bioText}
@@ -162,6 +236,7 @@ export default function ProfileScreen() {
       partnerName={resolvedPartnerName}
       partnerSubtitle={partnerSubtitle}
       onEditProfile={handleEditProfile}
+      onEditCover={handleEditCover}
       onOpenFriends={() => {
         haptic.light();
         router.push('/chat/contacts');

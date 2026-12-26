@@ -28,6 +28,7 @@ export interface ProfileMainViewProps {
   isSignedIn: boolean;
   loadingProfile: boolean;
   avatarUrl?: string | null;
+  coverUrl?: string | null;
   nickname: string;
   syncIdText: string;
   bioText: string;
@@ -38,6 +39,7 @@ export interface ProfileMainViewProps {
   partnerName: string | null;
   partnerSubtitle: string;
   onEditProfile: () => void;
+  onEditCover?: () => void;
   onOpenFriends: () => void;
   onOpenWatchHistory: () => void;
   onOpenFavorites: () => void;
@@ -58,6 +60,7 @@ export default function ProfileMainView({
   isSignedIn,
   loadingProfile,
   avatarUrl,
+  coverUrl,
   nickname,
   syncIdText,
   bioText,
@@ -68,6 +71,7 @@ export default function ProfileMainView({
   partnerName,
   partnerSubtitle,
   onEditProfile,
+  onEditCover,
   onOpenFriends,
   onOpenWatchHistory,
   onOpenFavorites,
@@ -105,8 +109,18 @@ export default function ProfileMainView({
         我的
       </Text>
 
-      {/* 渐变封面 Banner */}
-      <View style={[styles.coverWrap, { height: geo.coverHeight }]}>
+      {/* 封面 Banner（支持自定义背景图，点击可更换；未设置时展示默认渐变） */}
+      <Pressable
+        onPress={onEditCover}
+        disabled={!onEditCover}
+        accessibilityRole="button"
+        accessibilityLabel="更换个人主页背景图片"
+        style={({ pressed }) => [
+          styles.coverWrap,
+          { height: geo.coverHeight },
+          pressed && onEditCover && styles.pressed,
+        ]}
+      >
         <LinearGradient
           colors={[...palette.coverGradient]}
           locations={[0.096, 0.536, 0.896]}
@@ -114,7 +128,10 @@ export default function ProfileMainView({
           end={{ x: 0.9, y: 1 }}
           style={StyleSheet.absoluteFill}
         />
-      </View>
+        {coverUrl ? (
+          <Image source={{ uri: coverUrl }} resizeMode="cover" style={StyleSheet.absoluteFill} />
+        ) : null}
+      </Pressable>
 
       {/* 重叠头像 + 右侧 Liquid Glass「编辑资料」胶囊按钮 */}
       <View style={styles.identityBar}>

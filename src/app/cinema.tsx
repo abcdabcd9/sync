@@ -45,6 +45,7 @@ import type { ComponentRef } from 'react';
 import { useProfileCache } from '../hooks/profile/useProfileCache';
 import { useRoomMembers } from '../hooks/cinema/useRoomMembers';
 import { startOfflineDownload } from '../services/cinema/offlineDownloadManager';
+import { getCachedWebPoster } from '../services/cinema/webPosterResolver';
 // 🎬 视频观看历史（V1）：播放进度采集 + 续播匹配
 import { useWatchHistory } from '../hooks/browser/useWatchHistory';
 import { useWatchProgressRecorder } from '../hooks/browser/useWatchProgressRecorder';
@@ -712,6 +713,7 @@ export default function CinemaScreen() {
       episodePageUrl,
       mediaPageUrl,
       episodeLabel: currentEpisodeLabel,
+      posterUrl: getCachedWebPoster(episodePageUrl || mediaPageUrl || ''),
     }),
     saveWatchRecord,
   });
