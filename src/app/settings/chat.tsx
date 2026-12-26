@@ -1,5 +1,5 @@
-import React from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useState } from 'react';
+import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAppSettings } from '../../hooks/useAppSettings';
 import { CHAT_BACKGROUNDS, labelOf } from '../../constants/settings';
@@ -10,28 +10,15 @@ import SemanticIcon from '../../components/ui/SemanticIcon';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import { profileColors, profileType } from '../../components/profile/profileDesign';
 
-// 聊天设置：聊天背景 + 听筒模式 + 消息预览
+// 聊天设置（Figma `411:1393` + `411:15790` 聊天背景单选卡片）
 export default function ChatSettingsScreen() {
   const { isDark } = useAppTheme();
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const { settings, updateSetting } = useAppSettings();
+  const [bgModalVisible, setBgModalVisible] = useState(false);
 
   const currentBg = labelOf(CHAT_BACKGROUNDS, settings.chatBackground, '跟随主题');
-
-  const handlePickBackground = () => {
-    haptic.light();
-    Alert.alert('聊天背景', '选择聊天页面的背景风格', [
-      ...CHAT_BACKGROUNDS.map((opt) => ({
-        text: opt.label + (opt.key === settings.chatBackground ? '  ✓' : ''),
-        onPress: () => {
-          updateSetting('chatBackground', opt.key);
-          haptic.success();
-        },
-      })),
-      { text: '取消', style: 'cancel' },
-    ]);
-  };
 
   return (
     <SettingsPage
@@ -43,7 +30,10 @@ export default function ChatSettingsScreen() {
       <Group>
         <Pressable
           style={({ pressed }) => [styles.row, pressed && styles.pressed]}
-          onPress={handlePickBackground}
+          onPress={() => {
+            haptic.light();
+            setBgModalVisible(true);
+          }}
           accessibilityRole="button"
           accessibilityLabel={`聊天背景，当前${currentBg}`}
         >
@@ -76,6 +66,55 @@ export default function ChatSettingsScreen() {
           isLast
         />
       </Group>
+
+      {/* Figma `411:15790` 聊天背景卡片单选 */}
+      <Modal
+        visible={bgModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setBgModalVisible(false)}
+      >
+        <Pressable style={styles.modalBackdrop} onPress={() => setBgModalVisible(false)}>
+          <View style={[styles.pickerCard, { backgroundColor: palette.cardBg }]}>
+            <View style={[styles.pickerHeader, { borderBottomColor: palette.separator }]}>
+              <Text style={[styles.pickerTitle, font('700'), { color: palette.primaryText }]}>
+                聊天背景
+              </Text>
+            </View>
+            {CHAT_BACKGROUNDS.map((opt, idx) => {
+              const selected = opt.key === settings.chatBackground;
+              return (
+                <Pressable
+                  key={opt.key}
+                  onPress={() => {
+                    haptic.selection();
+                    updateSetting('chatBackground', opt.key);
+                    setBgModalVisible(false);
+                  }}
+                  style={({ pressed }) => [
+                    styles.pickerRow,
+                    idx < CHAT_BACKGROUNDS.length - 1 && {
+                      borderBottomWidth: 1,
+                      borderBottomColor: palette.separator,
+                    },
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <View style={styles.pickerTextCol}>
+                    <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
+                      {opt.label}
+                    </Text>
+                    <Text style={[profileType.tileSubtitle, font('400'), { color: palette.secondaryText }]}>
+                      {opt.desc}
+                    </Text>
+                  </View>
+                  {selected ? <SemanticIcon name="check" size={18} color={palette.accent} /> : null}
+                </Pressable>
+              );
+            })}
+          </View>
+        </Pressable>
+      </Modal>
     </SettingsPage>
   );
 }
@@ -92,4 +131,32 @@ const styles = StyleSheet.create({
   },
   right: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   pressed: { opacity: 0.68 },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.42)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  pickerCard: {
+    width: '100%',
+    maxWidth: 400,
+    borderRadius: 22,
+    overflow: 'hidden',
+  },
+  pickerHeader: {
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+  },
+  pickerTitle: { fontSize: 17 },
+  pickerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    gap: 12,
+  },
+  pickerTextCol: { flex: 1, gap: 2 },
 });

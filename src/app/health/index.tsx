@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -7,8 +7,9 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 
 import { useHealthData } from '../../hooks/useHealthData';
@@ -104,6 +105,23 @@ export default function HealthDetailScreen() {
 
   const [segment, setSegment] = useState<HealthSegment>('summary');
   const [todayLabel] = useState(() => formatHealthDateLabel(new Date()));
+  const [summaryPrefs, setSummaryPrefs] = useState<Record<string, boolean> | null>(null);
+
+  useFocusEffect(
+    useCallback(() => {
+      let cancelled = false;
+      AsyncStorage.getItem(`@health_v2_prefs_${user?.id || 'guest'}`)
+        .then((raw) => {
+          if (cancelled || !raw) return;
+          const parsed = JSON.parse(raw) as { summaryItems?: Record<string, boolean> };
+          if (parsed?.summaryItems) setSummaryPrefs(parsed.summaryItems);
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }, [user?.id]),
+  );
 
   const safeMaxWater = Math.max(1, maxWater || 2000);
   const waterRatio = Math.min(1, Math.max(0, waterAmount / safeMaxWater));
@@ -525,9 +543,15 @@ export default function HealthDetailScreen() {
                 </Pressable>
               </View>
 
-              {/* Figma 179:440 摘要卡片网格：点击每一项进入对应二级详情页 */}
+              {/* Figma 179:440 摘要卡片网格：点击每一项进入对应二级详情页；支持健康设置「摘要显示项目」实时显隐 */}
               <View style={[styles.metricGrid, { gap: geo.cardGap }]}>
-                {summaryCards.map((card) => (
+                {summaryCards
+                  .filter((card) => {
+                    if (!summaryPrefs) return true;
+                    const prefKey = card.category;
+                    return summaryPrefs[prefKey] !== false;
+                  })
+                  .map((card) => (
                   <Pressable
                     key={card.id}
                     onPress={() => openCategoryDetail(card.category)}
@@ -658,10 +682,10 @@ export default function HealthDetailScreen() {
                   <Pressable
                     onPress={() => {
                       haptic.light();
-                      router.push('/bind_partner');
+                      router.push('/health/partner');
                     }}
                     accessibilityRole="button"
-                    accessibilityLabel="我的搭子，查看搭子关系"
+                    accessibilityLabel="我的搭子，查看搭子健康详情"
                     style={({ pressed }) => [
                       styles.shareHeroCard,
                       { backgroundColor: palette.cardBg },

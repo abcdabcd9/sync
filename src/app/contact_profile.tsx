@@ -1,6 +1,6 @@
 import type { ContactProfileParams } from '../types/navigation';
-import React from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useState } from 'react';
+import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { useAppTheme } from '../context/ThemeContext';
@@ -8,6 +8,7 @@ import { useHealthData } from '../hooks/useHealthData';
 import { haptic } from '../constants/haptics';
 import ChatAvatar from '../components/chat/ChatAvatar';
 import ChatSubPageFrame from '../components/chat/ChatSubPageFrame';
+import ChatCallOverlay, { type CallKind } from '../components/chat/ChatCallOverlay';
 import { chatColors, chatType } from '../components/chat/chatDesign';
 import GlassSurface from '../components/ui/GlassSurface';
 import SemanticIcon from '../components/ui/SemanticIcon';
@@ -62,12 +63,20 @@ export default function ContactProfileScreen() {
     router.push({ pathname: '/chat_room', params: { targetId: id, targetName: displayName } });
   };
 
+  const [callPickerVisible, setCallPickerVisible] = useState(false);
+  const [callState, setCallState] = useState<{ visible: boolean; kind: CallKind }>({
+    visible: false,
+    kind: 'audio',
+  });
+
   const handleCall = () => {
-    haptic.warning();
-    Alert.alert(
-      '语音 / 视频通话',
-      '请直接使用微信与好友拨打电话，Sync 电影与音频混音系统已全面支持通话共存。',
-    );
+    haptic.light();
+    setCallPickerVisible(true);
+  };
+
+  const launchCall = (kind: CallKind) => {
+    setCallPickerVisible(false);
+    setCallState({ visible: true, kind });
   };
 
   const handleOpenMoments = () => {
@@ -209,6 +218,56 @@ export default function ContactProfileScreen() {
           <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
         </Pressable>
       </View>
+      <Modal
+        visible={callPickerVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCallPickerVisible(false)}
+      >
+        <Pressable style={styles.sheetBackdrop} onPress={() => setCallPickerVisible(false)}>
+          <GlassSurface dark={isDark} radius={24} style={styles.sheetCard}>
+            <Pressable
+              onPress={() => launchCall('audio')}
+              style={({ pressed }) => [
+                styles.sheetRow,
+                { borderBottomWidth: 1, borderBottomColor: palette.divider },
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={[styles.sheetRowText, font('500'), { color: palette.accent }]}>
+                语音通话
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => launchCall('video')}
+              style={({ pressed }) => [
+                styles.sheetRow,
+                { borderBottomWidth: 1, borderBottomColor: palette.divider },
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={[styles.sheetRowText, font('500'), { color: palette.accent }]}>
+                视频通话
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setCallPickerVisible(false)}
+              style={({ pressed }) => [styles.sheetRow, pressed && styles.pressed]}
+            >
+              <Text style={[styles.sheetRowText, font('500'), { color: palette.secondaryText }]}>
+                取消
+              </Text>
+            </Pressable>
+          </GlassSurface>
+        </Pressable>
+      </Modal>
+
+      <ChatCallOverlay
+        visible={callState.visible}
+        initialKind={callState.kind}
+        peerName={displayName}
+        onHangup={() => setCallState((prev) => ({ ...prev, visible: false }))}
+      />
     </ChatSubPageFrame>
   );
 }
@@ -268,4 +327,23 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   pressed: { opacity: 0.68 },
+  sheetBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.35)',
+    justifyContent: 'flex-end',
+    padding: 16,
+    paddingBottom: 32,
+  },
+  sheetCard: {
+    overflow: 'hidden',
+    paddingHorizontal: 16,
+  },
+  sheetRow: {
+    height: 54,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sheetRowText: {
+    fontSize: 17,
+  },
 });

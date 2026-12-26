@@ -31,6 +31,7 @@ import MessageBubble from './MessageBubble';
 import ChatInputBar from './ChatInputBar';
 import InteractiveMediaViewer from './InteractiveMediaViewer';
 import ChatContextMenu from './ChatContextMenu';
+import ChatCallOverlay, { type CallKind } from './chat/ChatCallOverlay';
 import { useCinema } from '../hooks/useCinema';
 import { useOwnerKey } from '../hooks/useOwnerKey';
 
@@ -547,12 +548,14 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const handleDelete = useCallback(async (id: string) => { setActionMessage(null); await deleteMessage(id); }, [deleteMessage]);
   const handleRecallMsg = useCallback(async (id: string) => { setActionMessage(null); await revokeMessage(id); }, [revokeMessage]);
 
+  const [callState, setCallState] = useState<{ visible: boolean; kind: CallKind }>({
+    visible: false,
+    kind: 'audio',
+  });
+
   const handleStartCall = useCallback((type: 'audio' | 'video') => {
     Keyboard.dismiss();
-    Alert.alert(
-      type === 'video' ? '视频连麦' : '语音连麦',
-      '请直接使用微信与好友拨打电话，我们的电影和音频混音系统已全面升级，微信通话期间，电影播放将自动共存，绝不中断！'
-    );
+    setCallState({ visible: true, kind: type });
   }, []);
 
   const openChatSettings = useCallback(() => {
@@ -729,6 +732,23 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         )}
       </Modal>
       <ChatContextMenu actionMessage={actionMessage} onClose={() => setActionMessage(null)} onCopy={handleCopy} onSave={handleSaveToAlbum} onFavorite={handleFavorite} onDelete={handleDelete} onRecall={handleRecallMsg} />
+      <ChatCallOverlay
+        visible={callState.visible}
+        initialKind={callState.kind}
+        peerName={targetName || '好友'}
+        onHangup={({ kind, durationSec }) => {
+          setCallState((prev) => ({ ...prev, visible: false }));
+          const label = kind === 'video' ? '视频通话' : '语音通话';
+          const text = durationSec > 0 ? `${label} ${formatDuration(durationSec)}` : `${label}已取消`;
+          saveAndSend({
+            id: Crypto.randomUUID(),
+            type: 'action',
+            text,
+            isMe: true,
+            timestamp: Date.now(),
+          });
+        }}
+      />
     </View>
   );
 }

@@ -1,5 +1,5 @@
-import React from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useState } from 'react';
+import { Alert, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAppSettings } from '../../hooks/useAppSettings';
 import { LANGUAGES, labelOf } from '../../constants/settings';
@@ -10,28 +10,15 @@ import SemanticIcon from '../../components/ui/SemanticIcon';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import { profileColors, profileType } from '../../components/profile/profileDesign';
 
-// 更多：关怀模式 + 语言 + 恢复默认设置
+// 更多（Figma `411:15872` + `411:15908` 语言单选卡片）
 export default function MoreSettingsScreen() {
   const { isDark } = useAppTheme();
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const { settings, updateSetting, resetSettings } = useAppSettings();
+  const [langModalVisible, setLangModalVisible] = useState(false);
 
   const currentLang = labelOf(LANGUAGES, settings.language, '简体中文');
-
-  const handlePickLanguage = () => {
-    haptic.light();
-    Alert.alert('界面语言', '选择 App 的显示语言', [
-      ...LANGUAGES.map((opt) => ({
-        text: opt.label + (opt.key === settings.language ? '  ✓' : ''),
-        onPress: () => {
-          updateSetting('language', opt.key);
-          haptic.success();
-        },
-      })),
-      { text: '取消', style: 'cancel' },
-    ]);
-  };
 
   const handleResetSettings = () => {
     haptic.warning();
@@ -68,7 +55,10 @@ export default function MoreSettingsScreen() {
         />
         <Pressable
           style={({ pressed }) => [styles.row, pressed && styles.pressed]}
-          onPress={handlePickLanguage}
+          onPress={() => {
+            haptic.light();
+            setLangModalVisible(true);
+          }}
           accessibilityRole="button"
           accessibilityLabel={`语言，当前${currentLang}`}
         >
@@ -97,6 +87,55 @@ export default function MoreSettingsScreen() {
           </Text>
         </Pressable>
       </Group>
+
+      {/* Figma `411:15908` 语言单选卡片 */}
+      <Modal
+        visible={langModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setLangModalVisible(false)}
+      >
+        <Pressable style={styles.modalBackdrop} onPress={() => setLangModalVisible(false)}>
+          <View style={[styles.pickerCard, { backgroundColor: palette.cardBg }]}>
+            <View style={[styles.pickerHeader, { borderBottomColor: palette.separator }]}>
+              <Text style={[styles.pickerTitle, font('700'), { color: palette.primaryText }]}>
+                语言
+              </Text>
+            </View>
+            {LANGUAGES.map((opt, idx) => {
+              const selected = opt.key === settings.language;
+              return (
+                <Pressable
+                  key={opt.key}
+                  onPress={() => {
+                    haptic.selection();
+                    updateSetting('language', opt.key);
+                    setLangModalVisible(false);
+                  }}
+                  style={({ pressed }) => [
+                    styles.pickerRow,
+                    idx < LANGUAGES.length - 1 && {
+                      borderBottomWidth: 1,
+                      borderBottomColor: palette.separator,
+                    },
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <View style={styles.pickerTextCol}>
+                    <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
+                      {opt.label}
+                    </Text>
+                    <Text style={[profileType.tileSubtitle, font('400'), { color: palette.secondaryText }]}>
+                      {opt.desc}
+                    </Text>
+                  </View>
+                  {selected ? <SemanticIcon name="check" size={18} color={palette.accent} /> : null}
+                </Pressable>
+              );
+            })}
+          </View>
+        </Pressable>
+      </Modal>
     </SettingsPage>
   );
 }
@@ -118,4 +157,32 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   pressed: { opacity: 0.68 },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.42)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  pickerCard: {
+    width: '100%',
+    maxWidth: 400,
+    borderRadius: 22,
+    overflow: 'hidden',
+  },
+  pickerHeader: {
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+  },
+  pickerTitle: { fontSize: 17 },
+  pickerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    gap: 12,
+  },
+  pickerTextCol: { flex: 1, gap: 2 },
 });

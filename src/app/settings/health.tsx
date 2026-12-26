@@ -50,10 +50,10 @@ const DEFAULT_HEALTH_PREFS: HealthPrefsState = {
     activity: true,
     sleep: true,
     body: true,
-    mental: false,
+    mental: true,
     habits: true,
-    medication: false,
-    cycle: false,
+    medication: true,
+    cycle: true,
   },
   reminders: {
     water: true,

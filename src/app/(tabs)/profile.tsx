@@ -30,6 +30,7 @@ export default function ProfileScreen() {
   const { count: favoritesCount } = useChatFavorites(user);
   const { watchList } = useWatchHistory(user?.id);
 
+  const [localAvatarUri, setLocalAvatarUri] = useState<string | null>(null);
   const [friendsCountState, setFriendsCountState] = useState<{
     ownerKey: string;
     count: number;
@@ -71,11 +72,20 @@ export default function ProfileScreen() {
     }
   }, [user?.id, ownerKey]);
 
+  const userId = user?.id ?? null;
+
   useFocusEffect(
     useCallback(() => {
       refresh();
       refreshFriendsCount();
-    }, [refresh, refreshFriendsCount]),
+      if (userId) {
+        AsyncStorage.getItem(`@profile_avatar_${userId}`)
+          .then((uri) => setLocalAvatarUri(uri || null))
+          .catch(() => {});
+      } else {
+        setLocalAvatarUri(null);
+      }
+    }, [refresh, refreshFriendsCount, userId]),
   );
 
   useEffect(() => {
@@ -141,6 +151,7 @@ export default function ProfileScreen() {
       dark={isDark}
       isSignedIn={isSignedIn}
       loadingProfile={loadingProfile}
+      avatarUrl={isSignedIn ? (localAvatarUri || profile?.avatar_url || null) : null}
       nickname={nickname}
       syncIdText={syncIdText}
       bioText={bioText}

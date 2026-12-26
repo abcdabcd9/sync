@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Image,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -13,9 +14,11 @@ import {
   View,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
+import * as ImagePicker from 'expo-image-picker';
 import { useRouter, useFocusEffect } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import GlassSurface from '../components/ui/GlassSurface';
 
 import { useAppTheme } from '../context/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
@@ -71,6 +74,9 @@ export default function AccountInfoScreen() {
   const [loadingProfile, setLoadingProfile] = useState(true);
 
   const [activeModal, setActiveModal] = useState<'nickname' | 'syncId' | null>(null);
+  const [avatarSheetVisible, setAvatarSheetVisible] = useState(false);
+  const [localAvatarUri, setLocalAvatarUri] = useState<string | null>(null);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [editValue, setEditValue] = useState<string | null | undefined>('');
   const [isSaving, setIsSaving] = useState(false);
 
@@ -359,8 +365,51 @@ export default function AccountInfoScreen() {
     setActiveModal(null);
   };
 
+  useEffect(() => {
+    if (!user?.id) return;
+    let cancelled = false;
+    AsyncStorage.getItem(`@profile_avatar_${user.id}`)
+      .then((uri) => {
+        if (!cancelled && uri) setLocalAvatarUri(uri);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
+
+  const handlePickAvatar = async () => {
+    setAvatarSheetVisible(false);
+    if (!user?.id) return;
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('需要相册权限', '请在系统设置中允许访问相册以更换头像。');
+        return;
+      }
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.75,
+      });
+      if (res.canceled || !res.assets?.[0]?.uri) return;
+      const pickedUri = res.assets[0].uri;
+      setUploadingAvatar(true);
+      setLocalAvatarUri(pickedUri);
+      await AsyncStorage.setItem(`@profile_avatar_${user.id}`, pickedUri);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Alert.alert('头像已更新', '新头像已保存并同步到个人主页。');
+    } catch {
+      Alert.alert('更换失败', '请稍后重试选择照片。');
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
   const displayNickname = profile?.nickname || '我的昵称';
   const avatarChar = getInitialChar(profile?.nickname || profile?.sync_id, 'S');
+  const avatarUri = localAvatarUri || profile?.avatar_url || null;
   const bioText = health?.motto || '记录生活中的每一个瞬间。';
 
   return (
@@ -377,11 +426,29 @@ export default function AccountInfoScreen() {
       ) : (
         <>
           <View style={styles.heroWrap}>
-            <View style={[styles.avatarCircle, { backgroundColor: palette.avatarBg }]}>
-              <Text style={[styles.avatarText, font('700'), { color: palette.avatarText }]}>
-                {avatarChar}
-              </Text>
-            </View>
+            <Pressable
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                setAvatarSheetVisible(true);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="更换头像"
+              style={({ pressed }) => [
+                styles.avatarCircle,
+                { backgroundColor: palette.avatarBg },
+                pressed && styles.pressed,
+              ]}
+            >
+              {uploadingAvatar ? (
+                <ActivityIndicator color={palette.avatarText} />
+              ) : avatarUri ? (
+                <Image source={{ uri: avatarUri }} style={styles.avatarImage} />
+              ) : (
+                <Text style={[styles.avatarText, font('700'), { color: palette.avatarText }]}>
+                  {avatarChar}
+                </Text>
+              )}
+            </Pressable>
             <Text
               numberOfLines={1}
               style={[profileType.nickname, font('700'), styles.heroName, { color: palette.primaryText }]}
@@ -498,6 +565,43 @@ export default function AccountInfoScreen() {
         </>
       )}
 
+      {/* Figma P2.4 `395:717` 更换头像底部 Liquid Glass 卡片 */}
+      <Modal
+        visible={avatarSheetVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAvatarSheetVisible(false)}
+      >
+        <Pressable style={styles.avatarSheetOverlay} onPress={() => setAvatarSheetVisible(false)}>
+          <GlassSurface dark={isDark} radius={26} style={styles.avatarSheetCard}>
+            <Text style={[styles.avatarSheetTitle, font('700'), { color: palette.primaryText }]}>
+              更换头像
+            </Text>
+            <Text style={[styles.avatarSheetSub, font('400'), { color: palette.secondaryText }]}>
+              从相册选择新的头像。
+            </Text>
+            <View style={styles.avatarSheetActions}>
+              <Pressable
+                onPress={() => setAvatarSheetVisible(false)}
+                style={({ pressed }) => [styles.avatarSheetBtn, pressed && styles.pressed]}
+              >
+                <Text style={[styles.avatarSheetBtnText, font('500'), { color: palette.primaryText }]}>
+                  取消
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={handlePickAvatar}
+                style={({ pressed }) => [styles.avatarSheetBtn, pressed && styles.pressed]}
+              >
+                <Text style={[styles.avatarSheetBtnText, font('600'), { color: palette.accent }]}>
+                  选择照片
+                </Text>
+              </Pressable>
+            </View>
+          </GlassSurface>
+        </Pressable>
+      </Modal>
+
       <Modal
         visible={activeModal !== null}
         transparent
@@ -575,8 +679,54 @@ const styles = StyleSheet.create({
     width: 76,
     height: 76,
     borderRadius: 38,
+    overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  avatarImage: {
+    width: '100%',
+    height: '100%',
+  },
+  avatarSheetOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.28)',
+    justifyContent: 'flex-end',
+    padding: 20,
+    paddingBottom: 34,
+  },
+  avatarSheetCard: {
+    paddingHorizontal: 22,
+    paddingTop: 22,
+    paddingBottom: 16,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.14,
+    shadowRadius: 24,
+    elevation: 10,
+  },
+  avatarSheetTitle: {
+    fontSize: 18,
+    lineHeight: 24,
+    marginBottom: 8,
+  },
+  avatarSheetSub: {
+    fontSize: 14,
+    lineHeight: 20,
+    marginBottom: 18,
+  },
+  avatarSheetActions: {
+    flexDirection: 'row',
+    width: '100%',
+  },
+  avatarSheetBtn: {
+    flex: 1,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarSheetBtnText: {
+    fontSize: 16,
   },
   avatarText: { fontSize: 31, lineHeight: 36 },
   heroName: { marginTop: 14 },

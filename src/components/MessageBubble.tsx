@@ -191,11 +191,17 @@ export default React.memo(function MessageBubble({
     onToggleAudio(item.id, audioUri, { isLocal: !!localPlayUri });
   };
 
-  const getAudioIcon = () => {
-    if (waveStep === 1) return isMe ? "volume-off-outline" : "volume-off";
-    if (waveStep === 2) return isMe ? "volume-low-outline" : "volume-low";
-    return isMe ? "volume-high-outline" : "volume-high";
+  const formatAudioClock = (sec: number | null | undefined) => {
+    const safe = Math.max(0, Math.round(sec || 0));
+    const m = Math.floor(safe / 60);
+    const s = safe % 60;
+    return `${m}:${String(s).padStart(2, '0')}`;
   };
+
+  const VOICE_BUBBLE_BARS = [
+    0.35, 0.55, 0.4, 0.78, 0.5, 0.95, 0.65, 0.42, 0.85, 0.52,
+    0.92, 0.6, 0.38, 0.75, 0.48, 0.88, 0.58, 0.44, 0.72, 0.46, 0.54, 0.34,
+  ];
 
   if (msgType === 'action' || msgType === 'system') return <View style={styles.actionMessageContainer}><Text style={styles.actionMessageText}>{displayText}</Text></View>;
 
@@ -323,15 +329,19 @@ export default React.memo(function MessageBubble({
           android_ripple={{ color: 'rgba(0,0,0,0.15)', borderless: false }} 
           style={({ pressed }) => {
             const isMedia = msgType === 'image' || msgType === 'video';
+            const isAudio = msgType === 'audio';
             return [
               styles.bubble, isMe ? styles.bubbleMe : styles.bubbleOther,
               // 🚨 消除 40px 悬空留白：发送失败时去掉 marginLeft: 40，让感叹号紧贴气泡外壁
               (isMe && isFailed) && { marginLeft: 2 },
               { 
                 backgroundColor: isMedia ? 'transparent' : (isMe ? chatTheme.bubbleOutBg : chatTheme.bubbleInBg), 
-                borderTopLeftRadius: isMedia ? 16 : 20, borderTopRightRadius: isMedia ? 16 : 20,
-                borderBottomRightRadius: isMedia ? 16 : (isMe ? 6 : 20), borderBottomLeftRadius: isMedia ? 16 : (isMe ? 20 : 6), 
-                paddingHorizontal: isMedia ? 0 : 16, paddingVertical: isMedia ? 0 : 10,
+                borderTopLeftRadius: isMedia ? 16 : isAudio ? 24 : 20,
+                borderTopRightRadius: isMedia ? 16 : isAudio ? 24 : 20,
+                borderBottomRightRadius: isMedia ? 16 : isAudio ? 24 : (isMe ? 6 : 20),
+                borderBottomLeftRadius: isMedia ? 16 : isAudio ? 24 : (isMe ? 20 : 6),
+                paddingHorizontal: isMedia ? 0 : isAudio ? 10 : 16,
+                paddingVertical: isMedia ? 0 : isAudio ? 8 : 10,
                 opacity: (pressed && Platform.OS === 'ios') ? 0.8 : 1
               }
             ];
@@ -345,9 +355,51 @@ export default React.memo(function MessageBubble({
         >
           {msgType === 'text' && <Text style={[styles.messageText, { color: isMe ? chatTheme.bubbleOutText : chatTheme.bubbleInText }]}>{displayText}</Text>}
           {msgType === 'audio' && (
-            <View style={[styles.audioBubble, { flexDirection: isMe ? 'row-reverse' : 'row', width: Math.min(60 + (item.duration || 1) * 8, 220) }]}>
-              <Ionicons name={getAudioIcon()} size={22} color={isMe ? chatTheme.bubbleOutText : chatTheme.bubbleInText} style={isMe ? { transform: [{ rotate: '180deg' }] } : {}} />
-              <Text style={[styles.audioDurationText, { color: isMe ? chatTheme.bubbleOutText : chatTheme.bubbleInText }]}>{`${item.duration || 0}"`}</Text>
+            <View style={styles.audioBubble}>
+              <View
+                style={[
+                  styles.audioPlayBtn,
+                  { backgroundColor: isMe ? '#FFFFFF' : chatTheme.bubbleOutBg },
+                ]}
+              >
+                <SemanticIcon
+                  name={isPlaying ? 'pause' : 'play'}
+                  size={15}
+                  color={isMe ? chatTheme.bubbleOutBg : '#FFFFFF'}
+                />
+              </View>
+              <View style={styles.audioWaveRow}>
+                {VOICE_BUBBLE_BARS.map((ratio, idx) => {
+                  const activeCutoff = isPlaying ? Math.round((waveStep / 3) * VOICE_BUBBLE_BARS.length) : 0;
+                  const played = Boolean(isPlaying) && idx < activeCutoff;
+                  const barColor = isMe
+                    ? played
+                      ? '#FFFFFF'
+                      : 'rgba(255,255,255,0.72)'
+                    : played
+                      ? chatTheme.secondaryText
+                      : isDark
+                        ? 'rgba(64,156,255,0.55)'
+                        : 'rgba(0,122,255,0.45)';
+                  return (
+                    <View
+                      key={idx}
+                      style={[
+                        styles.audioWaveBar,
+                        { height: Math.max(5, Math.round(ratio * 22)), backgroundColor: barColor },
+                      ]}
+                    />
+                  );
+                })}
+              </View>
+              <Text
+                style={[
+                  styles.audioDurationText,
+                  { color: isMe ? '#FFFFFF' : chatTheme.secondaryText },
+                ]}
+              >
+                {formatAudioClock(item.duration)}
+              </Text>
             </View>
           )}
           {(msgType === 'image' || msgType === 'video') && (
@@ -403,7 +455,12 @@ const styles = StyleSheet.create({
   failedBadge: { marginRight: 2, alignSelf: 'center', justifyContent: 'center', alignItems: 'center' },
   mediaFallback: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 6 },
   mediaFallbackText: { color: 'rgba(255,255,255,0.6)', fontSize: 12, fontWeight: '500' },
-  messageText: { fontSize: 16, lineHeight: 22 }, audioBubble: { alignItems: 'center', justifyContent: 'space-between', minWidth: 60, height: 22 }, audioDurationText: { fontSize: 16, marginHorizontal: 8, fontWeight: '500' }, 
+  messageText: { fontSize: 16, lineHeight: 22 },
+  audioBubble: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingRight: 4, minWidth: 196 },
+  audioPlayBtn: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  audioWaveRow: { flexDirection: 'row', alignItems: 'center', gap: 2.5, height: 24 },
+  audioWaveBar: { width: 2.5, borderRadius: 1.5 },
+  audioDurationText: { fontSize: 13, fontWeight: '500', fontVariant: ['tabular-nums'], minWidth: 32, textAlign: 'right' }, 
   bubbleMedia: { width: '100%', height: '100%' }, playIconOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.25)' },
   actionMessageContainer: { alignItems: 'center', marginVertical: 12 }, actionMessageText: { fontSize: 12, color: '#888888', backgroundColor: 'rgba(150,150,150,0.15)', paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12, overflow: 'hidden', fontWeight: '500' },
   inviteCard: { width: 268, padding: 16, borderRadius: 22, shadowColor: '#000', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.08, shadowRadius: 16, elevation: 3 },

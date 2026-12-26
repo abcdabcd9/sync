@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   ActivityIndicator,
+  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -26,6 +27,7 @@ export interface ProfileMainViewProps {
   dark: boolean;
   isSignedIn: boolean;
   loadingProfile: boolean;
+  avatarUrl?: string | null;
   nickname: string;
   syncIdText: string;
   bioText: string;
@@ -55,6 +57,7 @@ export default function ProfileMainView({
   dark,
   isSignedIn,
   loadingProfile,
+  avatarUrl,
   nickname,
   syncIdText,
   bioText,
@@ -127,6 +130,8 @@ export default function ProfileMainView({
         >
           {loadingProfile ? (
             <ActivityIndicator color={palette.avatarText} />
+          ) : avatarUrl ? (
+            <Image source={{ uri: avatarUrl }} style={styles.avatarImg} />
           ) : (
             <Text style={[styles.avatarChar, font('700'), { color: palette.avatarText }]}>
               {avatarChar}
@@ -484,8 +489,13 @@ const styles = StyleSheet.create({
     width: 76,
     height: 76,
     borderRadius: 38,
+    overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  avatarImg: {
+    width: '100%',
+    height: '100%',
   },
   avatarChar: {
     fontSize: 31,
