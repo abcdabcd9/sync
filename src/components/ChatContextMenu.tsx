@@ -187,7 +187,7 @@ export default function ChatContextMenu({
               <Text style={[styles.rowLabel, font('500'), { color: palette.primaryText }]}>
                 收藏
               </Text>
-              <SemanticIcon name="starOutline" size={18} color={palette.primaryText} />
+              <SemanticIcon name="star" size={18} color={palette.primaryText} />
             </Pressable>
 
             {isRecallable && (

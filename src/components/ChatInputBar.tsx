@@ -11,6 +11,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAudioRecorderState } from 'expo-audio';
 import { File } from 'expo-file-system';
+import Svg, { Circle, Path } from 'react-native-svg';
 import { useAppTheme } from '../context/ThemeContext';
 import { haptic } from '../constants/haptics';
 import { supabase } from '../services/supabase';
@@ -95,8 +96,24 @@ const transcribeAudioToText = async (audioUri: string): Promise<TranscribeOutcom
   }
 };
 
-const PANEL_HEIGHT = 280;
+const PANEL_HEIGHT = 268;
 const TRIGGER_DY_THRESHOLD = -42;
+
+/** Figma `271:541` (`Lucide / smile`, 21×21) 原稿微笑轮廓图标 */
+const LucideSmileIcon = ({ size = 21, color }: { size?: number; color: string }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Circle cx={12} cy={12} r={9.5} stroke={color} strokeWidth={1.75} />
+    <Path
+      d="M8.2 14.3s1.4 2 3.8 2 3.8-2 3.8-2"
+      stroke={color}
+      strokeWidth={1.75}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <Circle cx={9} cy={9.6} r={1.05} fill={color} />
+    <Circle cx={15} cy={9.6} r={1.05} fill={color} />
+  </Svg>
+);
 
 type VoiceStage = 'idle' | 'recording' | 'cancelling' | 'toText' | 'transcribing' | 'failed';
 type InputPanel = 'none' | 'emoji' | 'action';
@@ -205,7 +222,13 @@ function formatTimerClock(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-const SYSTEM_EMOJIS = ['😀','😂','🥰','😎','😭','😡','🥺','🥳','🤔','🙌','👏','👍','🤝','❤️','🔥','✨','🎉','🎂','🎁','☕️','🍔','🍟','🍕','🚀','🌟','月','☀️','☁️','🌧','❄️','🐶','🐱','🐼','🐷','🙉','🌹','🍎','🍉','🚗','✈️','🏀','⚽️','🎮','🎧','📱','💡','💸','💣','💊','💯'];
+// Figma `286:619`（常用表情，4 行 × 8 列共 32 枚）
+const SYSTEM_EMOJIS = [
+  '😀', '😃', '😄', '😁', '😆', '😅', '😂', '🙂',
+  '🙃', '😉', '😊', '🥰', '😍', '😘', '😋', '😎',
+  '🤔', '😴', '😭', '🥺', '😤', '😳', '👍', '👏',
+  '❤️', '💕', '🎉', '✨', '🍿', '🎬', '☀️', '🌙',
+] as const;
 
 const ACTION_POPOVER_ITEMS = [
   { id: 'photo', label: '照片与视频' },
@@ -651,7 +674,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     closeAll();
   };
 
-  const emojiCols = Math.max(6, Math.floor((winWidth - 32) / 48));
+  const emojiCols = 8;
   const emojiCellWidth = Math.floor((winWidth - 32) / emojiCols);
 
   const isActiveRecording =
@@ -706,7 +729,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
               <View ref={cancelPillRef} collapsable={false} style={styles.voiceActionSlot}>
                 <GlassSurface
                   dark={isDark}
-                  radius={22}
+                  radius={24}
                   interactive={false}
                   style={[
                     styles.voiceGlassPill,
@@ -730,7 +753,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
               <View ref={toTextPillRef} collapsable={false} style={styles.voiceActionSlot}>
                 <GlassSurface
                   dark={isDark}
-                  radius={22}
+                  radius={24}
                   interactive={false}
                   style={[
                     styles.voiceGlassPill,
@@ -948,8 +971,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                     accessibilityRole="button"
                     accessibilityLabel="表情"
                   >
-                    <SemanticIcon
-                      name="emoji"
+                    <LucideSmileIcon
                       size={21}
                       color={activePanel === 'emoji' ? accentColor : chatTheme.primaryText}
                     />
@@ -1004,8 +1026,11 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
           >
             <ScrollView
               showsVerticalScrollIndicator={false}
-              contentContainerStyle={[styles.verticalScrollContainer, { paddingBottom: insets.bottom + 20 }]}
+              contentContainerStyle={[styles.verticalScrollContainer, { paddingBottom: insets.bottom + 16 }]}
             >
+              <Text style={[styles.emojiSectionTitle, { color: chatTheme.secondaryText }]}>
+                常用表情
+              </Text>
               <View style={styles.emojiVerticalGrid}>
                 {SYSTEM_EMOJIS.map((emoji, index) => (
                   <TouchableOpacity
@@ -1038,7 +1063,7 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     zIndex: 25,
-    paddingHorizontal: 16,
+    paddingHorizontal: 20,
     paddingTop: 8,
     backgroundColor: 'transparent',
   },
@@ -1142,19 +1167,20 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   voiceTopSection: {
-    marginBottom: 14,
+    marginBottom: 18,
     gap: 14,
   },
   voiceActionRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
+    gap: 10,
   },
   voiceActionSlot: {
     flex: 1,
   },
   voiceGlassPill: {
-    height: 46,
+    width: '100%',
+    height: 48,
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: '#000',
@@ -1212,7 +1238,7 @@ const styles = StyleSheet.create({
   pillTrailing: { flexDirection: 'row', alignItems: 'center', gap: 4, marginLeft: 4 },
   inlineIconBtn: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
   sendButton: { width: 32, height: 32, borderRadius: 16, justifyContent: 'center', alignItems: 'center' },
-  actionPopoverWrap: { position: 'absolute', left: 16, zIndex: 40 },
+  actionPopoverWrap: { position: 'absolute', left: 20, zIndex: 40 },
   actionPopoverCard: {
     width: 208,
     paddingHorizontal: 18,
@@ -1228,8 +1254,9 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.68 },
   panelContainer: { position: 'absolute', left: 0, right: 0, paddingTop: 12 },
   verticalScrollContainer: { paddingHorizontal: 16, paddingTop: 12 },
+  emojiSectionTitle: { fontSize: 13, fontWeight: '500', lineHeight: 16, marginLeft: 8, marginBottom: 14 },
   emojiVerticalGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-start' },
-  emojiItemVertical: { height: 45, justifyContent: 'center', alignItems: 'center', marginBottom: 12 },
-  emojiText: { fontSize: 30 },
+  emojiItemVertical: { height: 48, justifyContent: 'center', alignItems: 'center' },
+  emojiText: { fontSize: 27 },
 });
 // --- END OF FILE src/components/ChatInputBar.tsx ---

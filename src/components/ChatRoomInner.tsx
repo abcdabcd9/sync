@@ -811,7 +811,6 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
               {[
                 {
                   label: '联系人详情',
-                  icon: 'personCircle' as const,
                   onPress: () => {
                     setMoreMenuVisible(false);
                     router.push({
@@ -822,7 +821,6 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
                 },
                 {
                   label: '聊天设置',
-                  icon: 'settings' as const,
                   onPress: () => {
                     setMoreMenuVisible(false);
                     openChatSettings();
@@ -830,7 +828,6 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
                 },
                 {
                   label: '搜索聊天记录',
-                  icon: 'search' as const,
                   onPress: () => {
                     setMoreMenuVisible(false);
                     router.push({
@@ -841,7 +838,6 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
                 },
                 {
                   label: '消息收藏',
-                  icon: 'starOutline' as const,
                   onPress: () => {
                     setMoreMenuVisible(false);
                     router.push('/chat/favorites');
@@ -866,7 +862,6 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
                   <Text style={[styles.moreMenuLabel, { color: chatTheme.primaryText }]}>
                     {entry.label}
                   </Text>
-                  <SemanticIcon name={entry.icon} size={18} color={chatTheme.primaryText} />
                 </Pressable>
               ))}
             </GlassSurface>

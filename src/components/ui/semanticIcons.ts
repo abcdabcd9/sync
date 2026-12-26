@@ -68,7 +68,7 @@ export const iconRegistry = {
   fastForward: { ios: 'sf:forward.fill', android: 'play-forward' },
   rewind: { ios: 'sf:backward.fill', android: 'play-back' },
   // 聊天与联系人（Figma Page 07）所需语义图标
-  mic: { ios: 'sf:mic', android: 'mic-outline' },
+  mic: { ios: 'sf:mic.fill', android: 'mic' },
   emoji: { ios: 'sf:face.smiling', android: 'happy-outline' },
   keyboard: { ios: 'sf:keyboard', android: 'keypad-outline' },
   photo: { ios: 'sf:photo.on.rectangle', android: 'images-outline' },

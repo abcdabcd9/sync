@@ -19,9 +19,6 @@ export default function HomeScreen() {
   const { user, authEpoch } = useAuth()!;
   const { ownerKey, isOwnerKeyCurrent } = useOwnerKey();
   const {
-    mealsStatus,
-    waterAmount,
-    maxWater,
     streakDays,
     motto,
     partnerId,
@@ -85,15 +82,8 @@ export default function HomeScreen() {
     partnerProfile?.nickname?.trim() || partnerProfile?.username?.trim() || null;
   const partnerInitial = partnerDisplayName ? partnerDisplayName.slice(0, 1).toUpperCase() : '';
 
-  const healthSummaryText = useMemo(() => {
-    const meals = Object.values(mealsStatus || {});
-    const mealsDone = meals.filter(Boolean).length;
-    const mealsTotal = meals.length || 3;
-    if (waterAmount > 0 || mealsDone > 0) {
-      return `饮水 ${waterAmount}/${maxWater} ml  三餐 ${mealsDone}/${mealsTotal}`;
-    }
-    return '记录与共享健康';
-  }, [mealsStatus, waterAmount, maxWater]);
+  // 保持 Figma `247:428` 原稿固定副标题，不随当日饮水/三餐数据覆盖
+  const healthSummaryText = '记录与共享健康';
 
   const partnerFooterText = useMemo(() => {
     if (streakDays > 0) return `在一起的每一天  已连续打卡 ${streakDays} 天`;
