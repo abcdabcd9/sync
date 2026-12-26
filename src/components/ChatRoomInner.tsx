@@ -4,6 +4,7 @@ import type { ChatActionMessage } from './ChatContextMenu';
 import type { ChatInputHandle } from './ChatInputBar';
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { View, Text, StyleSheet, FlatList, Keyboard, Modal, ActivityIndicator, Alert, Pressable } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import GlassSurface from './ui/GlassSurface';
 import SemanticIcon from './ui/SemanticIcon';
 import { chatColors } from './chat/chatDesign';
@@ -97,6 +98,7 @@ interface ChatRoomInnerProps {
 
 export default function ChatRoomInner({ targetId, targetName, isTabletMode = false, onBack }: ChatRoomInnerProps) {
   const { colors: palette, isDark } = useAppTheme();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user } = useAuth()!; // The chat room mounts inside AuthProvider.
   const { refreshPartner } = useHealthData()!; // The chat room mounts inside HealthProvider.
@@ -129,6 +131,11 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const [previewState, setPreviewState] = useState<{ visible: boolean; index: number; mediaList: LocalChatMessage[] }>({ visible: false, index: 0, mediaList: [] });
   const [actionMessage, setActionMessage] = useState<ChatActionMessage | null>(null);
   const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
+  const [audioPlayback, setAudioPlayback] = useState<{
+    id: string;
+    progress: number;
+    currentTime: number;
+  } | null>(null);
 
   const globalAudioPlayer = useAudioPlayer(null);
   const flatListRef = useRef<FlatList<LocalChatMessage> | null>(null);
@@ -406,6 +413,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     if (playingAudioId === id) {
       globalAudioPlayer.pause();
       setPlayingAudioId(null);
+      setAudioPlayback(null);
       return;
     }
     if (!url) return;
@@ -437,12 +445,14 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
 
     wasCinemaPlayingRef.current = cinemaPlayer ? cinemaPlayer.playing : false;
     setPlayingAudioId(id);
+    setAudioPlayback({ id, progress: 0, currentTime: 0 });
     try {
       globalAudioPlayer.replace(playUri);
       globalAudioPlayer.play();
     } catch (e) {
       console.warn('语音播放失败:', (e as { message?: unknown } | null)?.message ?? e);
       setPlayingAudioId(null);
+      setAudioPlayback(null);
       return;
     }
     if (wasCinemaPlayingRef.current) {
@@ -460,21 +470,30 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       ticks++;
       const cur = globalAudioPlayer.currentTime || 0;
       const dur = globalAudioPlayer.duration || 0;
-      if (cur > 0.05 && dur > 0) playStarted = true;
-      if (playStarted && (!globalAudioPlayer.playing || cur >= dur - 0.15)) {
+      if (cur > 0.02 && dur > 0) {
+        playStarted = true;
+        const progress = Math.max(0, Math.min(1, cur / dur));
+        setAudioPlayback({ id: playingAudioId, progress, currentTime: cur });
+      }
+      if (playStarted && (!globalAudioPlayer.playing || (dur > 0 && cur >= dur - 0.12))) {
         globalAudioPlayer.pause();
         setPlayingAudioId(null);
+        setAudioPlayback(null);
         if (wasCinemaPlayingRef.current && cinemaPlayer && !cinemaPlayer.playing) cinemaPlayer.play();
       }
-      if (!playStarted && ticks > 35) {
+      if (!playStarted && ticks > 58) {
         setPlayingAudioId(null);
+        setAudioPlayback(null);
         globalAudioPlayer.pause();
       }
-    }, 100);
+    }, 60);
     return () => clearInterval(interval);
   }, [globalAudioPlayer, playingAudioId, cinemaPlayer]);
 
-  const handleAudioFinish = useCallback(() => setPlayingAudioId(null), []);
+  const handleAudioFinish = useCallback(() => {
+    setPlayingAudioId(null);
+    setAudioPlayback(null);
+  }, []);
   const dismissAllPanels = () => { Keyboard.dismiss(); chatInputRef.current?.closePanels(); };
 
   // ===== 长按菜单 / 全屏预览 =====
@@ -615,10 +634,71 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const chatTheme = isDark ? chatColors.dark : chatColors.light;
   const effectiveBg =
     chatBackgroundColor === palette.background ? chatTheme.pageBg : chatBackgroundColor;
+  const headerTopOffset = isTabletMode ? Math.max(insets.top + 54, 68) : insets.top + 8;
 
   return (
-    <View style={[styles.container, { backgroundColor: chatTheme.pageBg }]}>
-      <View style={styles.header}>
+    <View style={[styles.container, { backgroundColor: effectiveBg }]}>
+      {(isTransitioning || loading || isOwnerMismatch) ? (
+        <View style={styles.loadingContainer}><ActivityIndicator size="small" color={chatTheme.secondaryText} /></View>
+      ) : (
+        <View style={[styles.chatArea, { backgroundColor: effectiveBg }]}>
+          <FlatList
+            ref={flatListRef} data={messages} keyExtractor={(item) => item.id}
+            renderItem={({ item, index }) => {
+              const itemTime = getMsgTime(item);
+              const prevMsg = messages[index + 1];
+              const prevTime = getMsgTime(prevMsg);
+
+              const shouldShowTime = !prevMsg || (itemTime > 0 && prevTime > 0 && Math.abs(itemTime - prevTime) >= 15 * 60 * 1000);
+              const timeText = shouldShowTime && itemTime > 0 ? formatWeChatTime(itemTime) : '';
+              const isItemPlaying = playingAudioId === item.id;
+
+              return (
+                <View>
+                  {!!timeText && (
+                    <View style={styles.timeDividerContainer}>
+                      <Text
+                        style={[styles.timeDividerText, { color: palette.textSecondary }]}
+                      >
+                        {timeText}
+                      </Text>
+                    </View>
+                  )}
+                  <MessageBubble
+                    item={item} palette={palette} onPreviewMedia={handleOpenMedia}
+                    isPlaying={isItemPlaying}
+                    audioProgress={isItemPlaying && audioPlayback?.id === item.id ? audioPlayback.progress : 0}
+                    audioCurrentTime={isItemPlaying && audioPlayback?.id === item.id ? audioPlayback.currentTime : 0}
+                    onToggleAudio={handleToggleAudio} onAudioFinish={handleAudioFinish}
+                    onLongPressMessage={handleLongPressMessage} onJoinCinema={(roomId) => router.push({ pathname: '/cinema', params: { roomId } })}
+                    onAcceptPartner={handleAcceptPartner} onRejectPartner={handleRejectPartner}
+                    onResendMessage={handleResendMessage}
+                  />
+                </View>
+              );
+            }}
+            inverted
+            contentContainerStyle={[styles.listContent, { paddingBottom: headerTopOffset + 64 }]}
+            showsVerticalScrollIndicator={false}
+            keyboardDismissMode="on-drag"
+            onScrollBeginDrag={dismissAllPanels} onTouchStart={dismissAllPanels} keyboardShouldPersistTaps="handled"
+            initialNumToRender={15} maxToRenderPerBatch={10} windowSize={3}
+            removeClippedSubviews={false}
+            updateCellsBatchingPeriod={50}
+          />
+          <ChatInputBar
+            ref={chatInputRef} palette={palette} isChatLoaded={true} onSendText={handleSendText}
+            onStartRecord={() => { setPlayingAudioId(null); setAudioPlayback(null); startRecord(); }} onStopRecord={stopAndSendRecord} onCancelRecord={cancelRecord}
+            onStopRecordForTranscribe={stopRecordForTranscribe}
+            onSendRecordedAudio={handleSendRecordedAudio}
+            onPickMedia={pickAndSendMedia} onNudge={handleNudge} audioRecorder={audioRecorder}
+            onStartCall={handleStartCall}
+          />
+        </View>
+      )}
+
+      {/* 顶部悬浮 Liquid Glass 导航栏：叠放于消息流之上，上滑时消息自然穿透到玻璃胶囊后方 */}
+      <View style={[styles.header, { top: headerTopOffset }]} pointerEvents="box-none">
         {!isTabletMode ? (
           <Pressable
             onPress={onBack}
@@ -631,7 +711,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
             </GlassSurface>
           </Pressable>
         ) : (
-          <View style={styles.headerSpacer} />
+          <View style={styles.headerSpacer} pointerEvents="none" />
         )}
 
         <Pressable
@@ -659,58 +739,6 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
           </GlassSurface>
         </Pressable>
       </View>
-
-      {(isTransitioning || loading || isOwnerMismatch) ? (
-        <View style={styles.loadingContainer}><ActivityIndicator size="small" color={chatTheme.secondaryText} /></View>
-      ) : (
-        <View style={[styles.chatArea, { backgroundColor: effectiveBg }]}>
-          <FlatList
-            ref={flatListRef} data={messages} keyExtractor={(item) => item.id}
-            renderItem={({ item, index }) => {
-              const itemTime = getMsgTime(item);
-              const prevMsg = messages[index + 1];
-              const prevTime = getMsgTime(prevMsg);
-
-              const shouldShowTime = !prevMsg || (itemTime > 0 && prevTime > 0 && Math.abs(itemTime - prevTime) >= 15 * 60 * 1000);
-              const timeText = shouldShowTime && itemTime > 0 ? formatWeChatTime(itemTime) : '';
-
-              return (
-                <View>
-                  {!!timeText && (
-                    <View style={styles.timeDividerContainer}>
-                      <Text
-                        style={[styles.timeDividerText, { color: palette.textSecondary }]}
-                      >
-                        {timeText}
-                      </Text>
-                    </View>
-                  )}
-                  <MessageBubble
-                    item={item} palette={palette} onPreviewMedia={handleOpenMedia}
-                    isPlaying={playingAudioId === item.id} onToggleAudio={handleToggleAudio} onAudioFinish={handleAudioFinish}
-                    onLongPressMessage={handleLongPressMessage} onJoinCinema={(roomId) => router.push({ pathname: '/cinema', params: { roomId } })}
-                    onAcceptPartner={handleAcceptPartner} onRejectPartner={handleRejectPartner}
-                    onResendMessage={handleResendMessage}
-                  />
-                </View>
-              );
-            }}
-            inverted contentContainerStyle={styles.listContent} showsVerticalScrollIndicator={false} keyboardDismissMode="on-drag"
-            onScrollBeginDrag={dismissAllPanels} onTouchStart={dismissAllPanels} keyboardShouldPersistTaps="handled"
-            initialNumToRender={15} maxToRenderPerBatch={10} windowSize={3}
-            removeClippedSubviews={false}
-            updateCellsBatchingPeriod={50}
-          />
-          <ChatInputBar
-            ref={chatInputRef} palette={palette} isChatLoaded={true} onSendText={handleSendText}
-            onStartRecord={() => { setPlayingAudioId(null); startRecord(); }} onStopRecord={stopAndSendRecord} onCancelRecord={cancelRecord}
-            onStopRecordForTranscribe={stopRecordForTranscribe}
-            onSendRecordedAudio={handleSendRecordedAudio}
-            onPickMedia={pickAndSendMedia} onNudge={handleNudge} audioRecorder={audioRecorder}
-            onStartCall={handleStartCall}
-          />
-        </View>
-      )}
 
       <Modal visible={previewState.visible} transparent={true} animationType="none" onRequestClose={() => setPreviewState((p) => ({ ...p, visible: false }))}>
         {previewState.visible && (
@@ -744,13 +772,16 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
+  container: { flex: 1, position: 'relative' },
   header: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    zIndex: 20,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    paddingVertical: 10,
     gap: 12,
   },
   headerCircleBtn: {

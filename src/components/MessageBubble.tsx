@@ -23,6 +23,8 @@ interface MessageBubbleProps {
   palette: ThemeColors;
   onPreviewMedia: (item: BubbleMessage) => void;
   isPlaying?: boolean;
+  audioProgress?: number;
+  audioCurrentTime?: number;
   onToggleAudio: (id: string, url: string, opts: { isLocal: boolean }) => void;
   onAudioFinish?: () => void;
   onLongPressMessage?: (item: ChatActionMessage) => void;
@@ -33,7 +35,7 @@ interface MessageBubbleProps {
 }
 
 export default React.memo(function MessageBubble({
-  item, palette, onPreviewMedia, isPlaying, onToggleAudio, onLongPressMessage, onJoinCinema, onAcceptPartner, onRejectPartner, onResendMessage
+  item, palette, onPreviewMedia, isPlaying, audioProgress = 0, audioCurrentTime = 0, onToggleAudio, onLongPressMessage, onJoinCinema, onAcceptPartner, onRejectPartner, onResendMessage
 }: MessageBubbleProps) {
   const { isDark } = useAppTheme();
   const chatTheme = isDark ? chatColors.dark : chatColors.light;
@@ -79,7 +81,6 @@ export default React.memo(function MessageBubble({
   }
 
   const bubbleRef = useRef<ComponentRef<typeof View> | null>(null);
-  const [waveStep, setWaveStep] = useState(3);
 
   const needsMedia = msgType === 'image' || msgType === 'video' || msgType === 'audio';
 
@@ -143,21 +144,6 @@ export default React.memo(function MessageBubble({
     || null;
 
   const isFailed = item.status === 'failed' || item.status === 'error';
-
-  useEffect(() => {
-    let animInterval: ReturnType<typeof setInterval> | undefined;
-    if (isPlaying && msgType === 'audio') {
-      let currentStep = 1;
-      setWaveStep(currentStep);
-      animInterval = setInterval(() => {
-        currentStep = currentStep >= 3 ? 1 : currentStep + 1;
-        setWaveStep(currentStep);
-      }, 300);
-    } else {
-      setWaveStep(3); 
-    }
-    return () => clearInterval(animInterval);
-  }, [isPlaying, msgType]);
 
   const handlePlayAudio = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -370,17 +356,26 @@ export default React.memo(function MessageBubble({
               </View>
               <View style={styles.audioWaveRow}>
                 {VOICE_BUBBLE_BARS.map((ratio, idx) => {
-                  const activeCutoff = isPlaying ? Math.round((waveStep / 3) * VOICE_BUBBLE_BARS.length) : 0;
+                  const clampedProgress = isPlaying ? Math.max(0, Math.min(1, audioProgress)) : 0;
+                  const activeCutoff = isPlaying
+                    ? Math.round(clampedProgress * VOICE_BUBBLE_BARS.length)
+                    : 0;
                   const played = Boolean(isPlaying) && idx < activeCutoff;
                   const barColor = isMe
-                    ? played
-                      ? '#FFFFFF'
-                      : 'rgba(255,255,255,0.72)'
-                    : played
-                      ? chatTheme.secondaryText
+                    ? isPlaying
+                      ? played
+                        ? '#FFFFFF'
+                        : 'rgba(255,255,255,0.38)'
+                      : 'rgba(255,255,255,0.85)'
+                    : isPlaying
+                      ? played
+                        ? chatTheme.accent
+                        : isDark
+                          ? 'rgba(255,255,255,0.26)'
+                          : 'rgba(0,0,0,0.18)'
                       : isDark
-                        ? 'rgba(64,156,255,0.55)'
-                        : 'rgba(0,122,255,0.45)';
+                        ? 'rgba(64,156,255,0.65)'
+                        : 'rgba(0,122,255,0.55)';
                   return (
                     <View
                       key={idx}
@@ -398,7 +393,9 @@ export default React.memo(function MessageBubble({
                   { color: isMe ? '#FFFFFF' : chatTheme.secondaryText },
                 ]}
               >
-                {formatAudioClock(item.duration)}
+                {isPlaying && audioCurrentTime > 0
+                  ? formatAudioClock(audioCurrentTime)
+                  : formatAudioClock(item.duration)}
               </Text>
             </View>
           )}

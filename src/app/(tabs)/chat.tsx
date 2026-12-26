@@ -351,7 +351,7 @@ export default function ChatMainScreen() {
           {MasterColumn}
           <View style={[styles.flex, { backgroundColor: palette.pageBg }]}>
             {selectedChat ? (
-              <View style={[styles.flex, { paddingTop: Math.max(insets.top + 54, 68) }]}>
+              <View style={styles.flex}>
                 <ChatRoomInner
                   targetId={selectedChat.id}
                   targetName={selectedChat.name}

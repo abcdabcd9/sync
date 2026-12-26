@@ -2,7 +2,7 @@
 import type { ChatRoomParams } from '../types/navigation';
 import type { ProfilesRow } from '../types/database';
 import React, { useState, useEffect } from 'react';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useAppTheme } from '../context/ThemeContext';
 import { StatusBar } from 'expo-status-bar';
@@ -79,7 +79,7 @@ export default function ChatRoomScreen() {
   const displayName = resolvedName || '好友';
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: chatTheme.pageBg }} edges={['top']}>
+    <View style={{ flex: 1, backgroundColor: chatTheme.pageBg }}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
       <ChatRoomInner
         targetId={targetId!}
@@ -87,7 +87,7 @@ export default function ChatRoomScreen() {
         isTabletMode={false}
         onBack={() => router.back()}
       />
-    </SafeAreaView>
+    </View>
   );
 }
 // --- END OF FILE src/app/chat_room.tsx ---
