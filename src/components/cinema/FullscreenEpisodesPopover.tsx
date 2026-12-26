@@ -1,9 +1,10 @@
 import React, { type ComponentRef, type RefObject } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import type { EpisodeItem } from '../../types/cinema';
 import SemanticIcon from '../ui/SemanticIcon';
 import { useSharedTypography } from '../ui/sharedTypography';
 import { formatEpisodeChipLabel } from './EpisodeDrawer';
+import { fullscreenPanelRect } from './cinemaFullscreenDesign';
 import FullscreenPanel from './FullscreenPanel';
 
 export interface FullscreenEpisodesPopoverProps {
@@ -29,6 +30,13 @@ export default function FullscreenEpisodesPopover({
   onClose,
 }: FullscreenEpisodesPopoverProps) {
   const type = useSharedTypography();
+  const { width: winWidth, height: winHeight } = useWindowDimensions();
+  const panelWidth = fullscreenPanelRect('episodes', winWidth, winHeight).width;
+  // 严格按面板可用宽度精确计算 4 列像素宽度（扣除左右 18px 内边距与 1px 描边），
+  // 杜绝百分比宽度 + gap 溢出 1px 导致被迫折行成 3 列
+  const COLUMNS = 4;
+  const GAP = 8;
+  const chipWidth = Math.max(48, Math.floor((panelWidth - 36 - 2 - GAP * (COLUMNS - 1)) / COLUMNS));
   const currentLabel =
     currentIndex >= 0 && episodes[currentIndex]?.label
       ? episodes[currentIndex]!.label
@@ -85,6 +93,7 @@ export default function FullscreenEpisodesPopover({
                 accessibilityLabel={ep.label || `第 ${index + 1} 集`}
                 style={({ pressed }) => [
                   styles.chip,
+                  { width: chipWidth },
                   active && styles.chipActive,
                   pressed && styles.pressed,
                 ]}
@@ -148,7 +157,6 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
   },
   chip: {
-    width: '23%',
     height: 36,
     borderRadius: 12,
     backgroundColor: 'rgba(255,255,255,0.12)',
