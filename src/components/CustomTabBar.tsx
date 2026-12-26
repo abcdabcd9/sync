@@ -127,7 +127,7 @@ export default function CustomTabBar({
     return () => { keyboardShowListener?.remove(); keyboardHideListener?.remove(); };
   }, [slideAnim, useLiquidDock]);
 
-  const items = state.routes.filter((route) => route.name !== 'space').map((route) => {
+  const items = state.routes.map((route) => {
     const { options } = descriptors[route.key]!;
     const isFocused = currentRouteName === route.name;
     const onPress = () => {
@@ -150,11 +150,10 @@ export default function CustomTabBar({
       case 'profile': iconName = isFocused ? 'person' : 'person-outline'; break;
       default: iconName = 'ellipse';
     }
-    const onOpenSpace = route.name === CINEMA_HOME_ROUTE ? () => router.navigate('/space') : undefined;
     const semanticIcon = route.name === 'chat' ? primaryNavigationIcons.messages
       : route.name === 'index' ? primaryNavigationIcons.home
       : route.name === 'profile' ? primaryNavigationIcons.profile : primaryNavigationIcons.cinema;
-    return { route, label: options.title ?? route.name, iconName, semanticIcon, isFocused, onPress, onOpenSpace };
+    return { route, label: options.title ?? route.name, iconName, semanticIcon, isFocused, onPress };
   });
 
   if (useLiquidDock) {
@@ -164,21 +163,16 @@ export default function CustomTabBar({
         key: item.route.key, label: item.label,
         icon: item.semanticIcon,
         selected: item.isFocused, unread: item.route.name === 'chat' ? displayUnread : undefined,
-        onPress: item.onPress, onOpenSpace: item.onOpenSpace,
+        onPress: item.onPress,
       }))} />;
   }
 
   const useCinemaIcons = androidPhone && useLiquidDock;
-  const tabs = items.map(({ route, label, isFocused, iconName, semanticIcon, onPress, onOpenSpace }) => {
+  const tabs = items.map(({ route, label, isFocused, iconName, semanticIcon, onPress }) => {
     const color = isFocused ? palette.primary : palette.textSecondary;
     return (
-      <Pressable key={route.key} onPress={onPress} onLongPress={onOpenSpace}
+      <Pressable key={route.key} onPress={onPress}
         accessibilityRole="tab" accessibilityState={{ selected: isFocused }}
-        accessibilityHint={onOpenSpace ? '长按打开空间' : undefined}
-        accessibilityActions={onOpenSpace ? [{ name: 'openSpace', label: '打开空间' }] : undefined}
-        onAccessibilityAction={onOpenSpace ? ({ nativeEvent }) => {
-          if (nativeEvent.actionName === 'openSpace') onOpenSpace();
-        } : undefined}
         style={({ pressed }) => [styles.tabItem, { opacity: pressed ? 0.4 : 1 }]}>
         <View style={styles.iconContainer}>
           {useCinemaIcons ? (

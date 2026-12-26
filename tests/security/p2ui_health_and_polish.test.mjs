@@ -81,7 +81,6 @@ test('p2ui health & polish: all files obey cross-platform hygiene rules', () => 
     'src/components/WaterProgress.tsx',
     'src/app/auth.tsx',
     'src/app/private/index.tsx',
-    'src/app/(tabs)/space.tsx',
   ];
   for (const rel of files) {
     const src = read(rel);

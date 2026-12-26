@@ -30,17 +30,17 @@ const PRIMARY_TABS = [
   { name: 'profile', title: '我的', href: '/profile' },
 ] as const;
 
-const ALL_TRIGGERS = [
-  ...PRIMARY_TABS.map((t) => ({ type: 'internal' as const, name: t.name, href: t.href })),
-  { type: 'internal' as const, name: 'space', href: '/space' },
-];
+const ALL_TRIGGERS = PRIMARY_TABS.map((t) => ({
+  type: 'internal' as const,
+  name: t.name,
+  href: t.href,
+}));
 
 const TAB_TITLE_MAP: Record<string, string> = {
   index: '首页',
   'cinema-home': '影院',
   chat: '聊天',
   profile: '我的',
-  space: '空间',
 };
 
 type CustomTabBarProps = ComponentProps<typeof CustomTabBar>;
@@ -66,7 +66,6 @@ export default function TabsLayout() {
   });
 
   const currentRouteName = state.routes[state.index]?.name ?? 'index';
-  const isSpaceRoute = currentRouteName === 'space';
   const activePrimaryIdx = useMemo(() => {
     const idx = PRIMARY_TABS.findIndex((t) => t.name === currentRouteName);
     return idx >= 0 ? idx : 0;
@@ -74,14 +73,14 @@ export default function TabsLayout() {
 
   // 路由从外部变更或屏幕旋转/分屏宽度变化时，精准对齐原生分页位置
   useEffect(() => {
-    if (isSpaceRoute || winWidth <= 0) return;
+    if (winWidth <= 0) return;
     if (isUserSwipingRef.current && lastSyncedIdxRef.current === activePrimaryIdx) return;
     lastSyncedIdxRef.current = activePrimaryIdx;
     pagerRef.current?.scrollTo({
       x: activePrimaryIdx * winWidth,
       animated: false,
     });
-  }, [activePrimaryIdx, winWidth, isSpaceRoute]);
+  }, [activePrimaryIdx, winWidth]);
 
   const commitPageIndex = useCallback(
     (rawOffsetX: number) => {
@@ -143,11 +142,9 @@ export default function TabsLayout() {
 
   // 为 CustomTabBar 组装兼容的 state 与 descriptors（补齐中文标题）
   const tabBarState = useMemo(() => {
-    const orderedRoutes = PRIMARY_TABS.map((t) => state.routes.find((r) => r.name === t.name)).filter(
+    const routes = PRIMARY_TABS.map((t) => state.routes.find((r) => r.name === t.name)).filter(
       (r): r is (typeof state.routes)[number] => Boolean(r),
     );
-    const spaceRoute = state.routes.find((r) => r.name === 'space');
-    const routes = spaceRoute ? [...orderedRoutes, spaceRoute] : orderedRoutes;
     const focusedIdx = Math.max(
       0,
       routes.findIndex((r) => r.name === currentRouteName),
@@ -175,56 +172,48 @@ export default function TabsLayout() {
     return mapped;
   }, [descriptors]);
 
-  const spaceRoute = state.routes.find((r) => r.name === 'space');
-
   return (
     <CinemaHomeBlurContext.Provider value={blurTarget}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
       <NavigationContent>
         <View style={styles.root}>
-          {isSpaceRoute && spaceRoute ? (
-            <View style={styles.page}>{descriptors[spaceRoute.key]?.render()}</View>
-          ) : (
-            <>
-              <ScrollView
-                ref={pagerRef}
-                horizontal
-                pagingEnabled
-                directionalLockEnabled
-                nestedScrollEnabled
-                bounces={false}
-                overScrollMode="never"
-                showsHorizontalScrollIndicator={false}
-                scrollEventThrottle={16}
-                decelerationRate="fast"
-                keyboardShouldPersistTaps="handled"
-                onScrollBeginDrag={handleScrollBeginDrag}
-                onScrollEndDrag={handleScrollEndDrag}
-                onMomentumScrollEnd={handleMomentumScrollEnd}
-                contentOffset={
-                  Platform.OS === 'ios' ? { x: activePrimaryIdx * winWidth, y: 0 } : undefined
-                }
-                style={styles.pager}
-                contentContainerStyle={styles.pagerContent}
-              >
-                {PRIMARY_TABS.map((tab) => {
-                  const route = state.routes.find((r) => r.name === tab.name);
-                  return (
-                    <View key={tab.name} style={{ width: winWidth, flex: 1 }}>
-                      {route ? descriptors[route.key]?.render() : null}
-                    </View>
-                  );
-                })}
-              </ScrollView>
+          <ScrollView
+            ref={pagerRef}
+            horizontal
+            pagingEnabled
+            directionalLockEnabled
+            nestedScrollEnabled
+            bounces={false}
+            overScrollMode="never"
+            showsHorizontalScrollIndicator={false}
+            scrollEventThrottle={16}
+            decelerationRate="fast"
+            keyboardShouldPersistTaps="handled"
+            onScrollBeginDrag={handleScrollBeginDrag}
+            onScrollEndDrag={handleScrollEndDrag}
+            onMomentumScrollEnd={handleMomentumScrollEnd}
+            contentOffset={
+              Platform.OS === 'ios' ? { x: activePrimaryIdx * winWidth, y: 0 } : undefined
+            }
+            style={styles.pager}
+            contentContainerStyle={styles.pagerContent}
+          >
+            {PRIMARY_TABS.map((tab) => {
+              const route = state.routes.find((r) => r.name === tab.name);
+              return (
+                <View key={tab.name} style={{ width: winWidth, flex: 1 }}>
+                  {route ? descriptors[route.key]?.render() : null}
+                </View>
+              );
+            })}
+          </ScrollView>
 
-              <CustomTabBar
-                state={tabBarState as unknown as CustomTabBarProps['state']}
-                descriptors={tabBarDescriptors as unknown as CustomTabBarProps['descriptors']}
-                navigation={navigation as unknown as CustomTabBarProps['navigation']}
-                navigateToTab={handleNavigateToTab}
-              />
-            </>
-          )}
+          <CustomTabBar
+            state={tabBarState as unknown as CustomTabBarProps['state']}
+            descriptors={tabBarDescriptors as unknown as CustomTabBarProps['descriptors']}
+            navigation={navigation as unknown as CustomTabBarProps['navigation']}
+            navigateToTab={handleNavigateToTab}
+          />
         </View>
       </NavigationContent>
     </CinemaHomeBlurContext.Provider>
@@ -233,7 +222,6 @@ export default function TabsLayout() {
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  page: { flex: 1 },
   pager: { flex: 1 },
   pagerContent: { flexGrow: 1 },
 });

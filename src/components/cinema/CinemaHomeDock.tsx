@@ -28,7 +28,6 @@ export interface CinemaHomeDockItem {
   selected: boolean;
   unread?: number;
   onPress: () => void;
-  onOpenSpace?: () => void;
 }
 
 export interface CinemaHomeDockProps {
@@ -391,12 +390,10 @@ export default function CinemaHomeDock({
                 >
                   <SpringGlassPressable
                     onPress={item.onPress}
-                    onLongPress={item.onOpenSpace}
                     scaleTo={0.93}
                     activeOpacity={1}
                     accessibilityRole="tab"
                     accessibilityState={{ selected: item.selected }}
-                    accessibilityHint={item.onOpenSpace ? '长按打开空间' : undefined}
                     contentStyle={[
                       styles.tabletItem,
                       !activeTabletSlot && isHighlighted && { backgroundColor: palette.dockSelectedPill },
@@ -462,12 +459,10 @@ export default function CinemaHomeDock({
               <SpringGlassPressable
                 key={item.key}
                 onPress={item.onPress}
-                onLongPress={item.onOpenSpace}
                 scaleTo={0.88}
                 activeOpacity={1}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: item.selected }}
-                accessibilityHint={item.onOpenSpace ? '长按打开空间' : undefined}
                 style={styles.phoneItemFlex}
                 contentStyle={[
                   styles.phoneItem,
