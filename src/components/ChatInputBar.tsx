@@ -229,6 +229,7 @@ interface ChatInputBarProps {
   onPickLocation?: () => void;
   audioRecorder: AudioRecorder;
   onPanelVisibilityChange?: (visible: boolean) => void;
+  onBottomInsetChange?: (height: number) => void;
 }
 
 type GestureZone = { left: number; right: number; bottom: number };
@@ -253,6 +254,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   onStartCall,
   audioRecorder,
   onPanelVisibilityChange,
+  onBottomInsetChange,
 }, ref) => {
   const insets = useSafeAreaInsets();
   const { isDark } = useAppTheme();
@@ -306,6 +308,22 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   const [activePanel, setActivePanel] = useState<InputPanel>('none');
   const activePanelRef = useRef<InputPanel>('none');
   const [bottomPaddingAnim] = useState(() => new Animated.Value(restingPadding));
+  const inputRowHeightRef = useRef(44);
+  const bottomOffsetRef = useRef(restingPadding);
+
+  const reportBottomInset = useCallback(
+    (nextBottomOffset?: number) => {
+      if (typeof nextBottomOffset === 'number') {
+        bottomOffsetRef.current = nextBottomOffset;
+      }
+      onBottomInsetChange?.(inputRowHeightRef.current + bottomOffsetRef.current + 18);
+    },
+    [onBottomInsetChange],
+  );
+
+  useEffect(() => {
+    reportBottomInset(restingPadding);
+  }, [restingPadding, reportBottomInset]);
 
   const callbacksRef = useRef({ onStartRecord, onStopRecord, onCancelRecord, onStopRecordForTranscribe });
   useEffect(() => {
@@ -348,6 +366,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     setActivePanel('none');
     Keyboard.dismiss();
     if (onPanelVisibilityChange) onPanelVisibilityChange(false);
+    reportBottomInset(restingPadding);
     Animated.spring(bottomPaddingAnim, {
       toValue: restingPadding,
       damping: 26,
@@ -356,7 +375,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
       overshootClamping: true,
       useNativeDriver: false,
     }).start();
-  }, [bottomPaddingAnim, restingPadding, onPanelVisibilityChange]);
+  }, [bottomPaddingAnim, restingPadding, onPanelVisibilityChange, reportBottomInset]);
 
   useImperativeHandle(ref, () => ({
     closePanels: () => {
@@ -394,6 +413,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
       activePanelRef.current = 'none';
       setActivePanel('none');
       if (onPanelVisibilityChange) onPanelVisibilityChange(false);
+      reportBottomInset(activePadding + kbHeight);
       Animated.spring(bottomPaddingAnim, {
         toValue: activePadding + kbHeight,
         damping: 26,
@@ -406,6 +426,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
 
     const keyboardHideListener = Keyboard.addListener(hideEvent, () => {
       if (activePanelRef.current === 'none') {
+        reportBottomInset(restingPadding);
         Animated.spring(bottomPaddingAnim, {
           toValue: restingPadding,
           damping: 26,
@@ -420,7 +441,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
       keyboardShowListener.remove();
       keyboardHideListener.remove();
     };
-  }, [bottomPaddingAnim, restingPadding, onPanelVisibilityChange]);
+  }, [bottomPaddingAnim, restingPadding, onPanelVisibilityChange, reportBottomInset]);
 
   const togglePanel = (panelType: InputPanel) => {
     if (activePanel === panelType) {
@@ -430,8 +451,10 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
       setActivePanel(panelType);
       Keyboard.dismiss();
       if (onPanelVisibilityChange) onPanelVisibilityChange(true);
+      const nextPad = panelType === 'emoji' ? PANEL_HEIGHT + 12 : restingPadding;
+      reportBottomInset(nextPad);
       Animated.spring(bottomPaddingAnim, {
-        toValue: PANEL_HEIGHT,
+        toValue: nextPad,
         damping: 26,
         stiffness: 260,
         mass: 1,
@@ -638,7 +661,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   return (
     <>
       {activePanel === 'action' && (
-        <View style={[styles.actionPopoverWrap, { bottom: insets.bottom + 68 }]} pointerEvents="box-none">
+        <View style={[styles.actionPopoverWrap, { bottom: restingPadding + 56 }]} pointerEvents="box-none">
           <GlassSurface dark={isDark} radius={20} style={styles.actionPopoverCard}>
             {ACTION_POPOVER_ITEMS.map((item, idx) => (
               <Pressable
@@ -665,10 +688,10 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
       )}
 
       <Animated.View
+        pointerEvents="box-none"
         style={[
           styles.inputContainer,
           {
-            backgroundColor: chatTheme.pageBg,
             paddingBottom: activePanel === 'action' ? restingPadding : bottomPaddingAnim,
           },
         ]}
@@ -790,8 +813,18 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
           </View>
         )}
 
-        {/* ── 底部主输入栏（+ 圆形玻璃按钮 + Liquid Glass 胶囊） ── */}
-        <View style={styles.inputBarRow}>
+        {/* ── 底部主输入栏（+ 圆形玻璃按钮 + Liquid Glass 胶囊，悬浮穿透背景） ── */}
+        <View
+          style={styles.inputBarRow}
+          pointerEvents="box-none"
+          onLayout={(e) => {
+            const h = Math.round(e.nativeEvent.layout.height);
+            if (h > 0 && h !== inputRowHeightRef.current) {
+              inputRowHeightRef.current = h;
+              reportBottomInset();
+            }
+          }}
+        >
           <Pressable
             disabled={isActiveRecording || voiceStage === 'transcribing'}
             onPress={() => {
@@ -959,8 +992,8 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
               {
                 backgroundColor: chatTheme.pageBg,
                 paddingTop: 0,
-                height: PANEL_HEIGHT + insets.bottom,
-                bottom: -insets.bottom,
+                height: PANEL_HEIGHT,
+                bottom: 0,
               },
             ]}
           >
@@ -994,7 +1027,16 @@ ChatInputBar.displayName = 'ChatInputBar';
 export default ChatInputBar;
 
 const styles = StyleSheet.create({
-  inputContainer: { paddingHorizontal: 16, paddingTop: 8 },
+  inputContainer: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 25,
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    backgroundColor: 'transparent',
+  },
   inputBarRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 10 },
   plusCircleBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   inputPill: {

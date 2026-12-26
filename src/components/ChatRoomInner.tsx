@@ -136,6 +136,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     progress: number;
     currentTime: number;
   } | null>(null);
+  const [bottomInputInset, setBottomInputInset] = useState(() => (insets.bottom > 0 ? insets.bottom + 70 : 78));
 
   const globalAudioPlayer = useAudioPlayer(null);
   const flatListRef = useRef<FlatList<LocalChatMessage> | null>(null);
@@ -678,7 +679,10 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
               );
             }}
             inverted
-            contentContainerStyle={[styles.listContent, { paddingBottom: headerTopOffset + 64 }]}
+            contentContainerStyle={[
+              styles.listContent,
+              { paddingTop: bottomInputInset, paddingBottom: headerTopOffset + 64 },
+            ]}
             showsVerticalScrollIndicator={false}
             keyboardDismissMode="on-drag"
             onScrollBeginDrag={dismissAllPanels} onTouchStart={dismissAllPanels} keyboardShouldPersistTaps="handled"
@@ -693,6 +697,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
             onSendRecordedAudio={handleSendRecordedAudio}
             onPickMedia={pickAndSendMedia} onNudge={handleNudge} audioRecorder={audioRecorder}
             onStartCall={handleStartCall}
+            onBottomInsetChange={setBottomInputInset}
           />
         </View>
       )}
@@ -800,7 +805,7 @@ const styles = StyleSheet.create({
   },
   headerTitle: { fontSize: 16, fontWeight: '600' },
   pressed: { opacity: 0.7 },
-  chatArea: { flex: 1, position: 'relative' }, listContent: { paddingHorizontal: 16, paddingTop: 20, paddingBottom: 40 },
+  chatArea: { flex: 1, position: 'relative' }, listContent: { paddingHorizontal: 16 },
   loadingContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   timeDividerContainer: { alignItems: 'center', justifyContent: 'center', marginVertical: 10, width: '100%' },
   timeDividerText: { fontSize: 12, textAlign: 'center', fontWeight: '500' },
