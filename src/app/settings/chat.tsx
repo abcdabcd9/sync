@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAppSettings } from '../../hooks/useAppSettings';
 import { CHAT_BACKGROUNDS, labelOf } from '../../constants/settings';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
 import SwitchRow from '../../components/settings/SwitchRow';
+import AppleSpringModal from '../../components/ui/AppleSpringModal';
 import SemanticIcon from '../../components/ui/SemanticIcon';
+import SpringGlassPressable from '../../components/ui/SpringGlassPressable';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import { profileColors, profileType } from '../../components/profile/profileDesign';
 
@@ -28,8 +30,9 @@ export default function ChatSettingsScreen() {
     >
       <GroupTitle style={styles.firstTitle}>聊天外观</GroupTitle>
       <Group>
-        <Pressable
-          style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+        <SpringGlassPressable
+          scaleTo={0.97}
+          contentStyle={styles.row}
           onPress={() => {
             haptic.light();
             setBgModalVisible(true);
@@ -46,7 +49,7 @@ export default function ChatSettingsScreen() {
             </Text>
             <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
           </View>
-        </Pressable>
+        </SpringGlassPressable>
       </Group>
 
       <GroupTitle>聊天偏好</GroupTitle>
@@ -67,54 +70,51 @@ export default function ChatSettingsScreen() {
         />
       </Group>
 
-      {/* Figma `411:15790` 聊天背景卡片单选 */}
-      <Modal
+      {/* Figma `411:15790` 聊天背景弹性单选卡片 */}
+      <AppleSpringModal
         visible={bgModalVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setBgModalVisible(false)}
+        variant="dialog"
+        onClose={() => setBgModalVisible(false)}
       >
-        <Pressable style={styles.modalBackdrop} onPress={() => setBgModalVisible(false)}>
-          <View style={[styles.pickerCard, { backgroundColor: palette.cardBg }]}>
-            <View style={[styles.pickerHeader, { borderBottomColor: palette.separator }]}>
-              <Text style={[styles.pickerTitle, font('700'), { color: palette.primaryText }]}>
-                聊天背景
-              </Text>
-            </View>
-            {CHAT_BACKGROUNDS.map((opt, idx) => {
-              const selected = opt.key === settings.chatBackground;
-              return (
-                <Pressable
-                  key={opt.key}
-                  onPress={() => {
-                    haptic.selection();
-                    updateSetting('chatBackground', opt.key);
-                    setBgModalVisible(false);
-                  }}
-                  style={({ pressed }) => [
-                    styles.pickerRow,
-                    idx < CHAT_BACKGROUNDS.length - 1 && {
-                      borderBottomWidth: 1,
-                      borderBottomColor: palette.separator,
-                    },
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <View style={styles.pickerTextCol}>
-                    <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
-                      {opt.label}
-                    </Text>
-                    <Text style={[profileType.tileSubtitle, font('400'), { color: palette.secondaryText }]}>
-                      {opt.desc}
-                    </Text>
-                  </View>
-                  {selected ? <SemanticIcon name="check" size={18} color={palette.accent} /> : null}
-                </Pressable>
-              );
-            })}
+        <View style={[styles.pickerCard, { backgroundColor: palette.cardBg }]}>
+          <View style={[styles.pickerHeader, { borderBottomColor: palette.separator }]}>
+            <Text style={[styles.pickerTitle, font('700'), { color: palette.primaryText }]}>
+              聊天背景
+            </Text>
           </View>
-        </Pressable>
-      </Modal>
+          {CHAT_BACKGROUNDS.map((opt, idx) => {
+            const selected = opt.key === settings.chatBackground;
+            return (
+              <Pressable
+                key={opt.key}
+                onPress={() => {
+                  haptic.selection();
+                  updateSetting('chatBackground', opt.key);
+                  setBgModalVisible(false);
+                }}
+                style={({ pressed }) => [
+                  styles.pickerRow,
+                  idx < CHAT_BACKGROUNDS.length - 1 && {
+                    borderBottomWidth: 1,
+                    borderBottomColor: palette.separator,
+                  },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <View style={styles.pickerTextCol}>
+                  <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
+                    {opt.label}
+                  </Text>
+                  <Text style={[profileType.tileSubtitle, font('400'), { color: palette.secondaryText }]}>
+                    {opt.desc}
+                  </Text>
+                </View>
+                {selected ? <SemanticIcon name="check" size={18} color={palette.accent} /> : null}
+              </Pressable>
+            );
+          })}
+        </View>
+      </AppleSpringModal>
     </SettingsPage>
   );
 }

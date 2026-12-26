@@ -80,9 +80,9 @@ export default function CinemaHomeDock({
     }
     Animated.spring(phonePillX, {
       toValue: targetX,
-      damping: 22,
-      stiffness: 380,
-      mass: 0.68,
+      damping: 19,
+      stiffness: 290,
+      mass: 0.78,
       useNativeDriver: true,
     }).start();
   }, [tablet, phoneSlotWidth, selectedIndex, reduceMotion, phonePillX]);
@@ -99,23 +99,24 @@ export default function CinemaHomeDock({
     Animated.parallel([
       Animated.spring(tabletPillX, {
         toValue: activeTabletSlot.x,
-        damping: 22,
-        stiffness: 380,
-        mass: 0.68,
+        damping: 19,
+        stiffness: 290,
+        mass: 0.78,
         useNativeDriver: false,
       }),
       Animated.spring(tabletPillW, {
         toValue: activeTabletSlot.width,
-        damping: 22,
-        stiffness: 380,
-        mass: 0.68,
+        damping: 19,
+        stiffness: 290,
+        mass: 0.78,
         useNativeDriver: false,
       }),
     ]).start();
   }, [tablet, activeTabletSlot, reduceMotion, tabletPillX, tabletPillW]);
 
   const handlePhonePillLayout = (e: LayoutChangeEvent) => {
-    const inner = Math.max(0, e.nativeEvent.layout.width - 8);
+    // phoneInnerRow 本身已在 phonePill(padding: 4) 内侧，直接取完整内宽避免胶囊偏窄错位
+    const inner = Math.max(0, e.nativeEvent.layout.width);
     if (Math.abs(inner - phoneInnerWidth) > 0.5) {
       setPhoneInnerWidth(inner);
     }
@@ -234,7 +235,7 @@ export default function CinemaHomeDock({
                 key={item.key}
                 onPress={item.onPress}
                 onLongPress={item.onOpenSpace}
-                scaleTo={0.92}
+                scaleTo={0.88}
                 activeOpacity={1}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: item.selected }}
@@ -268,7 +269,12 @@ export default function CinemaHomeDock({
 }
 
 const styles = StyleSheet.create({
-  phoneItemFlex: { flex: 1 },
+  phoneItemFlex: {
+    flex: 1,
+    height: 56,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   tabletHost: {
     position: 'absolute',
     left: 0,
@@ -334,7 +340,8 @@ const styles = StyleSheet.create({
     elevation: 8,
   },
   phoneInnerRow: {
-    flex: 1,
+    width: '100%',
+    height: 56,
     position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
@@ -347,7 +354,7 @@ const styles = StyleSheet.create({
     borderRadius: 28,
   },
   phoneItem: {
-    flex: 1,
+    width: '100%',
     height: 56,
     borderRadius: 28,
     alignItems: 'center',

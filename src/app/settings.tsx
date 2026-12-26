@@ -24,6 +24,7 @@ import SettingsPage, {
 } from '../components/settings/SettingsPage';
 import GlassSurface from '../components/ui/GlassSurface';
 import SemanticIcon from '../components/ui/SemanticIcon';
+import SpringGlassPressable from '../components/ui/SpringGlassPressable';
 import { getDeviceLayout } from '../components/ui/adaptiveLayout';
 import { useSharedTypography } from '../components/ui/sharedTypography';
 import { profileColors, profileType } from '../components/profile/profileDesign';
@@ -74,14 +75,14 @@ function SettingRow({ title, value, onPress, isLast = false, dark }: SettingRowP
   const font = useSharedTypography();
   return (
     <View style={styles.rowWrap}>
-      <Pressable
-        style={({ pressed }) => [
+      <SpringGlassPressable
+        scaleTo={0.97}
+        contentStyle={[
           styles.row,
           !isLast && {
             borderBottomWidth: 1,
             borderBottomColor: palette.separator,
           },
-          pressed && styles.pressed,
         ]}
         onPress={() => {
           haptic.light();
@@ -101,7 +102,7 @@ function SettingRow({ title, value, onPress, isLast = false, dark }: SettingRowP
           ) : null}
           <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
         </View>
-      </Pressable>
+      </SpringGlassPressable>
     </View>
   );
 }
@@ -392,12 +393,9 @@ export default function SettingsScreen() {
       ))}
 
       <Group style={styles.logoutGroup}>
-        <Pressable
-          style={({ pressed }) => [
-            styles.logoutRow,
-            isIdentityTransitioning && styles.disabled,
-            pressed && styles.pressed,
-          ]}
+        <SpringGlassPressable
+          scaleTo={0.96}
+          contentStyle={[styles.logoutRow, isIdentityTransitioning && styles.disabled]}
           disabled={isIdentityTransitioning}
           onPress={isIdentityTransitioning ? undefined : handleSignOut}
           accessibilityRole="button"
@@ -406,7 +404,7 @@ export default function SettingsScreen() {
           <Text style={[profileType.rowTitle, font('500'), { color: palette.danger }]}>
             {isIdentityTransitioning ? '正在退出…' : '退出登录'}
           </Text>
-        </Pressable>
+        </SpringGlassPressable>
       </Group>
     </SettingsPage>
   );

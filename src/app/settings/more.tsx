@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { Alert, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAppSettings } from '../../hooks/useAppSettings';
 import { LANGUAGES, labelOf } from '../../constants/settings';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
 import SwitchRow from '../../components/settings/SwitchRow';
+import AppleSpringModal from '../../components/ui/AppleSpringModal';
 import SemanticIcon from '../../components/ui/SemanticIcon';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import { profileColors, profileType } from '../../components/profile/profileDesign';
@@ -88,54 +89,51 @@ export default function MoreSettingsScreen() {
         </Pressable>
       </Group>
 
-      {/* Figma `411:15908` 语言单选卡片 */}
-      <Modal
+      {/* Figma `411:15908` 语言弹性单选卡片 */}
+      <AppleSpringModal
         visible={langModalVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setLangModalVisible(false)}
+        variant="dialog"
+        onClose={() => setLangModalVisible(false)}
       >
-        <Pressable style={styles.modalBackdrop} onPress={() => setLangModalVisible(false)}>
-          <View style={[styles.pickerCard, { backgroundColor: palette.cardBg }]}>
-            <View style={[styles.pickerHeader, { borderBottomColor: palette.separator }]}>
-              <Text style={[styles.pickerTitle, font('700'), { color: palette.primaryText }]}>
-                语言
-              </Text>
-            </View>
-            {LANGUAGES.map((opt, idx) => {
-              const selected = opt.key === settings.language;
-              return (
-                <Pressable
-                  key={opt.key}
-                  onPress={() => {
-                    haptic.selection();
-                    updateSetting('language', opt.key);
-                    setLangModalVisible(false);
-                  }}
-                  style={({ pressed }) => [
-                    styles.pickerRow,
-                    idx < LANGUAGES.length - 1 && {
-                      borderBottomWidth: 1,
-                      borderBottomColor: palette.separator,
-                    },
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <View style={styles.pickerTextCol}>
-                    <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
-                      {opt.label}
-                    </Text>
-                    <Text style={[profileType.tileSubtitle, font('400'), { color: palette.secondaryText }]}>
-                      {opt.desc}
-                    </Text>
-                  </View>
-                  {selected ? <SemanticIcon name="check" size={18} color={palette.accent} /> : null}
-                </Pressable>
-              );
-            })}
+        <View style={[styles.pickerCard, { backgroundColor: palette.cardBg }]}>
+          <View style={[styles.pickerHeader, { borderBottomColor: palette.separator }]}>
+            <Text style={[styles.pickerTitle, font('700'), { color: palette.primaryText }]}>
+              语言
+            </Text>
           </View>
-        </Pressable>
-      </Modal>
+          {LANGUAGES.map((opt, idx) => {
+            const selected = opt.key === settings.language;
+            return (
+              <Pressable
+                key={opt.key}
+                onPress={() => {
+                  haptic.selection();
+                  updateSetting('language', opt.key);
+                  setLangModalVisible(false);
+                }}
+                style={({ pressed }) => [
+                  styles.pickerRow,
+                  idx < LANGUAGES.length - 1 && {
+                    borderBottomWidth: 1,
+                    borderBottomColor: palette.separator,
+                  },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <View style={styles.pickerTextCol}>
+                  <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
+                    {opt.label}
+                  </Text>
+                  <Text style={[profileType.tileSubtitle, font('400'), { color: palette.secondaryText }]}>
+                    {opt.desc}
+                  </Text>
+                </View>
+                {selected ? <SemanticIcon name="check" size={18} color={palette.accent} /> : null}
+              </Pressable>
+            );
+          })}
+        </View>
+      </AppleSpringModal>
     </SettingsPage>
   );
 }

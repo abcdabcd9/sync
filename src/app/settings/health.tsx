@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -22,6 +21,7 @@ import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
 import FigmaSwitch from '../../components/ui/FigmaSwitch';
+import AppleSpringModal from '../../components/ui/AppleSpringModal';
 import SemanticIcon from '../../components/ui/SemanticIcon';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import { profileColors, profileType } from '../../components/profile/profileDesign';
@@ -336,25 +336,23 @@ export default function HealthSettingsScreen() {
         </Group>
       </KeyboardAvoidingView>
 
-      {/* Figma 健康设置 6 项二级详情弹窗 */}
-      <Modal
+      {/* Figma 健康设置 6 项二级详情弹性弹窗 */}
+      <AppleSpringModal
         visible={activeSubModal !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setActiveSubModal(null)}
+        variant="dialog"
+        onClose={() => setActiveSubModal(null)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={[styles.editorCard, { backgroundColor: palette.cardBg }]}>
-            <View style={[styles.editorHeader, { borderBottomColor: palette.separator }]}>
-              <Text style={[styles.editorTitle, font('700'), { color: palette.primaryText }]}>
-                {activeSubModal ? subModalTitle[activeSubModal] : ''}
-              </Text>
-              <TouchableOpacity onPress={() => setActiveSubModal(null)} style={styles.editorBtn}>
-                <Text style={[styles.editorSave, font('600'), { color: palette.accent }]}>完成</Text>
-              </TouchableOpacity>
-            </View>
+        <View style={[styles.editorCard, { backgroundColor: palette.cardBg }]}>
+          <View style={[styles.editorHeader, { borderBottomColor: palette.separator }]}>
+            <Text style={[styles.editorTitle, font('700'), { color: palette.primaryText }]}>
+              {activeSubModal ? subModalTitle[activeSubModal] : ''}
+            </Text>
+            <TouchableOpacity onPress={() => setActiveSubModal(null)} style={styles.editorBtn}>
+              <Text style={[styles.editorSave, font('600'), { color: palette.accent }]}>完成</Text>
+            </TouchableOpacity>
+          </View>
 
-            <ScrollView style={styles.subModalScroll} showsVerticalScrollIndicator={false}>
+          <ScrollView style={styles.subModalScroll} showsVerticalScrollIndicator={false}>
               {activeSubModal === 'summaryItems' &&
                 HEALTH_MODULE_LABELS.map((m, idx) => (
                   <View
@@ -696,45 +694,39 @@ export default function HealthSettingsScreen() {
                 </View>
               )}
             </ScrollView>
-          </View>
         </View>
-      </Modal>
+      </AppleSpringModal>
 
-      <Modal
+      <AppleSpringModal
         visible={Boolean(editingMeal)}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setEditingMeal(null)}
+        variant="dialog"
+        avoidKeyboard
+        onClose={() => setEditingMeal(null)}
       >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={styles.modalOverlay}
-        >
-          <View style={[styles.editorCard, { backgroundColor: palette.cardBg }]}>
-            <View style={[styles.editorHeader, { borderBottomColor: palette.separator }]}>
-              <TouchableOpacity onPress={() => setEditingMeal(null)} style={styles.editorBtn}>
-                <Text style={[styles.editorBtnText, { color: palette.secondaryText }]}>取消</Text>
-              </TouchableOpacity>
-              <Text style={[styles.editorTitle, font('600'), { color: palette.primaryText }]}>
-                编辑{editingMeal}
-              </Text>
-              <TouchableOpacity onPress={saveMealEditor} style={styles.editorBtn}>
-                <Text style={[styles.editorSave, font('600'), { color: palette.accent }]}>保存</Text>
-              </TouchableOpacity>
-            </View>
-            <TextInput
-              style={[styles.editorInput, { color: palette.primaryText }]}
-              value={tempMealText}
-              onChangeText={setTempMealText}
-              multiline
-              autoFocus
-              placeholder={`编辑${editingMeal}内容...\n首行将作为高亮标题显示`}
-              placeholderTextColor={palette.mutedText}
-              textAlignVertical="top"
-            />
+        <View style={[styles.editorCard, { backgroundColor: palette.cardBg }]}>
+          <View style={[styles.editorHeader, { borderBottomColor: palette.separator }]}>
+            <TouchableOpacity onPress={() => setEditingMeal(null)} style={styles.editorBtn}>
+              <Text style={[styles.editorBtnText, { color: palette.secondaryText }]}>取消</Text>
+            </TouchableOpacity>
+            <Text style={[styles.editorTitle, font('600'), { color: palette.primaryText }]}>
+              编辑{editingMeal}
+            </Text>
+            <TouchableOpacity onPress={saveMealEditor} style={styles.editorBtn}>
+              <Text style={[styles.editorSave, font('600'), { color: palette.accent }]}>保存</Text>
+            </TouchableOpacity>
           </View>
-        </KeyboardAvoidingView>
-      </Modal>
+          <TextInput
+            style={[styles.editorInput, { color: palette.primaryText }]}
+            value={tempMealText}
+            onChangeText={setTempMealText}
+            multiline
+            autoFocus
+            placeholder={`编辑${editingMeal}内容...\n首行将作为高亮标题显示`}
+            placeholderTextColor={palette.mutedText}
+            textAlignVertical="top"
+          />
+        </View>
+      </AppleSpringModal>
     </SettingsPage>
   );
 }

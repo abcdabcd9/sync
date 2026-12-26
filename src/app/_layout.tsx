@@ -121,10 +121,10 @@ function RootNavigation() {
           headerShown: false,
           gestureEnabled: true,
           gestureDirection: 'horizontal',
-          // iOS 保留原生系统推拉与跟手右滑，Android 使用 ios_from_right 干脆左右推拉，
+          // iOS 保留系统原生贝塞尔推拉与跟手右滑（不人为压缩时长）；Android 使用 280ms ios_from_right，
           // 搭配不透明页面底色，彻底消除淡入淡出造成的「减弱动态效果」错觉。
           animation: Platform.OS === 'android' ? 'ios_from_right' : 'default',
-          animationDuration: 220,
+          ...(Platform.OS === 'android' ? { animationDuration: 280 } : {}),
           contentStyle: { backgroundColor: palette.background },
         }}
       >
@@ -132,12 +132,12 @@ function RootNavigation() {
         <Stack.Screen name="auth" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
         {/* settings 及其子路由（settings/notifications 等）统一走 Stack 默认动画，保证一级/二级跳转观感一致 */}
         <Stack.Screen name="settings" />
-        {/* 浏览器（阶段 5 拆分）：主页 + 历史 + 书签 + 视频观看历史（V1） */}
-        <Stack.Screen name="browser/index" options={{ animation: 'slide_from_bottom' }} />
+        {/* 浏览器（阶段 5 拆分）：从容底部滑入（360ms），不再过于突兀 */}
+        <Stack.Screen name="browser/index" options={{ animation: 'slide_from_bottom', animationDuration: 360 }} />
         <Stack.Screen name="browser/history" />
         <Stack.Screen name="browser/bookmarks" />
         <Stack.Screen name="browser/watch-history" />
-        <Stack.Screen name="cinema" options={{ animation: 'slide_from_bottom' }} />
+        <Stack.Screen name="cinema" options={{ animation: 'slide_from_bottom', animationDuration: 360 }} />
         <Stack.Screen name="cinema-downloads" />
       </Stack>
       <FloatingPlayer />

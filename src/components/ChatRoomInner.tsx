@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import GlassSurface from './ui/GlassSurface';
 import SemanticIcon from './ui/SemanticIcon';
 import SpringGlassPressable from './ui/SpringGlassPressable';
+import AppleSpringModal from './ui/AppleSpringModal';
 import { chatColors } from './chat/chatDesign';
 import * as Haptics from 'expo-haptics';
 import * as Crypto from 'expo-crypto';
@@ -883,58 +884,54 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         </View>
       ) : null}
 
-      {/* Figma `304:1315` 撤回确认 & `304:1427` 删除确认 Liquid Glass 居中确认卡片 */}
-      <Modal
+      {/* Figma `304:1315` 撤回确认 & `304:1427` 删除确认 Liquid Glass 居中弹性确认卡片 */}
+      <AppleSpringModal
         visible={confirmDialog !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setConfirmDialog(null)}
+        variant="dialog"
+        onClose={() => setConfirmDialog(null)}
+        contentStyle={styles.confirmBoxWrap}
       >
-        <Pressable style={styles.confirmBackdrop} onPress={() => setConfirmDialog(null)}>
-          <Pressable style={styles.confirmBoxWrap} onPress={() => {}}>
-            <GlassSurface dark={isDark} radius={24} style={styles.confirmCard}>
-              <Text style={[styles.confirmTitle, { color: chatTheme.primaryText }]}>
-                {confirmDialog?.kind === 'recall' ? '撤回这条消息？' : '删除这条消息？'}
+        <GlassSurface dark={isDark} radius={24} style={styles.confirmCard}>
+          <Text style={[styles.confirmTitle, { color: chatTheme.primaryText }]}>
+            {confirmDialog?.kind === 'recall' ? '撤回这条消息？' : '删除这条消息？'}
+          </Text>
+          <Text style={[styles.confirmDesc, { color: chatTheme.secondaryText }]}>
+            {confirmDialog?.kind === 'recall'
+              ? '撤回后，双方将看到撤回提示。'
+              : '仅从你的聊天记录中删除。'}
+          </Text>
+          <View style={[styles.confirmDivider, { backgroundColor: chatTheme.divider }]} />
+          <View style={styles.confirmActions}>
+            <Pressable
+              onPress={() => setConfirmDialog(null)}
+              style={({ pressed }) => [styles.confirmBtn, pressed && { opacity: 0.6 }]}
+            >
+              <Text style={[styles.confirmCancelText, { color: chatTheme.primaryText }]}>
+                取消
               </Text>
-              <Text style={[styles.confirmDesc, { color: chatTheme.secondaryText }]}>
-                {confirmDialog?.kind === 'recall'
-                  ? '撤回后，双方将看到撤回提示。'
-                  : '仅从你的聊天记录中删除。'}
+            </Pressable>
+            <View style={[styles.confirmVertSep, { backgroundColor: chatTheme.divider }]} />
+            <Pressable
+              onPress={handleConfirmDialogAction}
+              style={({ pressed }) => [styles.confirmBtn, pressed && { opacity: 0.6 }]}
+            >
+              <Text
+                style={[
+                  styles.confirmDestructiveText,
+                  {
+                    color:
+                      confirmDialog?.kind === 'delete'
+                        ? chatTheme.danger
+                        : chatTheme.accent,
+                  },
+                ]}
+              >
+                {confirmDialog?.kind === 'recall' ? '撤回' : '删除'}
               </Text>
-              <View style={[styles.confirmDivider, { backgroundColor: chatTheme.divider }]} />
-              <View style={styles.confirmActions}>
-                <Pressable
-                  onPress={() => setConfirmDialog(null)}
-                  style={({ pressed }) => [styles.confirmBtn, pressed && { opacity: 0.6 }]}
-                >
-                  <Text style={[styles.confirmCancelText, { color: chatTheme.primaryText }]}>
-                    取消
-                  </Text>
-                </Pressable>
-                <View style={[styles.confirmVertSep, { backgroundColor: chatTheme.divider }]} />
-                <Pressable
-                  onPress={handleConfirmDialogAction}
-                  style={({ pressed }) => [styles.confirmBtn, pressed && { opacity: 0.6 }]}
-                >
-                  <Text
-                    style={[
-                      styles.confirmDestructiveText,
-                      {
-                        color:
-                          confirmDialog?.kind === 'delete'
-                            ? chatTheme.danger
-                            : chatTheme.accent,
-                      },
-                    ]}
-                  >
-                    {confirmDialog?.kind === 'recall' ? '撤回' : '删除'}
-                  </Text>
-                </Pressable>
-              </View>
-            </GlassSurface>
-          </Pressable>
-        </Pressable>
-      </Modal>
+            </Pressable>
+          </View>
+        </GlassSurface>
+      </AppleSpringModal>
 
       <ChatMediaPickerSheet
         visible={mediaPickerVisible}

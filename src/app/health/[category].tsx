@@ -1,9 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   Alert,
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -33,7 +30,9 @@ import WaterProgress from '../../components/WaterProgress';
 import MealDetailSheet from '../../components/MealDetailSheet';
 import HealthGoalAndManageModals, { type HealthModalKind } from '../../components/health/HealthGoalAndManageModals';
 import GlassSurface from '../../components/ui/GlassSurface';
+import AppleSpringModal from '../../components/ui/AppleSpringModal';
 import SemanticIcon from '../../components/ui/SemanticIcon';
+import SpringGlassPressable from '../../components/ui/SpringGlassPressable';
 import { getDeviceLayout } from '../../components/ui/adaptiveLayout';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import {
@@ -1105,32 +1104,32 @@ export default function HealthCategoryDetailScreen() {
           },
         ]}
       >
-        <Pressable
+        <SpringGlassPressable
           onPress={() => {
             haptic.light();
             router.back();
           }}
+          scaleTo={0.86}
           accessibilityRole="button"
           accessibilityLabel="返回"
-          style={({ pressed }) => [pressed && styles.pressed]}
         >
           <GlassSurface dark={isDark} radius={22} style={styles.circleBtn}>
             <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
           </GlassSurface>
-        </Pressable>
+        </SpringGlassPressable>
 
-        <Pressable
+        <SpringGlassPressable
           onPress={openAddModal}
+          scaleTo={0.9}
           accessibilityRole="button"
           accessibilityLabel={spec.addLabel}
-          style={({ pressed }) => [pressed && styles.pressed]}
         >
           <GlassSurface dark={isDark} radius={22} style={styles.addPillBtn}>
             <Text style={[styles.addPillText, font('500'), { color: palette.primaryText }]}>
               {spec.addLabel}
             </Text>
           </GlassSurface>
-        </Pressable>
+        </SpringGlassPressable>
       </View>
 
       {/* 饮食打卡与食谱抽屉 */}
@@ -1144,18 +1143,14 @@ export default function HealthCategoryDetailScreen() {
         onUndo={undoCheck}
       />
 
-      {/* 添加记录弹窗 */}
-      <Modal
+      {/* 添加记录弹性弹窗 */}
+      <AppleSpringModal
         visible={addModalVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setAddModalVisible(false)}
+        variant="dialog"
+        avoidKeyboard
+        onClose={() => setAddModalVisible(false)}
       >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={styles.modalOverlay}
-        >
-          <View style={[styles.modalCard, { backgroundColor: palette.cardBg }]}>
+        <View style={[styles.modalCard, { backgroundColor: palette.cardBg }]}>
             <View style={[styles.modalHeader, { borderBottomColor: palette.separator }]}>
               <TouchableOpacity onPress={() => setAddModalVisible(false)}>
                 <Text style={[styles.modalBtnText, { color: palette.secondaryText }]}>取消</Text>
@@ -1496,9 +1491,8 @@ export default function HealthCategoryDetailScreen() {
                 </>
               )}
             </View>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
+        </View>
+      </AppleSpringModal>
 
       <HealthGoalAndManageModals
         dark={isDark}

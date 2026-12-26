@@ -3,9 +3,6 @@ import {
   ActivityIndicator,
   Alert,
   Image,
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -33,6 +30,7 @@ import {
 } from '../hooks/profile/useProfileCache';
 import SettingsPage, { Group, useSettingsSplit } from '../components/settings/SettingsPage';
 import SemanticIcon from '../components/ui/SemanticIcon';
+import AppleSpringModal from '../components/ui/AppleSpringModal';
 import AvatarCropModal from '../components/profile/AvatarCropModal';
 import { useSharedTypography } from '../components/ui/sharedTypography';
 import { getInitialChar, profileColors, profileType } from '../components/profile/profileDesign';
@@ -718,156 +716,145 @@ export default function AccountInfoScreen() {
         </View>
       ) : null}
 
-      {/* Figma P2.4 `395:717` 更换头像底部 Liquid Glass 卡片 */}
-      <Modal
+      {/* Figma P2.4 `395:717` 更换头像底部弹性 Liquid Glass 卡片 */}
+      <AppleSpringModal
         visible={avatarSheetVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setAvatarSheetVisible(false)}
+        variant="sheet"
+        onClose={() => setAvatarSheetVisible(false)}
       >
-        <Pressable style={styles.avatarSheetOverlay} onPress={() => setAvatarSheetVisible(false)}>
-          <GlassSurface dark={isDark} radius={26} style={styles.avatarSheetCard}>
-            <Text style={[styles.avatarSheetTitle, font('700'), { color: palette.primaryText }]}>
-              更换头像
-            </Text>
-            <Text style={[styles.avatarSheetSub, font('400'), { color: palette.secondaryText }]}>
-              从相册选择新的头像。
-            </Text>
-            <View style={styles.avatarSheetActions}>
-              <Pressable
-                onPress={() => setAvatarSheetVisible(false)}
-                style={({ pressed }) => [styles.avatarSheetBtn, pressed && styles.pressed]}
-              >
-                <Text style={[styles.avatarSheetBtnText, font('500'), { color: palette.primaryText }]}>
-                  取消
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={handlePickAvatar}
-                style={({ pressed }) => [styles.avatarSheetBtn, pressed && styles.pressed]}
-              >
-                <Text style={[styles.avatarSheetBtnText, font('600'), { color: palette.accent }]}>
-                  选择照片
-                </Text>
-              </Pressable>
-            </View>
-          </GlassSurface>
-        </Pressable>
-      </Modal>
+        <GlassSurface dark={isDark} radius={26} style={styles.avatarSheetCard}>
+          <Text style={[styles.avatarSheetTitle, font('700'), { color: palette.primaryText }]}>
+            更换头像
+          </Text>
+          <Text style={[styles.avatarSheetSub, font('400'), { color: palette.secondaryText }]}>
+            从相册选择新的头像。
+          </Text>
+          <View style={styles.avatarSheetActions}>
+            <Pressable
+              onPress={() => setAvatarSheetVisible(false)}
+              style={({ pressed }) => [styles.avatarSheetBtn, pressed && styles.pressed]}
+            >
+              <Text style={[styles.avatarSheetBtnText, font('500'), { color: palette.primaryText }]}>
+                取消
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={handlePickAvatar}
+              style={({ pressed }) => [styles.avatarSheetBtn, pressed && styles.pressed]}
+            >
+              <Text style={[styles.avatarSheetBtnText, font('600'), { color: palette.accent }]}>
+                选择照片
+              </Text>
+            </Pressable>
+          </View>
+        </GlassSurface>
+      </AppleSpringModal>
 
-      {/* 更换主页背景底部 Liquid Glass 卡片 */}
-      <Modal
+      {/* 更换主页背景底部弹性 Liquid Glass 卡片 */}
+      <AppleSpringModal
         visible={coverSheetVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setCoverSheetVisible(false)}
+        variant="sheet"
+        onClose={() => setCoverSheetVisible(false)}
       >
-        <Pressable style={styles.avatarSheetOverlay} onPress={() => setCoverSheetVisible(false)}>
-          <GlassSurface dark={isDark} radius={26} style={styles.avatarSheetCard}>
-            <Text style={[styles.avatarSheetTitle, font('700'), { color: palette.primaryText }]}>
-              更换主页背景
-            </Text>
-            <Text style={[styles.avatarSheetSub, font('400'), { color: palette.secondaryText }]}>
-              从相册选择图片作为个人主页头部背景。
-            </Text>
-            <View style={styles.avatarSheetActions}>
-              <Pressable
-                onPress={() => setCoverSheetVisible(false)}
-                style={({ pressed }) => [styles.avatarSheetBtn, pressed && styles.pressed]}
-              >
-                <Text style={[styles.avatarSheetBtnText, font('500'), { color: palette.primaryText }]}>
-                  取消
-                </Text>
-              </Pressable>
-              {localCoverUri ? (
-                <Pressable
-                  onPress={() => {
-                    void handleResetCover();
-                  }}
-                  style={({ pressed }) => [styles.avatarSheetBtn, pressed && styles.pressed]}
-                >
-                  <Text style={[styles.avatarSheetBtnText, font('500'), { color: palette.danger }]}>
-                    恢复默认
-                  </Text>
-                </Pressable>
-              ) : null}
+        <GlassSurface dark={isDark} radius={26} style={styles.avatarSheetCard}>
+          <Text style={[styles.avatarSheetTitle, font('700'), { color: palette.primaryText }]}>
+            更换主页背景
+          </Text>
+          <Text style={[styles.avatarSheetSub, font('400'), { color: palette.secondaryText }]}>
+            从相册选择图片作为个人主页头部背景。
+          </Text>
+          <View style={styles.avatarSheetActions}>
+            <Pressable
+              onPress={() => setCoverSheetVisible(false)}
+              style={({ pressed }) => [styles.avatarSheetBtn, pressed && styles.pressed]}
+            >
+              <Text style={[styles.avatarSheetBtnText, font('500'), { color: palette.primaryText }]}>
+                取消
+              </Text>
+            </Pressable>
+            {localCoverUri ? (
               <Pressable
                 onPress={() => {
-                  void handlePickCover();
+                  void handleResetCover();
                 }}
                 style={({ pressed }) => [styles.avatarSheetBtn, pressed && styles.pressed]}
               >
-                <Text style={[styles.avatarSheetBtnText, font('600'), { color: palette.accent }]}>
-                  选择照片
+                <Text style={[styles.avatarSheetBtnText, font('500'), { color: palette.danger }]}>
+                  恢复默认
                 </Text>
               </Pressable>
-            </View>
-          </GlassSurface>
-        </Pressable>
-      </Modal>
-
-      <Modal
-        visible={activeModal !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setActiveModal(null)}
-      >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={styles.modalOverlay}
-        >
-          <View style={[styles.modalCard, { backgroundColor: palette.cardBg }]}>
-            <Text style={[styles.modalTitle, font('600'), { color: palette.primaryText }]}>
-              {activeModal === 'nickname' ? '设置个性昵称' : '设置 Sync ID'}
-            </Text>
-
-            <TextInput
-              style={[
-                styles.modalInput,
-                {
-                  backgroundColor: palette.pageBg,
-                  color: palette.primaryText,
-                  borderColor: palette.separator,
-                },
-              ]}
-              value={editValue || ''}
-              onChangeText={setEditValue}
-              placeholderTextColor={palette.mutedText}
-              autoCapitalize="none"
-              autoCorrect={false}
-              maxLength={activeModal === 'nickname' ? NICKNAME_MAX : SYNC_ID_MAX}
-            />
-
-            <Text style={[styles.modalHint, { color: palette.secondaryText }]}>
-              {activeModal === 'nickname'
-                ? `${(editValue || '').trim().length}/${NICKNAME_MAX} 字符`
-                : `${(editValue || '').trim().length}/${SYNC_ID_MAX} 字符，仅限字母、数字与下划线`}
-            </Text>
-
-            {activeModal === 'syncId' && (
-              <Text style={[styles.modalNote, { color: palette.secondaryText }]}>
-                Sync ID 是好友搜索添加的唯一凭证，每年仅允许修改一次。
+            ) : null}
+            <Pressable
+              onPress={() => {
+                void handlePickCover();
+              }}
+              style={({ pressed }) => [styles.avatarSheetBtn, pressed && styles.pressed]}
+            >
+              <Text style={[styles.avatarSheetBtnText, font('600'), { color: palette.accent }]}>
+                选择照片
               </Text>
-            )}
-
-            <View style={[styles.modalActions, { borderTopColor: palette.separator }]}>
-              <TouchableOpacity style={styles.modalBtn} onPress={() => setActiveModal(null)}>
-                <Text style={[styles.modalBtnText, { color: palette.secondaryText }]}>取消</Text>
-              </TouchableOpacity>
-              <View style={[styles.modalDivider, { backgroundColor: palette.separator }]} />
-              <TouchableOpacity style={styles.modalBtn} onPress={handleSaveEdit} disabled={isSaving}>
-                {isSaving ? (
-                  <ActivityIndicator size="small" color={palette.accent} />
-                ) : (
-                  <Text style={[styles.modalBtnText, font('600'), { color: palette.accent }]}>
-                    保存
-                  </Text>
-                )}
-              </TouchableOpacity>
-            </View>
+            </Pressable>
           </View>
-        </KeyboardAvoidingView>
-      </Modal>
+        </GlassSurface>
+      </AppleSpringModal>
+
+      <AppleSpringModal
+        visible={activeModal !== null}
+        variant="dialog"
+        avoidKeyboard
+        onClose={() => setActiveModal(null)}
+      >
+        <View style={[styles.modalCard, { backgroundColor: palette.cardBg }]}>
+          <Text style={[styles.modalTitle, font('600'), { color: palette.primaryText }]}>
+            {activeModal === 'nickname' ? '设置个性昵称' : '设置 Sync ID'}
+          </Text>
+
+          <TextInput
+            style={[
+              styles.modalInput,
+              {
+                backgroundColor: palette.pageBg,
+                color: palette.primaryText,
+                borderColor: palette.separator,
+              },
+            ]}
+            value={editValue || ''}
+            onChangeText={setEditValue}
+            placeholderTextColor={palette.mutedText}
+            autoCapitalize="none"
+            autoCorrect={false}
+            maxLength={activeModal === 'nickname' ? NICKNAME_MAX : SYNC_ID_MAX}
+          />
+
+          <Text style={[styles.modalHint, { color: palette.secondaryText }]}>
+            {activeModal === 'nickname'
+              ? `${(editValue || '').trim().length}/${NICKNAME_MAX} 字符`
+              : `${(editValue || '').trim().length}/${SYNC_ID_MAX} 字符，仅限字母、数字与下划线`}
+          </Text>
+
+          {activeModal === 'syncId' && (
+            <Text style={[styles.modalNote, { color: palette.secondaryText }]}>
+              Sync ID 是好友搜索添加的唯一凭证，每年仅允许修改一次。
+            </Text>
+          )}
+
+          <View style={[styles.modalActions, { borderTopColor: palette.separator }]}>
+            <TouchableOpacity style={styles.modalBtn} onPress={() => setActiveModal(null)}>
+              <Text style={[styles.modalBtnText, { color: palette.secondaryText }]}>取消</Text>
+            </TouchableOpacity>
+            <View style={[styles.modalDivider, { backgroundColor: palette.separator }]} />
+            <TouchableOpacity style={styles.modalBtn} onPress={handleSaveEdit} disabled={isSaving}>
+              {isSaving ? (
+                <ActivityIndicator size="small" color={palette.accent} />
+              ) : (
+                <Text style={[styles.modalBtnText, font('600'), { color: palette.accent }]}>
+                  保存
+                </Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+      </AppleSpringModal>
     </SettingsPage>
   );
 }

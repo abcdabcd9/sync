@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAppSettings } from '../../hooks/useAppSettings';
 import { MOMENTS_VISIBILITY, labelOf } from '../../constants/settings';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
 import SwitchRow from '../../components/settings/SwitchRow';
+import AppleSpringModal from '../../components/ui/AppleSpringModal';
 import SemanticIcon from '../../components/ui/SemanticIcon';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import { profileColors, profileType } from '../../components/profile/profileDesign';
@@ -67,54 +68,51 @@ export default function PrivacySettingsScreen() {
         </Pressable>
       </Group>
 
-      {/* Figma `411:15818` 动态可见范围单选卡片 */}
-      <Modal
+      {/* Figma `411:15818` 动态可见范围弹性单选卡片 */}
+      <AppleSpringModal
         visible={visModalVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setVisModalVisible(false)}
+        variant="dialog"
+        onClose={() => setVisModalVisible(false)}
       >
-        <Pressable style={styles.modalBackdrop} onPress={() => setVisModalVisible(false)}>
-          <View style={[styles.pickerCard, { backgroundColor: palette.cardBg }]}>
-            <View style={[styles.pickerHeader, { borderBottomColor: palette.separator }]}>
-              <Text style={[styles.pickerTitle, font('700'), { color: palette.primaryText }]}>
-                动态可见范围
-              </Text>
-            </View>
-            {MOMENTS_VISIBILITY.map((opt, idx) => {
-              const selected = opt.key === settings.momentsVisibility;
-              return (
-                <Pressable
-                  key={opt.key}
-                  onPress={() => {
-                    haptic.selection();
-                    updateSetting('momentsVisibility', opt.key);
-                    setVisModalVisible(false);
-                  }}
-                  style={({ pressed }) => [
-                    styles.pickerRow,
-                    idx < MOMENTS_VISIBILITY.length - 1 && {
-                      borderBottomWidth: 1,
-                      borderBottomColor: palette.separator,
-                    },
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <View style={styles.pickerTextCol}>
-                    <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
-                      {opt.label}
-                    </Text>
-                    <Text style={[profileType.tileSubtitle, font('400'), { color: palette.secondaryText }]}>
-                      {opt.desc}
-                    </Text>
-                  </View>
-                  {selected ? <SemanticIcon name="check" size={18} color={palette.accent} /> : null}
-                </Pressable>
-              );
-            })}
+        <View style={[styles.pickerCard, { backgroundColor: palette.cardBg }]}>
+          <View style={[styles.pickerHeader, { borderBottomColor: palette.separator }]}>
+            <Text style={[styles.pickerTitle, font('700'), { color: palette.primaryText }]}>
+              动态可见范围
+            </Text>
           </View>
-        </Pressable>
-      </Modal>
+          {MOMENTS_VISIBILITY.map((opt, idx) => {
+            const selected = opt.key === settings.momentsVisibility;
+            return (
+              <Pressable
+                key={opt.key}
+                onPress={() => {
+                  haptic.selection();
+                  updateSetting('momentsVisibility', opt.key);
+                  setVisModalVisible(false);
+                }}
+                style={({ pressed }) => [
+                  styles.pickerRow,
+                  idx < MOMENTS_VISIBILITY.length - 1 && {
+                    borderBottomWidth: 1,
+                    borderBottomColor: palette.separator,
+                  },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <View style={styles.pickerTextCol}>
+                  <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
+                    {opt.label}
+                  </Text>
+                  <Text style={[profileType.tileSubtitle, font('400'), { color: palette.secondaryText }]}>
+                    {opt.desc}
+                  </Text>
+                </View>
+                {selected ? <SemanticIcon name="check" size={18} color={palette.accent} /> : null}
+              </Pressable>
+            );
+          })}
+        </View>
+      </AppleSpringModal>
     </SettingsPage>
   );
 }

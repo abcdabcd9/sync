@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
 import { File, Paths } from 'expo-file-system';
@@ -15,6 +15,10 @@ import { useWatchHistory } from '../../hooks/browser/useWatchHistory';
 import { haptic } from '../../constants/haptics';
 import { supabase } from '../../services/supabase';
 import ProfileMainView from '../../components/profile/ProfileMainView';
+import AppleSpringModal from '../../components/ui/AppleSpringModal';
+import GlassSurface from '../../components/ui/GlassSurface';
+import { useSharedTypography } from '../../components/ui/sharedTypography';
+import { profileColors } from '../../components/profile/profileDesign';
 
 /**
  * 「我的」主页（Figma `08 · 个人中心` — `385:19076` / `416:5802` / `427:3921` / `427:4099`）：
@@ -24,6 +28,8 @@ import ProfileMainView from '../../components/profile/ProfileMainView';
  */
 export default function ProfileScreen() {
   const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
+  const font = useSharedTypography();
   const router = useRouter();
   const { user } = useAuth()!;
   const { ownerKey } = useOwnerKey();
@@ -35,6 +41,7 @@ export default function ProfileScreen() {
 
   const [localAvatarUri, setLocalAvatarUri] = useState<string | null>(null);
   const [localCoverUri, setLocalCoverUri] = useState<string | null>(null);
+  const [coverSheetOpen, setCoverSheetOpen] = useState(false);
   const [friendsCountState, setFriendsCountState] = useState<{
     ownerKey: string;
     count: number;
@@ -199,32 +206,7 @@ export default function ProfileScreen() {
       router.push('/auth');
       return;
     }
-    Alert.alert(
-      '更换主页背景',
-      '选择一张照片作为个人主页顶部背景',
-      [
-        { text: '取消', style: 'cancel' },
-        ...(localCoverUri
-          ? [
-              {
-                text: '恢复默认渐变',
-                style: 'destructive' as const,
-                onPress: () => {
-                  setLocalCoverUri(null);
-                  AsyncStorage.removeItem(`@profile_cover_${userId}`).catch(() => {});
-                  haptic.light();
-                },
-              },
-            ]
-          : []),
-        {
-          text: '从相册选择照片',
-          onPress: () => {
-            void handlePickCoverImage();
-          },
-        },
-      ],
-    );
+    setCoverSheetOpen(true);
   };
 
   const handleEditProfile = () => {
@@ -239,49 +221,128 @@ export default function ProfileScreen() {
   };
 
   return (
-    <ProfileMainView
-      dark={isDark}
-      isSignedIn={isSignedIn}
-      loadingProfile={loadingProfile}
-      avatarUrl={isSignedIn ? (localAvatarUri || profile?.avatar_url || null) : null}
-      coverUrl={isSignedIn ? localCoverUri : null}
-      nickname={nickname}
-      syncIdText={syncIdText}
-      bioText={bioText}
-      friendsCount={isSignedIn ? friendsCount : 0}
-      watchHistoryCount={watchList.length}
-      favoritesCount={isSignedIn ? favoritesCount : 0}
-      partnerBound={partnerBound}
-      partnerName={resolvedPartnerName}
-      partnerSubtitle={partnerSubtitle}
-      onEditProfile={handleEditProfile}
-      onEditCover={handleEditCover}
-      onOpenFriends={() => {
-        haptic.light();
-        router.push('/chat/contacts');
-      }}
-      onOpenWatchHistory={() => {
-        haptic.light();
-        router.push('/browser/watch-history');
-      }}
-      onOpenFavorites={() => {
-        haptic.light();
-        router.push('/chat/favorites');
-      }}
-      onOpenPartnerSpace={() => {
-        haptic.light();
-        if (!user) router.push('/auth');
-        else router.push('/bind_partner');
-      }}
-      onOpenMoments={() => {
-        haptic.light();
-        router.push('/moments');
-      }}
-      onOpenHealth={() => {
-        haptic.light();
-        router.push('/health');
-      }}
-      onOpenSettings={handleOpenSettings}
-    />
+    <>
+      <ProfileMainView
+        dark={isDark}
+        isSignedIn={isSignedIn}
+        loadingProfile={loadingProfile}
+        avatarUrl={isSignedIn ? (localAvatarUri || profile?.avatar_url || null) : null}
+        coverUrl={isSignedIn ? localCoverUri : null}
+        nickname={nickname}
+        syncIdText={syncIdText}
+        bioText={bioText}
+        friendsCount={isSignedIn ? friendsCount : 0}
+        watchHistoryCount={watchList.length}
+        favoritesCount={isSignedIn ? favoritesCount : 0}
+        partnerBound={partnerBound}
+        partnerName={resolvedPartnerName}
+        partnerSubtitle={partnerSubtitle}
+        onEditProfile={handleEditProfile}
+        onEditCover={handleEditCover}
+        onOpenFriends={() => {
+          haptic.light();
+          router.push('/chat/contacts');
+        }}
+        onOpenWatchHistory={() => {
+          haptic.light();
+          router.push('/browser/watch-history');
+        }}
+        onOpenFavorites={() => {
+          haptic.light();
+          router.push('/chat/favorites');
+        }}
+        onOpenPartnerSpace={() => {
+          haptic.light();
+          if (!user) router.push('/auth');
+          else router.push('/bind_partner');
+        }}
+        onOpenMoments={() => {
+          haptic.light();
+          router.push('/moments');
+        }}
+        onOpenHealth={() => {
+          haptic.light();
+          router.push('/health');
+        }}
+        onOpenSettings={handleOpenSettings}
+      />
+
+      <AppleSpringModal
+        visible={coverSheetOpen}
+        variant="sheet"
+        onClose={() => setCoverSheetOpen(false)}
+      >
+        <GlassSurface dark={isDark} radius={26} style={styles.coverSheetCard}>
+          <Text style={[styles.coverSheetTitle, font('700'), { color: palette.primaryText }]}>
+            更换主页背景
+          </Text>
+          <Text style={[styles.coverSheetSub, font('400'), { color: palette.secondaryText }]}>
+            从相册选择一张图片作为个人主页顶部背景。
+          </Text>
+          <View style={styles.coverSheetActions}>
+            <Pressable
+              onPress={() => setCoverSheetOpen(false)}
+              style={({ pressed }) => [styles.coverSheetBtn, pressed && styles.pressed]}
+            >
+              <Text style={[styles.coverSheetBtnText, font('500'), { color: palette.primaryText }]}>
+                取消
+              </Text>
+            </Pressable>
+            {localCoverUri ? (
+              <Pressable
+                onPress={() => {
+                  setCoverSheetOpen(false);
+                  if (userId) {
+                    setLocalCoverUri(null);
+                    AsyncStorage.removeItem(`@profile_cover_${userId}`).catch(() => {});
+                    haptic.light();
+                  }
+                }}
+                style={({ pressed }) => [styles.coverSheetBtn, pressed && styles.pressed]}
+              >
+                <Text style={[styles.coverSheetBtnText, font('500'), { color: palette.danger }]}>
+                  恢复默认
+                </Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              onPress={() => {
+                setCoverSheetOpen(false);
+                void handlePickCoverImage();
+              }}
+              style={({ pressed }) => [styles.coverSheetBtn, pressed && styles.pressed]}
+            >
+              <Text style={[styles.coverSheetBtnText, font('600'), { color: palette.accent }]}>
+                选择照片
+              </Text>
+            </Pressable>
+          </View>
+        </GlassSurface>
+      </AppleSpringModal>
+    </>
   );
 }
+
+const styles = StyleSheet.create({
+  coverSheetCard: {
+    paddingHorizontal: 22,
+    paddingTop: 22,
+    paddingBottom: 18,
+  },
+  coverSheetTitle: { fontSize: 18, textAlign: 'center', marginBottom: 6 },
+  coverSheetSub: { fontSize: 14, textAlign: 'center', marginBottom: 20, lineHeight: 20 },
+  coverSheetActions: {
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+    gap: 12,
+  },
+  coverSheetBtn: {
+    flex: 1,
+    height: 44,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  coverSheetBtnText: { fontSize: 16 },
+  pressed: { opacity: 0.68 },
+});
