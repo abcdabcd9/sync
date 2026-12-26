@@ -25,7 +25,7 @@ export default function PrivacySettingsScreen() {
     <SettingsPage
       title="朋友权限"
       subtitle="管理好友请求、搜索与动态可见偏好。"
-      footer="动态功能尚未开放。"
+      footer="该设置将用于控制你的动态对谁可见。"
     >
       <GroupTitle style={styles.firstTitle}>好友与搜索</GroupTitle>
       <Group>
