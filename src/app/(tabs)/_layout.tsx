@@ -192,7 +192,7 @@ export default function TabsLayout() {
     <CinemaHomeBlurContext.Provider value={blurTarget}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
       <NavigationContent>
-        <View style={styles.root}>
+        <View style={[styles.root, { backgroundColor: isDark ? '#202124' : '#f2f2f7' }]}>
           <ScrollView
             ref={pagerRef}
             horizontal

@@ -5,7 +5,7 @@ export const CINEMA_HOME_ROUTE = 'cinema-home' as const;
 
 export const cinemaHomeColors = {
   light: {
-    pageBg: '#f6f6f8',
+    pageBg: '#f2f2f7',
     cardBg: '#ffffff',
     cardBorder: 'rgba(23,23,26,0.05)',
     primaryText: '#17171a',
@@ -22,8 +22,8 @@ export const cinemaHomeColors = {
     dockBadge: '#ff3b30',
   },
   dark: {
-    pageBg: '#161618',
-    cardBg: '#232428',
+    pageBg: '#202124',
+    cardBg: '#28292d',
     cardBorder: 'rgba(255,255,255,0.06)',
     primaryText: '#f5f5f7',
     secondaryText: '#a1a1a6',
