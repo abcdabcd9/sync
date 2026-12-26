@@ -25,6 +25,7 @@ import {
 } from '../services/cinema/webPosterResolver';
 import GlassSurface from './ui/GlassSurface';
 import SemanticIcon from './ui/SemanticIcon';
+import SpringGlassPressable from './ui/SpringGlassPressable';
 import { glassControlColors } from './ui/glassControls';
 import { useSharedTypography } from './ui/sharedTypography';
 
@@ -151,7 +152,6 @@ function FloatingPlayerContent({
     '同步放映厅';
   const statusText = isPlaying ? '正在播放' : '已暂停';
   const episodePrefix = isLocalMedia ? '本地视频' : (currentEpisodeLabel?.trim() || '');
-  const subtitleText = episodePrefix ? `${episodePrefix} · ${statusText}` : statusText;
   const [failedPosterUrl, setFailedPosterUrl] = useState<string | null>(null);
   const retriedPageRef = useRef<string | null>(null);
   const activePosterUrl =
@@ -474,37 +474,49 @@ function FloatingPlayerContent({
               >
                 {displayTitle}
               </Text>
-              <Text
-                numberOfLines={1}
-                style={[styles.subtitle, type('400'), { color: palette.secondaryText }]}
-              >
-                {subtitleText}
-              </Text>
+              <View style={styles.subtitleRow}>
+                {episodePrefix ? (
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.subtitle, type('400'), { color: palette.secondaryText }]}
+                  >
+                    {episodePrefix}
+                  </Text>
+                ) : null}
+                <Text
+                  numberOfLines={1}
+                  style={[styles.subtitle, type('400'), { color: palette.secondaryText }]}
+                >
+                  {statusText}
+                </Text>
+              </View>
             </View>
-            <Pressable
+            <SpringGlassPressable
               onPress={() => {
                 if (dockSide === 'none') togglePlay();
               }}
+              scaleTo={0.86}
               accessibilityRole="button"
               accessibilityLabel={isPlaying ? '暂停播放' : '继续播放'}
-              style={({ pressed }) => [styles.actionBtn, pressed && styles.pressed]}
+              contentStyle={styles.actionBtn}
             >
               <SemanticIcon
                 name={isPlaying ? 'pause' : 'play'}
                 size={20}
                 color={accentColor}
               />
-            </Pressable>
-            <Pressable
+            </SpringGlassPressable>
+            <SpringGlassPressable
               onPress={() => {
                 if (dockSide === 'none') closePlayer();
               }}
+              scaleTo={0.86}
               accessibilityRole="button"
               accessibilityLabel="关闭放映厅"
-              style={({ pressed }) => [styles.actionBtn, pressed && styles.pressed]}
+              contentStyle={styles.actionBtn}
             >
               <SemanticIcon name="close" size={18} color={palette.secondaryText} />
-            </Pressable>
+            </SpringGlassPressable>
           </GlassSurface>
         </Pressable>
       </Animated.View>
@@ -590,6 +602,11 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 15,
     lineHeight: 20,
+  },
+  subtitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   subtitle: {
     fontSize: 12,

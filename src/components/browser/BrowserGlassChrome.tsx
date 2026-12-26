@@ -1,8 +1,9 @@
 import { type ComponentRef, type RefObject } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
+import SpringGlassPressable from '../ui/SpringGlassPressable';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
 import { useSharedTypography } from '../ui/sharedTypography';
 import { browserChromeColors, browserChromeMetrics as metrics, browserChromeType, browserPageGeometry } from './browserDesign';
@@ -50,17 +51,17 @@ export default function BrowserGlassChrome({
   return (
     <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
       <View style={[styles.topBar, { top: geometry.top, left, right }]} pointerEvents="box-none">
-        <Pressable testID="browser-close" onPress={onClose} accessibilityRole="button" accessibilityLabel="关闭浏览器">
+        <SpringGlassPressable testID="browser-close" onPress={onClose} scaleTo={0.88} accessibilityRole="button" accessibilityLabel="关闭浏览器">
           <GlassSurface dark={dark} radius={metrics.glassCircle.radius} blurTarget={blurTarget} style={styles.glassCircle}>
             <SemanticIcon name="close" size={metrics.topIcon.size} color={colors.primaryText} weight="500" />
           </GlassSurface>
-        </Pressable>
+        </SpringGlassPressable>
 
-        <Pressable testID="browser-settings" onPress={onOpenSettings} accessibilityRole="button" accessibilityLabel="浏览器设置">
+        <SpringGlassPressable testID="browser-settings" onPress={onOpenSettings} scaleTo={0.88} accessibilityRole="button" accessibilityLabel="浏览器设置">
           <GlassSurface dark={dark} radius={metrics.glassCircle.radius} blurTarget={blurTarget} style={styles.glassCircle}>
             <SemanticIcon name="settings" size={19} color={colors.primaryText} weight="500" />
           </GlassSurface>
-        </Pressable>
+        </SpringGlassPressable>
       </View>
       <View
         testID="browser-address"
@@ -69,9 +70,9 @@ export default function BrowserGlassChrome({
       >
         <GlassSurface dark={dark} radius={metrics.addressBar.radius} interactive={false} blurTarget={blurTarget} style={styles.addressBar}>
           {addingBookmark && (
-            <Pressable onPress={onCancelBookmark} hitSlop={8} accessibilityRole="button" accessibilityLabel="取消添加书签">
+            <SpringGlassPressable onPress={onCancelBookmark} scaleTo={0.84} hitSlop={8} accessibilityRole="button" accessibilityLabel="取消添加书签">
               <SemanticIcon name="close" size={16} color={colors.secondaryText} weight="500" />
-            </Pressable>
+            </SpringGlassPressable>
           )}
           <TextInput
             ref={addressInputRef}
@@ -87,14 +88,15 @@ export default function BrowserGlassChrome({
             placeholder={addingBookmark ? '输入要收藏的 HTTPS 网址' : '搜索或输入网址'}
             placeholderTextColor={colors.secondaryText}
           />
-          <Pressable
+          <SpringGlassPressable
             onPress={addingBookmark ? onAddressSubmit : onReload}
+            scaleTo={0.84}
             hitSlop={8}
             accessibilityRole="button"
             accessibilityLabel={addingBookmark ? '保存书签' : '刷新网页'}
           >
             <SemanticIcon name={addingBookmark ? 'send' : 'refresh'} size={16} color={colors.primaryText} weight="500" />
-          </Pressable>
+          </SpringGlassPressable>
         </GlassSurface>
       </View>
 
@@ -107,23 +109,23 @@ export default function BrowserGlassChrome({
           <View pointerEvents="none" style={StyleSheet.absoluteFill}>
             <GlassSurface dark={dark} radius={metrics.navToolbar.radius} interactive={false} blurTarget={blurTarget} style={StyleSheet.absoluteFill}>{null}</GlassSurface>
           </View>
-          <Pressable testID="browser-back" style={styles.navBtn} onPress={onGoBack} disabled={!canGoBack} accessibilityState={{ disabled: !canGoBack }} accessibilityRole="button" accessibilityLabel="后退">
+          <SpringGlassPressable testID="browser-back" style={styles.navBtnWrap} contentStyle={styles.navBtn} scaleTo={0.85} onPress={onGoBack} disabled={!canGoBack} accessibilityState={{ disabled: !canGoBack }} accessibilityRole="button" accessibilityLabel="后退">
             <SemanticIcon name="chevronLeft" size={22} color={canGoBack ? colors.primaryText : colors.secondaryText} weight="500" />
-          </Pressable>
-          <Pressable testID="browser-forward" style={styles.navBtn} onPress={onGoForward} disabled={!canGoForward} accessibilityState={{ disabled: !canGoForward }} accessibilityRole="button" accessibilityLabel="前进">
+          </SpringGlassPressable>
+          <SpringGlassPressable testID="browser-forward" style={styles.navBtnWrap} contentStyle={styles.navBtn} scaleTo={0.85} onPress={onGoForward} disabled={!canGoForward} accessibilityState={{ disabled: !canGoForward }} accessibilityRole="button" accessibilityLabel="前进">
             <SemanticIcon name="chevronRight" size={22} color={canGoForward ? colors.primaryText : colors.secondaryText} weight="500" />
-          </Pressable>
-          <Pressable style={styles.navBtn} onPress={onSniff} accessibilityRole="button" accessibilityLabel="视频嗅探">
+          </SpringGlassPressable>
+          <SpringGlassPressable style={styles.navBtnWrap} contentStyle={styles.navBtn} scaleTo={0.85} onPress={onSniff} accessibilityRole="button" accessibilityLabel="视频嗅探">
             <SemanticIcon name="circlePlay" size={22} color={isSniffing ? colors.accent : colors.primaryText} weight="500" />
             {sniffCount > 0 && (
               <View style={[styles.sniffBadge, { backgroundColor: colors.accent }]}>
                 <Text style={styles.sniffBadgeText}>{sniffCount}</Text>
               </View>
             )}
-          </Pressable>
-          <Pressable style={styles.navBtn} onPress={onOpenMenu} accessibilityRole="button" accessibilityLabel="更多">
+          </SpringGlassPressable>
+          <SpringGlassPressable style={styles.navBtnWrap} contentStyle={styles.navBtn} scaleTo={0.85} onPress={onOpenMenu} accessibilityRole="button" accessibilityLabel="更多">
             <SemanticIcon name="ellipsis" size={22} color={colors.primaryText} weight="500" />
-          </Pressable>
+          </SpringGlassPressable>
         </View>
       </View>
     </View>
@@ -142,7 +144,8 @@ const styles = StyleSheet.create({
   addressInput: { flex: 1, height: '100%', padding: 0, marginRight: 8 },
   bottomBar: { position: 'absolute', alignSelf: 'center' },
   navToolbar: { height: metrics.navToolbar.height, flexDirection: 'row', alignItems: 'stretch' },
-  navBtn: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  navBtnWrap: { flex: 1 },
+  navBtn: { flex: 1, height: '100%', alignItems: 'center', justifyContent: 'center' },
   sniffBadge: {
     position: 'absolute', top: 10, right: 16, minWidth: 16, height: 16,
     borderRadius: 8, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center',

@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import {
   ActivityIndicator,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -149,19 +148,19 @@ export default function CinemaHomeView({
     : cinemaHomePlaceholderAssets.hero;
 
   const heroCard = (
-    <Pressable
+    <SpringGlassPressable
       testID="cinema-home-hero"
       onPress={() => (featured ? onResume(featured) : onBrowser())}
+      scaleTo={0.97}
       accessibilityRole="button"
       accessibilityLabel={featured ? `继续观看 ${heroTitle} ${heroEpisode}` : '前往浏览器挑选影片'}
-      style={({ pressed }) => [
+      contentStyle={[
         styles.heroCard,
         {
           width: geometry.heroWidth,
           height: geometry.heroHeight,
           borderRadius: geometry.heroRadius,
         },
-        pressed && styles.pressed,
       ]}
     >
       <Image
@@ -247,7 +246,7 @@ export default function CinemaHomeView({
           </View>
         ) : null}
       </View>
-    </Pressable>
+    </SpringGlassPressable>
   );
 
   const actionCard = (
@@ -257,20 +256,20 @@ export default function CinemaHomeView({
     subtitle: string,
     onPress: () => void,
   ) => (
-    <Pressable
+    <SpringGlassPressable
       testID={testID}
       onPress={onPress}
+      scaleTo={0.95}
       accessibilityRole="button"
       accessibilityLabel={`${title}，${subtitle}`}
-      style={({ pressed }) => [
+      style={geometry.landscape ? undefined : styles.actionCardFlex}
+      contentStyle={[
         styles.actionCard,
         {
           height: geometry.actionCardHeight,
           backgroundColor: palette.cardBg,
           borderColor: palette.cardBorder,
-          flex: geometry.landscape ? undefined : 1,
         },
-        pressed && styles.pressed,
       ]}
     >
       <View style={styles.actionIconWrap}>
@@ -293,7 +292,7 @@ export default function CinemaHomeView({
         </View>
         <SemanticIcon name="chevronRight" size={14} color={palette.iconMuted} />
       </View>
-    </Pressable>
+    </SpringGlassPressable>
   );
 
   const actionCards = (
@@ -347,18 +346,19 @@ export default function CinemaHomeView({
           <Text style={[cinemaHomeType.sectionTitle, font('700'), { color: palette.primaryText }]}>
             观看历史
           </Text>
-          <Pressable
+          <SpringGlassPressable
             testID="cinema-home-history-all"
             onPress={onHistory}
+            scaleTo={0.93}
             accessibilityRole="button"
             accessibilityLabel="查看全部观看历史"
-            style={({ pressed }) => [styles.sectionLink, pressed && styles.pressed]}
+            contentStyle={styles.sectionLink}
           >
             <Text style={[cinemaHomeType.sectionAction, font('500'), { color: palette.secondaryText }]}>
               全部
             </Text>
             <SemanticIcon name="chevronRight" size={12} color={palette.iconMuted} />
-          </Pressable>
+          </SpringGlassPressable>
         </View>
 
         {status === 'loading' ? (
@@ -399,16 +399,16 @@ export default function CinemaHomeView({
               const tileStatus = historyTileStatus(item, tileTitle);
               const ratio = progressRatio(item);
               return (
-                <Pressable
+                <SpringGlassPressable
                   key={item.id}
                   testID={`cinema-home-history-item-${idx}`}
                   onPress={() => onResume(item)}
+                  scaleTo={0.94}
                   accessibilityRole="button"
                   accessibilityLabel={`${tileTitle} ${tileStatus}`}
-                  style={({ pressed }) => [
+                  contentStyle={[
                     styles.historyTile,
                     { width: geometry.historyWidth },
-                    pressed && styles.pressed,
                   ]}
                 >
                   <View
@@ -461,7 +461,7 @@ export default function CinemaHomeView({
                   >
                     {tileStatus}
                   </Text>
-                </Pressable>
+                </SpringGlassPressable>
               );
             })}
           </View>
@@ -521,7 +521,7 @@ export default function CinemaHomeView({
 
 const styles = StyleSheet.create({
   screen: { flex: 1, position: 'relative' },
-  pressed: { opacity: 0.78 },
+  actionCardFlex: { flex: 1 },
   header: {
     flexDirection: 'row',
     alignItems: 'center',

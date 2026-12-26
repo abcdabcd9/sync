@@ -1,5 +1,5 @@
-import React, { type ReactNode } from 'react';
-import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
+import React, { useLayoutEffect, useState, type ReactNode } from 'react';
+import { Animated, Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 
 export interface PlaybackSpeedButtonProps {
   children?: ReactNode;
@@ -14,10 +14,51 @@ export interface PlaybackSpeedButtonProps {
   onActivate?: () => void;
 }
 
+interface SpringController {
+  animate: (toValue: number) => void;
+}
+
+function bindController(ctrl: SpringController, fn: (toValue: number) => void) {
+  ctrl.animate = fn;
+}
+
+function SpringSpeedContent({
+  controller,
+  children,
+}: {
+  controller: SpringController;
+  children?: ReactNode;
+}) {
+  const [scaleAnim] = useState(() => new Animated.Value(1));
+  useLayoutEffect(() => {
+    bindController(controller, (toValue: number) => {
+      Animated.spring(scaleAnim, {
+        toValue,
+        ...(toValue < 1
+          ? { damping: 16, stiffness: 280, mass: 0.78 }
+          : { damping: 13, stiffness: 240, mass: 0.8 }),
+        useNativeDriver: true,
+      }).start();
+    });
+  }, [controller, scaleAnim]);
+
+  return (
+    <Animated.View
+      style={{
+        alignItems: 'center',
+        justifyContent: 'center',
+        transform: [{ scale: scaleAnim }],
+      }}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
 /**
  * 统一倍速交互按钮（普通模式 + 全屏模式共用）。
  * 使用 View Responder 明确区分「正常松手（release）」与「系统中断（terminate）」，
- * 避免长按 2× 被系统打断时误触发短按切换。
+ * 避免长按 2× 被系统打断时误触发短按切换，同时附带原生弹簧按压回弹手感。
  */
 export default function PlaybackSpeedButton({
   children,
@@ -30,6 +71,8 @@ export default function PlaybackSpeedButton({
   onSpeedPressCancel,
   onActivate,
 }: PlaybackSpeedButtonProps) {
+  const controller: SpringController = { animate: () => {} };
+
   const triggerActivate = () => {
     if (onActivate) {
       onActivate();
@@ -71,12 +114,25 @@ export default function PlaybackSpeedButton({
       }}
       onStartShouldSetResponder={() => true}
       onResponderTerminationRequest={() => true}
-      onResponderGrant={() => onSpeedPressIn()}
-      onResponderRelease={() => onSpeedPressOut()}
-      onResponderTerminate={() => onSpeedPressCancel()}
+      onResponderGrant={() => {
+        controller.animate(0.88);
+        onSpeedPressIn();
+      }}
+      onResponderRelease={() => {
+        controller.animate(1);
+        onSpeedPressOut();
+      }}
+      onResponderTerminate={() => {
+        controller.animate(1);
+        onSpeedPressCancel();
+      }}
       {...webProps}
     >
-      {children}
+      {Animated ? (
+        <SpringSpeedContent controller={controller}>{children}</SpringSpeedContent>
+      ) : (
+        children
+      )}
     </View>
   );
 }

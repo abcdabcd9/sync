@@ -1,7 +1,6 @@
 import React from 'react';
 import {
   Image,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -10,6 +9,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import SemanticIcon from '../ui/SemanticIcon';
+import SpringGlassPressable from '../ui/SpringGlassPressable';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
 import { useSharedTypography } from '../ui/sharedTypography';
 import {
@@ -121,16 +121,13 @@ export default function SyncHomeView({
   const partnerSubtitle = partnerBound ? '查看聊天与互动' : '绑定你的专属搭子';
 
   const partnerCard = (
-    <Pressable
+    <SpringGlassPressable
       testID="sync-home-partner-card"
       onPress={onPressPartner}
+      scaleTo={0.97}
       accessibilityRole="button"
       accessibilityLabel={`${partnerTitle}，${partnerSubtitle}`}
-      style={({ pressed }) => [
-        styles.partnerCard,
-        { backgroundColor: palette.cardBg },
-        pressed && styles.pressed,
-      ]}
+      contentStyle={[styles.partnerCard, { backgroundColor: palette.cardBg }]}
     >
       <View style={styles.partnerTopRow}>
         <View style={styles.avatarPair}>
@@ -189,23 +186,24 @@ export default function SyncHomeView({
       >
         {partnerFooterText}
       </Text>
-    </Pressable>
+    </SpringGlassPressable>
   );
 
   const renderEntryCard = (item: QuickEntrySpec) => (
-    <Pressable
+    <SpringGlassPressable
       key={item.id}
       testID={`sync-home-entry-${item.id}`}
       onPress={item.onPress}
+      scaleTo={0.95}
       accessibilityRole="button"
       accessibilityLabel={`${item.title}，${item.description}，${item.actionLabel}`}
-      style={({ pressed }) => [
+      style={styles.entryFlex}
+      contentStyle={[
         styles.entryCard,
         {
           height: geo.entryHeight,
           backgroundColor: palette.cardBg,
         },
-        pressed && styles.pressed,
       ]}
     >
       <View>
@@ -237,7 +235,7 @@ export default function SyncHomeView({
         </Text>
         <SemanticIcon name="chevronRight" size={12} color={palette.chevron} />
       </View>
-    </Pressable>
+    </SpringGlassPressable>
   );
 
   const quickEntriesGrid = (
@@ -254,16 +252,13 @@ export default function SyncHomeView({
   );
 
   const recentActivityCard = (
-    <Pressable
+    <SpringGlassPressable
       testID="sync-home-recent-card"
       onPress={onPressRecentActivity}
+      scaleTo={0.97}
       accessibilityRole="button"
       accessibilityLabel={`观看历史，${recentActivitySubtitle}`}
-      style={({ pressed }) => [
-        styles.recentCard,
-        { backgroundColor: palette.cardBg },
-        pressed && styles.pressed,
-      ]}
+      contentStyle={[styles.recentCard, { backgroundColor: palette.cardBg }]}
     >
       <View style={styles.recentTextCol}>
         <Text
@@ -280,7 +275,7 @@ export default function SyncHomeView({
         </Text>
       </View>
       <SemanticIcon name="chevronRight" size={14} color={palette.chevron} />
-    </Pressable>
+    </SpringGlassPressable>
   );
 
   return (
@@ -392,7 +387,7 @@ export default function SyncHomeView({
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  pressed: { opacity: 0.78 },
+  entryFlex: { flex: 1 },
   brandHeader: {
     gap: 6,
     marginBottom: 22,

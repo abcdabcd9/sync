@@ -3,7 +3,7 @@ import type { PressableProps, StyleProp, ViewStyle } from 'react-native';
 import { useState } from 'react';
 import { Animated, Pressable, StyleSheet } from 'react-native';
 import { useAppTheme } from '../../context/ThemeContext';
-import { DURATION, SCALE } from '../../constants/motion';
+import { SPRING } from '../../constants/motion';
 import { haptic } from '../../constants/haptics';
 
 // 苹果风卡片：圆角 + 液态玻璃背景 + 按压缩放 + 触感
@@ -33,15 +33,15 @@ export default function AppleCard({
   const [scale] = useState(() => new Animated.Value(1));
 
   const animateTo = (to: number) => {
-    Animated.timing(scale, {
+    Animated.spring(scale, {
       toValue: to,
-      duration: DURATION.instant,
+      ...(to < 1 ? { damping: 16, stiffness: 280, mass: 0.78 } : SPRING.snap),
       useNativeDriver: true,
     }).start();
   };
 
-  const handlePressIn = () => animateTo(SCALE.pressIn);
-  const handlePressOut = () => animateTo(SCALE.pressOut);
+  const handlePressIn = () => animateTo(0.96);
+  const handlePressOut = () => animateTo(1);
 
   const handlePress: NonNullable<PressableProps['onPress']> = (e) => {
     if (hapticOnPress && haptic[hapticOnPress]) haptic[hapticOnPress]();

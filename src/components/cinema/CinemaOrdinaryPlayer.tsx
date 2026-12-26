@@ -2,7 +2,6 @@ import React, { type ComponentRef, type ReactNode, type RefObject } from 'react'
 import {
   Animated,
   Image,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -18,6 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import EpisodeChip from '../ui/EpisodeChip';
 import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
+import SpringGlassPressable from '../ui/SpringGlassPressable';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
 import { glassControlColors, glassControlType, typeStyle } from '../ui/glassControls';
 import { useSharedTypography } from '../ui/sharedTypography';
@@ -256,11 +256,11 @@ export default function CinemaOrdinaryPlayer({
   // ── 1. 顶部栏（最小化 / 放映厅 / 邀请好友） ──
   const headerBlock = (
     <View style={styles.header} testID="ordinary-header">
-      <Pressable onPress={onMinimize} accessibilityRole="button" accessibilityLabel="最小化">
+      <SpringGlassPressable onPress={onMinimize} scaleTo={0.88} accessibilityRole="button" accessibilityLabel="最小化">
         <GlassSurface dark={isDark} radius={25} blurTarget={blurTarget} style={styles.headerBtn}>
           <SemanticIcon name="chevronDown" size={22} color={palette.primaryText} />
         </GlassSurface>
-      </Pressable>
+      </SpringGlassPressable>
       <Text
         style={[
           typeStyle(glassControlType.headerTitle),
@@ -270,11 +270,11 @@ export default function CinemaOrdinaryPlayer({
       >
         放映厅
       </Text>
-      <Pressable onPress={onInvite} accessibilityRole="button" accessibilityLabel="邀请好友">
+      <SpringGlassPressable onPress={onInvite} scaleTo={0.88} accessibilityRole="button" accessibilityLabel="邀请好友">
         <GlassSurface dark={isDark} radius={25} blurTarget={blurTarget} style={styles.headerBtn}>
           <SemanticIcon name="invitePerson" size={22} color={palette.primaryText} />
         </GlassSurface>
-      </Pressable>
+      </SpringGlassPressable>
     </View>
   );
 
@@ -582,20 +582,17 @@ export default function CinemaOrdinaryPlayer({
             {roomSubtitle}
           </Text>
         </View>
-        <Pressable
+        <SpringGlassPressable
           onPress={onResync}
+          scaleTo={0.92}
           accessibilityRole="button"
           accessibilityLabel="重新同步"
-          style={({ pressed }) => [
-            styles.resyncBtn,
-            { backgroundColor: surface.resyncBg },
-            pressed && styles.pressed,
-          ]}
+          contentStyle={[styles.resyncBtn, { backgroundColor: surface.resyncBg }]}
         >
           <Text style={[typeStyle(glassControlType.resyncLabel), type('500'), { color: palette.primaryText }]}>
             重新同步
           </Text>
-        </Pressable>
+        </SpringGlassPressable>
       </View>
 
       <View style={[styles.roomDivider, { backgroundColor: surface.divider }]} />
@@ -629,17 +626,18 @@ export default function CinemaOrdinaryPlayer({
         <Text style={[typeStyle(glassControlType.sectionTitle), type('700'), { color: palette.primaryText }]}>
           选集
         </Text>
-        <Pressable
+        <SpringGlassPressable
           onPress={onOpenAllEpisodes}
+          scaleTo={0.93}
           accessibilityRole="button"
           accessibilityLabel="全部选集"
-          style={({ pressed }) => [styles.allEpisodesLink, pressed && styles.pressed]}
+          contentStyle={styles.allEpisodesLink}
         >
           <Text style={[typeStyle(glassControlType.sectionLink), type('500'), { color: palette.secondaryText }]}>
             全部选集
           </Text>
           <SemanticIcon name="chevronRight" size={11} color={palette.secondaryText} />
-        </Pressable>
+        </SpringGlassPressable>
       </View>
 
       {episodes.length === 0 ? (
@@ -704,17 +702,19 @@ export default function CinemaOrdinaryPlayer({
           { width: toolbarWidth, height: geo.toolbarHeight },
         ]}
       >
-        <Pressable
+        <SpringGlassPressable
           onPress={onChangeMedia}
+          scaleTo={0.86}
           accessibilityRole="button"
           accessibilityLabel="换片"
-          style={({ pressed }) => [styles.toolbarItem, pressed && styles.pressed]}
+          style={styles.toolbarFlex}
+          contentStyle={styles.toolbarItem}
         >
           <SemanticIcon name="cinema" size={21} color={palette.primaryText} />
           <Text style={[typeStyle(glassControlType.playbackActionLabel), type('500'), { color: palette.primaryText }]}>
             换片
           </Text>
-        </Pressable>
+        </SpringGlassPressable>
 
         <PlaybackSpeedButton
           testID="ordinary-speed-btn"
@@ -741,24 +741,28 @@ export default function CinemaOrdinaryPlayer({
           </Text>
         </PlaybackSpeedButton>
 
-        <Pressable
+        <SpringGlassPressable
           onPress={onEnterFullscreen}
+          scaleTo={0.86}
           accessibilityRole="button"
           accessibilityLabel="全屏"
-          style={({ pressed }) => [styles.toolbarItem, pressed && styles.pressed]}
+          style={styles.toolbarFlex}
+          contentStyle={styles.toolbarItem}
         >
           <SemanticIcon name="viewfinder" size={21} color={palette.primaryText} />
           <Text style={[typeStyle(glassControlType.playbackActionLabel), type('500'), { color: palette.primaryText }]}>
             全屏
           </Text>
-        </Pressable>
+        </SpringGlassPressable>
 
-        <Pressable
+        <SpringGlassPressable
           onPress={onOpenMore}
+          scaleTo={0.86}
           accessibilityRole="button"
           accessibilityLabel="更多"
           accessibilityState={{ expanded: !!moreMenu?.visible }}
-          style={({ pressed }) => [styles.toolbarItem, pressed && styles.pressed]}
+          style={styles.toolbarFlex}
+          contentStyle={styles.toolbarItem}
         >
           <SemanticIcon
             name="ellipsisCircle"
@@ -774,7 +778,7 @@ export default function CinemaOrdinaryPlayer({
           >
             更多
           </Text>
-        </Pressable>
+        </SpringGlassPressable>
       </GlassSurface>
     </View>
   );
@@ -851,7 +855,7 @@ export default function CinemaOrdinaryPlayer({
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  pressed: { opacity: 0.7 },
+  toolbarFlex: { flex: 1 },
   header: {
     height: HEADER_BAR_HEIGHT,
     flexDirection: 'row',

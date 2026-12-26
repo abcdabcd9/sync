@@ -2,7 +2,6 @@ import React from 'react';
 import {
   ActivityIndicator,
   Image,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -14,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
+import SpringGlassPressable from '../ui/SpringGlassPressable';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
 import { useSharedTypography } from '../ui/sharedTypography';
 import {
@@ -110,16 +110,13 @@ export default function ProfileMainView({
       </Text>
 
       {/* 封面 Banner（支持自定义背景图，点击可更换；未设置时展示默认渐变） */}
-      <Pressable
+      <SpringGlassPressable
         onPress={onEditCover}
         disabled={!onEditCover}
+        scaleTo={0.98}
         accessibilityRole="button"
         accessibilityLabel="更换个人主页背景图片"
-        style={({ pressed }) => [
-          styles.coverWrap,
-          { height: geo.coverHeight },
-          pressed && onEditCover && styles.pressed,
-        ]}
+        contentStyle={[styles.coverWrap, { height: geo.coverHeight }]}
       >
         <LinearGradient
           colors={[...palette.coverGradient]}
@@ -131,19 +128,16 @@ export default function ProfileMainView({
         {coverUrl ? (
           <Image source={{ uri: coverUrl }} resizeMode="cover" style={StyleSheet.absoluteFill} />
         ) : null}
-      </Pressable>
+      </SpringGlassPressable>
 
       {/* 重叠头像 + 右侧 Liquid Glass「编辑资料」胶囊按钮 */}
       <View style={styles.identityBar}>
-        <Pressable
+        <SpringGlassPressable
           onPress={onEditProfile}
+          scaleTo={0.92}
           accessibilityRole="button"
           accessibilityLabel={isSignedIn ? '查看或编辑个人资料' : '登录云端账号'}
-          style={({ pressed }) => [
-            styles.avatarCircle,
-            { backgroundColor: palette.avatarBg },
-            pressed && styles.pressed,
-          ]}
+          contentStyle={[styles.avatarCircle, { backgroundColor: palette.avatarBg }]}
         >
           {loadingProfile ? (
             <ActivityIndicator color={palette.avatarText} />
@@ -154,20 +148,21 @@ export default function ProfileMainView({
               {avatarChar}
             </Text>
           )}
-        </Pressable>
+        </SpringGlassPressable>
 
-        <Pressable
+        <SpringGlassPressable
           onPress={onEditProfile}
+          scaleTo={0.92}
           accessibilityRole="button"
           accessibilityLabel={isSignedIn ? '编辑资料' : '连接账号'}
-          style={({ pressed }) => [styles.editBtnWrap, pressed && styles.pressed]}
+          style={styles.editBtnWrap}
         >
           <GlassSurface dark={dark} radius={19} style={styles.editGlassBtn}>
             <Text style={[styles.editBtnText, font('500'), { color: palette.accent }]}>
               {isSignedIn ? '编辑资料' : '登录账号'}
             </Text>
           </GlassSurface>
-        </Pressable>
+        </SpringGlassPressable>
       </View>
 
       {/* 昵称 / Sync ID / 个人签名 */}
@@ -194,11 +189,13 @@ export default function ProfileMainView({
 
       {/* 三项统计胶囊（好友 / 观影记录 / 收藏） */}
       <View style={[styles.statsPill, { backgroundColor: palette.cardBg }]}>
-        <Pressable
+        <SpringGlassPressable
           onPress={onOpenFriends}
+          scaleTo={0.91}
           accessibilityRole="button"
           accessibilityLabel={`好友 ${friendsCount}`}
-          style={({ pressed }) => [styles.statCell, pressed && styles.pressed]}
+          style={styles.statCellFlex}
+          contentStyle={styles.statCell}
         >
           <Text style={[profileType.statValue, font('700'), { color: palette.primaryText }]}>
             {friendsCount}
@@ -206,13 +203,15 @@ export default function ProfileMainView({
           <Text style={[profileType.statLabel, font('400'), { color: palette.secondaryText }]}>
             好友
           </Text>
-        </Pressable>
+        </SpringGlassPressable>
 
-        <Pressable
+        <SpringGlassPressable
           onPress={onOpenWatchHistory}
+          scaleTo={0.91}
           accessibilityRole="button"
           accessibilityLabel={`观影记录 ${watchHistoryCount}`}
-          style={({ pressed }) => [styles.statCell, pressed && styles.pressed]}
+          style={styles.statCellFlex}
+          contentStyle={styles.statCell}
         >
           <Text style={[profileType.statValue, font('700'), { color: palette.primaryText }]}>
             {watchHistoryCount}
@@ -220,13 +219,15 @@ export default function ProfileMainView({
           <Text style={[profileType.statLabel, font('400'), { color: palette.secondaryText }]}>
             观影记录
           </Text>
-        </Pressable>
+        </SpringGlassPressable>
 
-        <Pressable
+        <SpringGlassPressable
           onPress={onOpenFavorites}
+          scaleTo={0.91}
           accessibilityRole="button"
           accessibilityLabel={`收藏 ${favoritesCount}`}
-          style={({ pressed }) => [styles.statCell, pressed && styles.pressed]}
+          style={styles.statCellFlex}
+          contentStyle={styles.statCell}
         >
           <Text style={[profileType.statValue, font('700'), { color: palette.primaryText }]}>
             {favoritesCount}
@@ -234,19 +235,16 @@ export default function ProfileMainView({
           <Text style={[profileType.statLabel, font('400'), { color: palette.secondaryText }]}>
             收藏
           </Text>
-        </Pressable>
+        </SpringGlassPressable>
       </View>
 
       {/* 搭子空间卡片 */}
-      <Pressable
+      <SpringGlassPressable
         onPress={onOpenPartnerSpace}
+        scaleTo={0.97}
         accessibilityRole="button"
         accessibilityLabel={`搭子空间，${partnerSubtitle}`}
-        style={({ pressed }) => [
-          styles.partnerCard,
-          { backgroundColor: palette.cardBg },
-          pressed && styles.pressed,
-        ]}
+        contentStyle={[styles.partnerCard, { backgroundColor: palette.cardBg }]}
       >
         <View style={styles.partnerAvatars}>
           <View style={[styles.partnerDot, { backgroundColor: palette.partnerMeBg }]}>
@@ -278,7 +276,7 @@ export default function ProfileMainView({
           </Text>
         </View>
         <SemanticIcon name="chevronRight" size={14} color={palette.secondaryText} />
-      </Pressable>
+      </SpringGlassPressable>
     </View>
   );
 
@@ -296,15 +294,13 @@ export default function ProfileMainView({
         我的空间
       </Text>
       <View style={styles.tileGrid}>
-        <Pressable
+        <SpringGlassPressable
           onPress={onOpenMoments}
+          scaleTo={0.95}
           accessibilityRole="button"
           accessibilityLabel="我的动态，记录与分享日常"
-          style={({ pressed }) => [
-            styles.tileCard,
-            { backgroundColor: palette.cardBg },
-            pressed && styles.pressed,
-          ]}
+          style={styles.tileWrap}
+          contentStyle={[styles.tileCardFull, { backgroundColor: palette.cardBg }]}
         >
           <Text numberOfLines={1} style={[profileType.tileTitle, font('500'), { color: palette.primaryText }]}>
             我的动态
@@ -315,17 +311,15 @@ export default function ProfileMainView({
           >
             记录与分享日常
           </Text>
-        </Pressable>
+        </SpringGlassPressable>
 
-        <Pressable
+        <SpringGlassPressable
           onPress={onOpenFavorites}
+          scaleTo={0.95}
           accessibilityRole="button"
           accessibilityLabel="我的收藏，收藏的聊天内容"
-          style={({ pressed }) => [
-            styles.tileCard,
-            { backgroundColor: palette.cardBg },
-            pressed && styles.pressed,
-          ]}
+          style={styles.tileWrap}
+          contentStyle={[styles.tileCardFull, { backgroundColor: palette.cardBg }]}
         >
           <Text numberOfLines={1} style={[profileType.tileTitle, font('500'), { color: palette.primaryText }]}>
             我的收藏
@@ -336,17 +330,15 @@ export default function ProfileMainView({
           >
             收藏的聊天内容
           </Text>
-        </Pressable>
+        </SpringGlassPressable>
 
-        <Pressable
+        <SpringGlassPressable
           onPress={onOpenWatchHistory}
+          scaleTo={0.95}
           accessibilityRole="button"
           accessibilityLabel="观影记录，查看历史与进度"
-          style={({ pressed }) => [
-            styles.tileCard,
-            { backgroundColor: palette.cardBg },
-            pressed && styles.pressed,
-          ]}
+          style={styles.tileWrap}
+          contentStyle={[styles.tileCardFull, { backgroundColor: palette.cardBg }]}
         >
           <Text numberOfLines={1} style={[profileType.tileTitle, font('500'), { color: palette.primaryText }]}>
             观影记录
@@ -357,17 +349,15 @@ export default function ProfileMainView({
           >
             查看历史与进度
           </Text>
-        </Pressable>
+        </SpringGlassPressable>
 
-        <Pressable
+        <SpringGlassPressable
           onPress={onOpenHealth}
+          scaleTo={0.95}
           accessibilityRole="button"
           accessibilityLabel="健康记录，查看每日健康打卡"
-          style={({ pressed }) => [
-            styles.tileCard,
-            { backgroundColor: palette.cardBg },
-            pressed && styles.pressed,
-          ]}
+          style={styles.tileWrap}
+          contentStyle={[styles.tileCardFull, { backgroundColor: palette.cardBg }]}
         >
           <Text numberOfLines={1} style={[profileType.tileTitle, font('500'), { color: palette.primaryText }]}>
             健康记录
@@ -378,7 +368,7 @@ export default function ProfileMainView({
           >
             查看每日健康打卡
           </Text>
-        </Pressable>
+        </SpringGlassPressable>
       </View>
 
       {/* 账户与应用 2 列 */}
@@ -393,15 +383,13 @@ export default function ProfileMainView({
         账户与应用
       </Text>
       <View style={styles.tileGrid}>
-        <Pressable
+        <SpringGlassPressable
           onPress={onOpenFriends}
+          scaleTo={0.95}
           accessibilityRole="button"
           accessibilityLabel="我的好友，查看与管理好友"
-          style={({ pressed }) => [
-            styles.tileCard,
-            { backgroundColor: palette.cardBg },
-            pressed && styles.pressed,
-          ]}
+          style={styles.tileWrap}
+          contentStyle={[styles.tileCardFull, { backgroundColor: palette.cardBg }]}
         >
           <Text numberOfLines={1} style={[profileType.tileTitle, font('500'), { color: palette.primaryText }]}>
             我的好友
@@ -412,17 +400,15 @@ export default function ProfileMainView({
           >
             查看与管理好友
           </Text>
-        </Pressable>
+        </SpringGlassPressable>
 
-        <Pressable
+        <SpringGlassPressable
           onPress={onOpenSettings}
+          scaleTo={0.95}
           accessibilityRole="button"
           accessibilityLabel="全部设置，管理账户与应用"
-          style={({ pressed }) => [
-            styles.tileCard,
-            { backgroundColor: palette.cardBg },
-            pressed && styles.pressed,
-          ]}
+          style={styles.tileWrap}
+          contentStyle={[styles.tileCardFull, { backgroundColor: palette.cardBg }]}
         >
           <Text numberOfLines={1} style={[profileType.tileTitle, font('500'), { color: palette.primaryText }]}>
             全部设置
@@ -433,7 +419,7 @@ export default function ProfileMainView({
           >
             管理账户与应用
           </Text>
-        </Pressable>
+        </SpringGlassPressable>
       </View>
 
       <View style={styles.brandFooter}>
@@ -549,8 +535,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
-  statCell: {
+  statCellFlex: {
     flex: 1,
+  },
+  statCell: {
+    width: '100%',
+    height: '100%',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 2,
@@ -603,9 +593,12 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 12,
   },
-  tileCard: {
+  tileWrap: {
     flexBasis: '47%',
     flexGrow: 1,
+  },
+  tileCardFull: {
+    width: '100%',
     minHeight: 82,
     borderRadius: 16,
     paddingHorizontal: 14,
@@ -619,5 +612,4 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginTop: 28,
   },
-  pressed: { opacity: 0.72 },
 });

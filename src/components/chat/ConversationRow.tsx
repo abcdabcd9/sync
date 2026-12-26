@@ -1,7 +1,6 @@
 import type { FriendProfile } from '../../hooks/chat/useChatList';
 import React from 'react';
 import {
-  Pressable,
   StyleSheet,
   Text,
   View,
@@ -9,6 +8,7 @@ import {
 } from 'react-native';
 import { useAppTheme } from '../../context/ThemeContext';
 import SemanticIcon from '../ui/SemanticIcon';
+import SpringGlassPressable from '../ui/SpringGlassPressable';
 import { useSharedTypography } from '../ui/sharedTypography';
 import ChatAvatar from './ChatAvatar';
 import { chatColors, chatType, formatConversationTime } from './chatDesign';
@@ -58,17 +58,15 @@ export default function ConversationRow({
       : 'transparent';
 
   return (
-    <Pressable
+    <SpringGlassPressable
       onPress={onPress}
       onLongPress={onLongPress}
       delayLongPress={250}
+      scaleTo={0.97}
       accessibilityRole="button"
       accessibilityLabel={`${displayName}${unreadNum > 0 ? `，${unreadNum} 条未读` : ''}`}
-      style={({ pressed }) => [
-        styles.row,
-        { backgroundColor: rowBg },
-        pressed && styles.pressed,
-      ]}
+      style={{ backgroundColor: rowBg }}
+      contentStyle={styles.row}
     >
       <View style={styles.avatarWrap}>
         <ChatAvatar
@@ -126,7 +124,7 @@ export default function ConversationRow({
           </View>
         </View>
       </View>
-    </Pressable>
+    </SpringGlassPressable>
   );
 }
 
@@ -136,7 +134,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 20,
   },
-  pressed: { opacity: 0.7 },
   avatarWrap: {
     paddingVertical: 13,
     paddingRight: 14,

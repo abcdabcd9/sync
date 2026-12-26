@@ -1,7 +1,6 @@
 import React, { type ComponentRef, type RefObject } from 'react';
 import {
   Platform,
-  Pressable,
   StyleSheet,
   Text,
   View,
@@ -10,6 +9,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
+import SpringGlassPressable from '../ui/SpringGlassPressable';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
 import type { SemanticIconName } from '../ui/semanticIcons';
 import { useSharedTypography } from '../ui/sharedTypography';
@@ -60,17 +60,17 @@ export default function CinemaHomeDock({
             const color = item.selected ? palette.dockSelectedText : palette.dockText;
             const badgeCount = item.unread && item.unread > 0 ? item.unread : 0;
             return (
-              <Pressable
+              <SpringGlassPressable
                 key={item.key}
                 onPress={item.onPress}
                 onLongPress={item.onOpenSpace}
+                scaleTo={0.9}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: item.selected }}
                 accessibilityHint={item.onOpenSpace ? '长按打开空间' : undefined}
-                style={({ pressed }) => [
+                contentStyle={[
                   styles.tabletItem,
                   item.selected && { backgroundColor: palette.dockSelectedPill },
-                  pressed && styles.pressed,
                 ]}
               >
                 <Text style={[styles.tabletLabel, type(item.selected ? '600' : '500'), { color }]}>
@@ -83,7 +83,7 @@ export default function CinemaHomeDock({
                     </Text>
                   </View>
                 )}
-              </Pressable>
+              </SpringGlassPressable>
             );
           })}
         </GlassSurface>
@@ -103,17 +103,18 @@ export default function CinemaHomeDock({
           const color = item.selected ? palette.dockSelectedText : palette.dockText;
           const badgeCount = item.unread && item.unread > 0 ? item.unread : 0;
           return (
-            <Pressable
+            <SpringGlassPressable
               key={item.key}
               onPress={item.onPress}
               onLongPress={item.onOpenSpace}
+              scaleTo={0.88}
               accessibilityRole="tab"
               accessibilityState={{ selected: item.selected }}
               accessibilityHint={item.onOpenSpace ? '长按打开空间' : undefined}
-              style={({ pressed }) => [
+              style={styles.phoneItemFlex}
+              contentStyle={[
                 styles.phoneItem,
                 item.selected && { backgroundColor: palette.dockSelectedPill },
-                pressed && styles.pressed,
               ]}
             >
               <View style={styles.iconBox}>
@@ -129,7 +130,7 @@ export default function CinemaHomeDock({
               <Text style={[styles.phoneLabel, type(item.selected ? '600' : '500'), { color }]}>
                 {item.label}
               </Text>
-            </Pressable>
+            </SpringGlassPressable>
           );
         })}
       </GlassSurface>
@@ -138,7 +139,7 @@ export default function CinemaHomeDock({
 }
 
 const styles = StyleSheet.create({
-  pressed: { opacity: 0.65 },
+  phoneItemFlex: { flex: 1 },
   tabletHost: {
     position: 'absolute',
     left: 0,

@@ -81,6 +81,7 @@ function loadFullscreenControls() {
     './EpisodeDrawer': { formatEpisodeChipLabel: (label, index) => label || String(index + 1) },
     '../ui/GlassSurface': { default: passthrough('GlassSurface') },
     '../ui/SemanticIcon': { default: passthrough('SemanticIcon') },
+    '../ui/SpringGlassPressable': { default: passthrough('SpringGlassPressable') },
     '../ui/glassControls': {
       glassControlColors: { dark: {}, light: {} }, glassControlType: {}, typeStyle: () => ({}),
     },

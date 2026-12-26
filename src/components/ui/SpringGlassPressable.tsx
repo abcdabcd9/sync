@@ -2,8 +2,11 @@ import React, { useState, type ReactNode } from 'react';
 import {
   Animated,
   Pressable,
+  type AccessibilityActionEvent,
+  type AccessibilityActionInfo,
   type AccessibilityRole,
   type AccessibilityState,
+  type GestureResponderEvent,
   type Insets,
   type StyleProp,
   type ViewStyle,
@@ -12,45 +15,76 @@ import { useReduceMotionPreference } from './GlassSurface';
 
 export interface SpringGlassPressableProps {
   children: ReactNode;
-  onPress?: () => void;
+  onPress?: (event: GestureResponderEvent) => void;
+  onLongPress?: (event: GestureResponderEvent) => void;
+  onPressIn?: (event: GestureResponderEvent) => void;
+  onPressOut?: (event: GestureResponderEvent) => void;
+  delayLongPress?: number;
   disabled?: boolean;
+  /** 按下缩放目标：小按钮/图标推荐 0.88~0.90，卡片/宽行推荐 0.96 */
   scaleTo?: number;
+  /** 按下时轻微降低不透明度，设为 1 可禁用透明变化 */
+  activeOpacity?: number;
   style?: StyleProp<ViewStyle>;
+  contentStyle?: StyleProp<ViewStyle>;
   testID?: string;
   hitSlop?: number | Insets;
   accessibilityRole?: AccessibilityRole;
   accessibilityLabel?: string;
   accessibilityHint?: string;
   accessibilityState?: AccessibilityState;
+  accessibilityActions?: readonly AccessibilityActionInfo[];
+  onAccessibilityAction?: (event: AccessibilityActionEvent) => void;
 }
 
 /**
- * 悬浮玻璃按钮统一弹簧按压反馈：
- * - 按下时轻量缩放回弹（scale 0.88 → 1.0）+ 微压低透明度，iOS/Android 全平台一致有感；
+ * 全局统一弹簧按压反馈容器（对齐 FloatingPlayer 同款苹果弹簧手感）：
+ * - 按下时顺滑压缩（damping 16 / stiffness 280），松手时带轻快过冲回弹（damping 13 / stiffness 240）；
+ * - 纯 useNativeDriver 原生线程驱动，iOS/Android 全平台 60/120fps 零掉帧；
  * - 遵循系统「减弱动态效果」无障碍偏好，开启后自动降级为纯透明度反馈。
  */
 export default function SpringGlassPressable({
   children,
   onPress,
+  onLongPress,
+  onPressIn,
+  onPressOut,
+  delayLongPress,
   disabled = false,
-  scaleTo = 0.88,
+  scaleTo = 0.9,
+  activeOpacity = 0.88,
   style,
+  contentStyle,
   testID,
   hitSlop,
   accessibilityRole = 'button',
   accessibilityLabel,
   accessibilityHint,
   accessibilityState,
+  accessibilityActions,
+  onAccessibilityAction,
 }: SpringGlassPressableProps) {
   const reduceMotion = useReduceMotionPreference();
   const [scaleAnim] = useState(() => new Animated.Value(1));
 
-  const animateTo = (toValue: number) => {
+  const animateIn = () => {
     if (reduceMotion) return;
     Animated.spring(scaleAnim, {
-      toValue,
-      speed: 32,
-      bounciness: toValue === 1 ? 8 : 0,
+      toValue: scaleTo,
+      damping: 16,
+      stiffness: 280,
+      mass: 0.78,
+      useNativeDriver: true,
+    }).start();
+  };
+
+  const animateOut = () => {
+    if (reduceMotion) return;
+    Animated.spring(scaleAnim, {
+      toValue: 1,
+      damping: 13,
+      stiffness: 240,
+      mass: 0.8,
       useNativeDriver: true,
     }).start();
   };
@@ -60,23 +94,34 @@ export default function SpringGlassPressable({
       testID={testID}
       disabled={disabled}
       hitSlop={hitSlop}
+      delayLongPress={delayLongPress}
       onPress={disabled ? undefined : onPress}
-      onPressIn={() => {
-        if (!disabled) animateTo(scaleTo);
+      onLongPress={disabled ? undefined : onLongPress}
+      onPressIn={(event) => {
+        if (!disabled) animateIn();
+        onPressIn?.(event);
       }}
-      onPressOut={() => {
-        animateTo(1);
+      onPressOut={(event) => {
+        animateOut();
+        onPressOut?.(event);
       }}
       accessibilityRole={accessibilityRole}
       accessibilityLabel={accessibilityLabel}
       accessibilityHint={accessibilityHint}
       accessibilityState={accessibilityState ?? { disabled }}
+      accessibilityActions={accessibilityActions}
+      onAccessibilityAction={onAccessibilityAction}
       style={({ pressed }) => [
-        disabled ? { opacity: 0.42 } : pressed ? { opacity: 0.84 } : undefined,
+        disabled ? { opacity: 0.42 } : pressed && activeOpacity < 1 ? { opacity: activeOpacity } : undefined,
         style,
       ]}
     >
-      <Animated.View style={reduceMotion ? undefined : { transform: [{ scale: scaleAnim }] }}>
+      <Animated.View
+        style={[
+          contentStyle,
+          reduceMotion ? undefined : { transform: [{ scale: scaleAnim }] },
+        ]}
+      >
         {children}
       </Animated.View>
     </Pressable>

@@ -1,7 +1,6 @@
 import React, { useRef, useState, type ComponentRef, type RefObject } from 'react';
 import {
   Animated,
-  Pressable,
   StyleSheet,
   Text,
   View,
@@ -12,6 +11,7 @@ import type { VideoPlayer, VideoThumbnail } from 'expo-video';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
+import SpringGlassPressable from '../ui/SpringGlassPressable';
 import { glassControlColors, glassControlType, typeStyle } from '../ui/glassControls';
 import { useSharedTypography } from '../ui/sharedTypography';
 import { formatEpisodeChipLabel } from './EpisodeDrawer';
@@ -190,9 +190,10 @@ export default function CinemaFullscreenControls({
         ]}
       >
         <View style={styles.topLeft}>
-          <Pressable
+          <SpringGlassPressable
             onPress={onBack}
             onLongPress={onChangeMedia}
+            scaleTo={0.88}
             accessibilityRole="button"
             accessibilityLabel="退出全屏"
             accessibilityHint="长按返回浏览器换片"
@@ -200,12 +201,11 @@ export default function CinemaFullscreenControls({
             onAccessibilityAction={({ nativeEvent }) => {
               if (nativeEvent.actionName === 'changeMedia') onChangeMedia();
             }}
-            style={({ pressed }) => [pressed && styles.pressed]}
           >
             <GlassSurface dark radius={20} interactive={false} blurTarget={blurTarget} style={styles.circleBtn}>
               <SemanticIcon name="chevronBack" size={20} color="#f5f5f7" />
             </GlassSurface>
-          </Pressable>
+          </SpringGlassPressable>
 
           <View style={styles.titleBlock}>
             <View style={styles.titleRow}>
@@ -252,27 +252,29 @@ export default function CinemaFullscreenControls({
         </View>
 
         <GlassSurface dark radius={20} interactive={false} blurTarget={blurTarget} style={styles.headerActionsPill}>
-          <Pressable
+          <SpringGlassPressable
             onPress={onResync}
+            scaleTo={0.86}
             accessibilityRole="button"
             accessibilityLabel="重新同步"
-            style={({ pressed }) => [styles.pillIconBtn, pressed && styles.pressed]}
+            contentStyle={styles.pillIconBtn}
           >
             <SemanticIcon name="sync" size={20} color="#f5f5f7" />
-          </Pressable>
-          <Pressable
+          </SpringGlassPressable>
+          <SpringGlassPressable
             onPress={onOpenInvite}
+            scaleTo={0.86}
             accessibilityRole="button"
             accessibilityLabel="邀请好友"
             accessibilityState={{ expanded: invitePanelOpen }}
-            style={({ pressed }) => [styles.pillIconBtn, pressed && styles.pressed]}
+            contentStyle={styles.pillIconBtn}
           >
             <SemanticIcon
               name="invitePerson"
               size={20}
               color={invitePanelOpen ? '#409cff' : '#f5f5f7'}
             />
-          </Pressable>
+          </SpringGlassPressable>
         </GlassSurface>
       </View>
       )}
@@ -408,29 +410,31 @@ export default function CinemaFullscreenControls({
         <View style={styles.actionsRow}>
           <View style={styles.actionsLeft}>
             <GlassSurface dark radius={20} interactive={false} blurTarget={blurTarget} style={styles.playbackPill}>
-              <Pressable
+              <SpringGlassPressable
                 onPress={onTogglePlay}
+                scaleTo={0.86}
                 accessibilityRole="button"
                 accessibilityLabel={playing ? '暂停' : '播放'}
-                style={({ pressed }) => [styles.pillIconBtn, pressed && styles.pressed]}
+                contentStyle={styles.pillIconBtn}
               >
                 <SemanticIcon name={playing ? 'pause' : 'play'} size={19} color="#f5f5f7" />
-              </Pressable>
-              <Pressable
+              </SpringGlassPressable>
+              <SpringGlassPressable
                 onPress={onNextEpisode}
+                scaleTo={0.86}
                 accessibilityRole="button"
                 accessibilityLabel="下一集"
-                style={({ pressed }) => [styles.pillIconBtn, pressed && styles.pressed]}
+                contentStyle={styles.pillIconBtn}
               >
                 <SemanticIcon name="skipForward" size={19} color="#f5f5f7" />
-              </Pressable>
+              </SpringGlassPressable>
             </GlassSurface>
 
-            <Pressable
+            <SpringGlassPressable
               onPress={onOpenDanmakuInput}
+              scaleTo={0.95}
               accessibilityRole="button"
               accessibilityLabel="发送弹幕"
-              style={({ pressed }) => [pressed && styles.pressed]}
             >
               <GlassSurface
                 dark
@@ -450,7 +454,7 @@ export default function CinemaFullscreenControls({
                   发送弹幕
                 </Text>
               </GlassSurface>
-            </Pressable>
+            </SpringGlassPressable>
           </View>
 
           <View style={styles.actionsRight}>
@@ -472,45 +476,47 @@ export default function CinemaFullscreenControls({
                 />
               </PlaybackSpeedButton>
 
-              <Pressable
+              <SpringGlassPressable
                 onPress={onOpenEpisodes}
+                scaleTo={0.86}
                 accessibilityRole="button"
                 accessibilityLabel="全部选集"
                 accessibilityState={{ expanded: episodePanelOpen }}
-                style={({ pressed }) => [styles.pillIconBtn, pressed && styles.pressed]}
+                contentStyle={styles.pillIconBtn}
               >
                 <SemanticIcon
                   name="list"
                   size={20}
                   color={episodePanelOpen ? '#409cff' : '#f5f5f7'}
                 />
-              </Pressable>
+              </SpringGlassPressable>
 
-              <Pressable
+              <SpringGlassPressable
                 onPress={onOpenMore}
+                scaleTo={0.86}
                 accessibilityRole="button"
                 accessibilityLabel="更多设置"
                 accessibilityState={{ expanded: morePanelOpen }}
-                style={({ pressed }) => [styles.pillIconBtn, pressed && styles.pressed]}
+                contentStyle={styles.pillIconBtn}
               >
                 <SemanticIcon
                   name="ellipsis"
                   size={20}
                   color={morePanelOpen ? '#409cff' : '#f5f5f7'}
                 />
-              </Pressable>
+              </SpringGlassPressable>
             </GlassSurface>
 
-            <Pressable
+            <SpringGlassPressable
               onPress={onExitFullscreen}
+              scaleTo={0.88}
               accessibilityRole="button"
               accessibilityLabel="退出全屏"
-              style={({ pressed }) => [pressed && styles.pressed]}
             >
               <GlassSurface dark radius={20} interactive={false} blurTarget={blurTarget} style={styles.circleBtn}>
                 <SemanticIcon name="contract" size={20} color="#f5f5f7" />
               </GlassSurface>
-            </Pressable>
+            </SpringGlassPressable>
           </View>
         </View>
         )}
@@ -523,7 +529,6 @@ const styles = StyleSheet.create({
   overlay: {
     zIndex: 25,
   },
-  pressed: { opacity: 0.68 },
   topScrim: {
     position: 'absolute',
     top: 0,

@@ -19,6 +19,7 @@ import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
 import GlassSurface from '../../components/ui/GlassSurface';
 import SemanticIcon from '../../components/ui/SemanticIcon';
+import SpringGlassPressable from '../../components/ui/SpringGlassPressable';
 import { getDeviceLayout } from '../../components/ui/adaptiveLayout';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import {
@@ -453,19 +454,20 @@ export default function HealthDetailScreen() {
                   </Text>
                 </View>
 
-                <Pressable
+                <SpringGlassPressable
                   onPress={() => {
                     haptic.light();
                     router.push('/settings/health');
                   }}
+                  scaleTo={0.9}
                   accessibilityRole="button"
                   accessibilityLabel="编辑摘要"
-                  style={({ pressed }) => [styles.editLink, pressed && styles.pressed]}
+                  contentStyle={styles.editLink}
                 >
                   <Text style={[styles.editLinkText, font('500'), { color: palette.accent }]}>
                     编辑
                   </Text>
-                </Pressable>
+                </SpringGlassPressable>
               </View>
 
               {/* Figma 179:440 摘要卡片网格：点击每一项进入对应二级详情页；支持健康设置「摘要显示项目」实时显隐 */}
@@ -477,16 +479,14 @@ export default function HealthDetailScreen() {
                     return summaryPrefs[prefKey] !== false;
                   })
                   .map((card) => (
-                  <Pressable
+                  <SpringGlassPressable
                     key={card.id}
                     onPress={() => openCategoryDetail(card.category)}
+                    scaleTo={0.96}
                     accessibilityRole="button"
                     accessibilityLabel={`${card.title} ${card.value} ${card.unit}`}
-                    style={({ pressed }) => [
-                      styles.metricCard,
-                      { backgroundColor: palette.cardBg, width: metricCardWidth },
-                      pressed && styles.pressed,
-                    ]}
+                    style={{ width: metricCardWidth }}
+                    contentStyle={[styles.metricCard, { backgroundColor: palette.cardBg }]}
                   >
                     <View style={styles.metricTop}>
                       <Text style={[healthType.metricLabel, font('500'), { color: card.color }]}>
@@ -533,7 +533,7 @@ export default function HealthDetailScreen() {
                         />
                       ) : null}
                     </View>
-                  </Pressable>
+                  </SpringGlassPressable>
                 ))}
               </View>
             </>
@@ -809,19 +809,19 @@ export default function HealthDetailScreen() {
           },
         ]}
       >
-        <Pressable
+        <SpringGlassPressable
           onPress={() => {
             haptic.light();
             router.back();
           }}
+          scaleTo={0.88}
           accessibilityRole="button"
           accessibilityLabel="返回"
-          style={({ pressed }) => [pressed && styles.pressed]}
         >
           <GlassSurface dark={isDark} radius={22} style={styles.circleBtn}>
             <SemanticIcon name="chevronBack" size={20} color={palette.primaryText} />
           </GlassSurface>
-        </Pressable>
+        </SpringGlassPressable>
 
         <GlassSurface dark={isDark} radius={22} style={styles.segmentPill}>
           {(
@@ -833,15 +833,17 @@ export default function HealthDetailScreen() {
           ).map((tab) => {
             const active = segment === tab.key;
             return (
-              <Pressable
+              <SpringGlassPressable
                 key={tab.key}
                 onPress={() => {
                   haptic.selection();
                   setSegment(tab.key);
                 }}
+                scaleTo={0.9}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: active }}
-                style={[
+                style={styles.segmentBtnWrap}
+                contentStyle={[
                   styles.segmentBtn,
                   active && [
                     styles.segmentBtnActive,
@@ -858,24 +860,24 @@ export default function HealthDetailScreen() {
                 >
                   {tab.label}
                 </Text>
-              </Pressable>
+              </SpringGlassPressable>
             );
           })}
         </GlassSurface>
 
-        <Pressable
+        <SpringGlassPressable
           onPress={() => {
             haptic.light();
             router.push('/settings/health');
           }}
+          scaleTo={0.88}
           accessibilityRole="button"
           accessibilityLabel="健康设置"
-          style={({ pressed }) => [pressed && styles.pressed]}
         >
           <GlassSurface dark={isDark} radius={22} style={styles.circleBtn}>
             <SemanticIcon name="settings" size={19} color={palette.primaryText} />
           </GlassSurface>
-        </Pressable>
+        </SpringGlassPressable>
       </View>
     </View>
   );
@@ -898,6 +900,9 @@ const styles = StyleSheet.create({
     height: 44,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  segmentBtnWrap: {
+    flex: 1,
   },
   segmentPill: {
     height: 44,

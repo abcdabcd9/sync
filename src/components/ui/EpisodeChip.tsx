@@ -6,7 +6,8 @@
 //   - `37:485` 选中态：底 #E4EFFD，文本 #007AFF
 // 所有数值来自真实图层，未确证项不写入。
 
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import SpringGlassPressable from './SpringGlassPressable';
 import { glassControlColors, glassControlMetrics, glassControlType, typeStyle } from './glassControls';
 import { useSharedTypography } from './sharedTypography';
 
@@ -41,17 +42,16 @@ export default function EpisodeChip({
   const textColor = selected ? (selectionColors?.text ?? palette.chipSelectedText) : palette.primaryText;
 
   return (
-    <Pressable
+    <SpringGlassPressable
       onPress={onPress}
       disabled={disabled || !onPress}
+      scaleTo={0.9}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? label}
       accessibilityState={{ disabled: disabled || !onPress, selected }}
-      style={({ pressed }) => [
+      contentStyle={[
         styles.chip,
         { width, height, borderRadius: radius, backgroundColor: background },
-        pressed && styles.pressed,
-        disabled && styles.disabled,
       ]}
     >
       <View pointerEvents="none" style={styles.center}>
@@ -62,14 +62,12 @@ export default function EpisodeChip({
           {label}
         </Text>
       </View>
-    </Pressable>
+    </SpringGlassPressable>
   );
 }
 
 const styles = StyleSheet.create({
   chip: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   center: { alignItems: 'center', justifyContent: 'center' },
-  pressed: { opacity: 0.72 },
-  disabled: { opacity: 0.4 },
 });
 // --- END OF FILE src/components/ui/EpisodeChip.tsx ---
