@@ -179,15 +179,17 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     p.seekTolerance = { toleranceBefore: 1.5, toleranceAfter: 1.5 };
     // 解除分辨率上限，允许自适应流优先选择最高清晰度（1080p / 原画）
     p.maxResolution = null;
-    // 跨平台前向缓冲配置（兼顾抗抖动与高清 ABR 升档）：
-    // - iOS：20s 前向缓冲（避免过长 45s 促使 AVPlayer 降码率起播，同时足够抗 CDN 短时波动）
+    // 跨平台前向缓冲配置（兼顾抗抖动、高清 ABR 升档与 iOS 零卡顿倍速切换）：
+    // - iOS：20s 前向缓冲 + waitsToMinimizeStalling: false —— 彻底消除 iOS AVPlayer 在
+    //   1.0× ↔ 2.0× 变速瞬间强行进入 .waitingToPlayAtSpecifiedRate 导致的起止卡顿，
+    //   同时保留 20s 预缓冲与断流恢复兜底。
     // - Android：15s 目标缓冲（expo-video 会同时把 minBufferUs 与 maxBufferUs 设为该值；
     //   若设成 45s，ExoPlayer ABR 在攒满 45s 前会长期锁定在低清档位导致画面发糊，15s 与默认
     //   minBuffer 对齐，既防转圈又能快速升至原画）
     p.bufferOptions = Platform.OS === 'ios'
       ? {
           preferredForwardBufferDuration: 20,
-          waitsToMinimizeStalling: true,
+          waitsToMinimizeStalling: false,
         }
       : {
           preferredForwardBufferDuration: 15,

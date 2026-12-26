@@ -199,7 +199,7 @@ export default {};
   relStub('src/components/ui/SemanticIcon', `export default () => null;`);
   for (const component of [
     'CinemaOrdinaryPlayer', 'CinemaFullscreenControls', 'FullscreenSpeedPopover',
-    'FullscreenMorePopover', 'FullscreenEpisodesPopover', 'FullscreenInviteOverlay', 'CinemaInviteFriends', 'GestureFeedbackHud',
+    'FullscreenMorePopover', 'FullscreenEpisodesPopover', 'FullscreenInviteOverlay', 'CinemaInviteFriends', 'GestureFeedbackHud', 'SpeedBadgeHud',
   ]) {
     relStub(`src/components/cinema/${component}`, `export default () => null;`);
   }

@@ -33,6 +33,7 @@ import FullscreenEpisodesPopover from '../components/cinema/FullscreenEpisodesPo
 import FullscreenInviteOverlay from '../components/cinema/FullscreenInviteOverlay';
 import CinemaInviteFriends from '../components/cinema/CinemaInviteFriends';
 import GestureFeedbackHud, { type GestureFeedbackHandle } from '../components/cinema/GestureFeedbackHud';
+import SpeedBadgeHud, { type SpeedBadgeHandle } from '../components/cinema/SpeedBadgeHud';
 import { usePopupPresence } from '../components/ui/usePopupPresence';
 import GlassSurface from '../components/ui/GlassSurface';
 import FigmaSwitch from '../components/ui/FigmaSwitch';
@@ -387,6 +388,7 @@ export default function CinemaScreen() {
   //    避免用户以为软件卡死。
   //    只在 status 实际变化时更新页面，避免重复原生事件重渲染。
   const wasPlayingRef = useRef(false);
+  const isScrubbing = useRef(false);
   const [snifferUrl, setSnifferUrl] = useState<string | null>(null);
   const snifferUrlRef = useRef<string | null>(null);
   const snifferModeRef = useRef<'switch' | 'list' | 'presniff'>('switch');
@@ -399,15 +401,25 @@ export default function CinemaScreen() {
     setTrackedPlayer(player);
     setPlayerStatus(player?.status ?? 'idle');
   }
-  // 快进松手后若目标不在缓存内，标记待 readyToPlay 到达时立刻恢复播放（不再只靠 800ms 单次重试）
+  // 快进松手后或 iOS 断流缓冲后，待 readyToPlay 到达时立刻恢复播放（且忽略 iOS 变速窗口内的瞬态 loading）
   const pendingSeekResumeRef = useRef(false);
+  const lastStatusRef = useRef<VideoPlayer['status']>(player?.status ?? 'idle');
   useEffect(() => {
     if (!player) return undefined;
     const sub = player.addListener('statusChange', ({ status }) => {
+      // iOS 1.0× ↔ 2.0× 变速窗口内屏蔽瞬态 loading，避免触发全页重渲染与定时器抖动
+      if (IS_IOS && status === 'loading' && isIOSRateTransitionActive(player)) {
+        return;
+      }
+      const prevStatus = lastStatusRef.current;
+      lastStatusRef.current = status;
       setPlayerStatus(previous => previous === status ? previous : status);
-      if (status === 'readyToPlay' && pendingSeekResumeRef.current) {
+      if (status === 'readyToPlay') {
+        const shouldResumeAfterBuffer =
+          pendingSeekResumeRef.current ||
+          (IS_IOS && prevStatus === 'loading' && wasPlayingRef.current && !isScrubbing.current);
         pendingSeekResumeRef.current = false;
-        if (wasPlayingRef.current && !player.playing) {
+        if (shouldResumeAfterBuffer && wasPlayingRef.current && !player.playing) {
           try {
             player.play();
             setIsPlaying(true);
@@ -415,8 +427,12 @@ export default function CinemaScreen() {
         }
       }
     });
+    const playingSub = player.addListener('playingChange', ({ isPlaying: nextPlaying }) => {
+      if (nextPlaying) wasPlayingRef.current = true;
+    });
     return () => {
       try { sub?.remove?.(); } catch {}
+      try { playingSub?.remove?.(); } catch {}
     };
   }, [player]);
   const [loadingConfirmed, setLoadingConfirmed] = useState(false);
@@ -516,9 +532,9 @@ export default function CinemaScreen() {
   const [autoNextEnabled, setAutoNextEnabled] = useState(true);
   const autoNextEnabledRef = useRef(true);
 
-  // 🎚️ 音量/亮度手势的竖向反馈条：{ type: 'volume' | 'brightness', value: 0~1 }
-  //    仅在手势进行中显示，松手/中断后置 null。纯展示层，不拦截手势。
+  // 🎚️ 音量/亮度手势的竖向反馈条 + 长按 2× 顶部零重渲染胶囊
   const gestureHudRef = useRef<GestureFeedbackHandle>(null);
+  const speedBadgeRef = useRef<SpeedBadgeHandle>(null);
 
   // 🧰 底栏「更多」菜单：把弹幕输入 / 2X / 选集 / 弹幕开关收进一个弹出层，
   //    解决底栏图标过多过杂的问题。纯 UI 状态，不改变任何功能逻辑。
@@ -545,7 +561,6 @@ export default function CinemaScreen() {
   const initialVolume = useRef(0.5);
   const initialBrightness = useRef(0.5);
   const initialTime = useRef(0);
-  const isScrubbing = useRef(false);
   // 🛡️ P0：进度条拖动生命周期幂等锁。
   //    一次有效触摸序列（grant→move→release/terminate）只能进入一次 beginScrub，
   //    重复 grant（重渲染 / 布局变化 / 手势竞争导致 responder 重新协商）必须被拦截，
@@ -1491,8 +1506,9 @@ export default function CinemaScreen() {
       if (speedLongPressRef.current) return;
       rateBeforeHold.current = IS_IOS ? requestedIOSRate(player) : selectedRateRef.current;
       speedLongPressRef.current = true;
+      // 零重渲染命令式提示：避免触发 2600 行 CinemaScreen 同步重渲染与 AVPlayer 变速帧冲突
+      speedBadgeRef.current?.show('2.0× 倍速播放中');
       applyPlaybackRate(2);
-      setIndicatorText('2× 倍速播放');
       if (!IS_IOS) Haptics.selectionAsync();
     };
     if (delayMs <= 0) activate();
@@ -1510,9 +1526,13 @@ export default function CinemaScreen() {
     const wasHolding = speedLongPressRef.current;
     speedLongPressRef.current = false;
     if (wasHolding) {
+      speedBadgeRef.current?.hide();
       applyPlaybackRate(IS_IOS ? rateBeforeHold.current : selectedRateRef.current);
-      setIndicatorText('');
-      if (controlsVisibleRef.current) showUI();
+      // 控制栏已可见时仅重置 5s 隐藏计时器，避免松手瞬间调用 showUI() 触发整页重渲染
+      if (controlsVisibleRef.current && !moreMenuVisibleRef.current && !isScrubbing.current) {
+        if (hideTimer.current) clearTimeout(hideTimer.current);
+        hideTimer.current = setTimeout(hideUI, 5000);
+      }
     }
     return wasHolding;
   };
@@ -1562,8 +1582,8 @@ export default function CinemaScreen() {
   };
 
   const onSpeedPressCancel = () => {
-    finishSpeedGesture();
-    if (controlsVisibleRef.current) showUI();
+    const wasHolding = finishSpeedGesture();
+    if (!wasHolding && controlsVisibleRef.current) showUI();
   };
 
   const gestureHandlers: Parameters<typeof PanResponder.create>[0] = {
@@ -1813,6 +1833,7 @@ export default function CinemaScreen() {
       setScrubbing(false);
       setScrubUi(null);
       gestureHudRef.current?.hide();
+      speedBadgeRef.current?.hide();
       lastIndicatorRef.current = '';
       setIndicatorText('');
     };
@@ -2063,7 +2084,9 @@ export default function CinemaScreen() {
         {danmakuEnabled && safeDanmakuList.map(dm => (
           <DanmakuItem key={dm.id} text={dm.text} color={dm.color} screenWidth={SCREEN_WIDTH} />
         ))}
-        {/* ⏩ 顶部居中小胶囊：2× 倍速播放中 / 轻量状态提示（不遮挡画面中央） */}
+        {/* ⏩ 零重渲染长按 2× 倍速顶部胶囊 */}
+        <SpeedBadgeHud ref={speedBadgeRef} topOffset={topHudOffset} />
+        {/* 💬 轻量状态提示胶囊（如已开始后台下载 / 已是最后一集） */}
         {indicatorText !== '' && (
           <View style={[styles.topHudHost, { top: topHudOffset }]} pointerEvents="none">
             <View style={styles.topHudPill}>
