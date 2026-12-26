@@ -19,7 +19,7 @@ import EpisodeChip from '../ui/EpisodeChip';
 import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
-import { glassControlColors, glassControlMetrics, glassControlType, typeStyle } from '../ui/glassControls';
+import { glassControlColors, glassControlType, typeStyle } from '../ui/glassControls';
 import { useSharedTypography } from '../ui/sharedTypography';
 import EpisodeDrawer, { formatEpisodeChipLabel } from './EpisodeDrawer';
 import OrdinaryMorePopover, { type OrdinaryMoreMenu } from './OrdinaryMorePopover';
@@ -60,6 +60,7 @@ export interface CinemaOrdinaryPlayerProps {
   onMinimize: () => void;
   onInvite: () => void;
   onTogglePlay: () => void;
+  onNextEpisode?: () => void;
   onSeek: (seconds: number) => void;
   onScrubStart?: () => void;
   onScrubPreview?: (seconds: number) => void;
@@ -131,6 +132,7 @@ export default function CinemaOrdinaryPlayer({
   onMinimize,
   onInvite,
   onTogglePlay,
+  onNextEpisode,
   onSeek,
   onScrubStart,
   onScrubPreview,
@@ -200,15 +202,7 @@ export default function CinemaOrdinaryPlayer({
     } catch {}
   }, []);
 
-  const [controlsOpacity] = React.useState(() => new Animated.Value(controlsVisible ? 1 : 0));
   const [bottomBarOpacity] = React.useState(() => new Animated.Value(controlsVisible || scrubbing ? 1 : 0));
-  React.useEffect(() => {
-    Animated.timing(controlsOpacity, {
-      toValue: controlsVisible ? 1 : 0,
-      duration: controlsVisible ? 180 : 260,
-      useNativeDriver: true,
-    }).start();
-  }, [controlsVisible, controlsOpacity]);
   React.useEffect(() => {
     if (scrubbing) {
       bottomBarOpacity.stopAnimation();
@@ -253,12 +247,15 @@ export default function CinemaOrdinaryPlayer({
     }
   }, [deviceLayout, leadingCount, chipStride, episodes.length]);
 
-  const track = glassControlMetrics.progressTrackOrdinary;
-  const playControl = glassControlMetrics.playControlOrdinary;
   const accentColor = isDark ? '#409cff' : '#007aff';
   const selectionColors = isDark
     ? { background: ordinaryDarkChipSelection.surface, text: ordinaryDarkChipSelection.text }
     : undefined;
+  const thumbSize = scrubbing ? 14 : 10;
+  const thumbOffset =
+    trackWidth > 0
+      ? Math.max(0, Math.min(trackWidth - thumbSize, trackWidth * progress - thumbSize / 2))
+      : 0;
 
   // ── 1. 顶部栏（最小化 / 放映厅 / 邀请好友） ──
   const headerBlock = (
@@ -370,32 +367,7 @@ export default function CinemaOrdinaryPlayer({
 
       {videoOverlay}
 
-      {/* 中央播放/暂停按钮（仅在控制层显示且非拖动快进态时显现，避免遮挡 16:9 预览小方框） */}
-      {!scrubbing && (
-        <Animated.View
-          pointerEvents={controlsVisible ? 'box-none' : 'none'}
-          style={[styles.centerPlayWrap, { opacity: controlsOpacity }]}
-        >
-          <Pressable
-            onPress={onTogglePlay}
-            accessibilityRole="button"
-            accessibilityLabel={playing ? '暂停' : '播放'}
-            style={({ pressed }) => [
-              styles.playButton,
-              {
-                width: playControl.size,
-                height: playControl.size,
-                borderRadius: playControl.radius,
-              },
-              pressed && styles.pressed,
-            ]}
-          >
-            <SemanticIcon name={playing ? 'pause' : 'play'} size={22} color="#ffffff" />
-          </Pressable>
-        </Animated.View>
-      )}
-
-      {/* 底部进度条与时间层：控制层隐藏时横滑快进也会以 scrubOnly 样式即时浮现进度条与小方框预览 */}
+      {/* 底部控制层：与全屏模式保持同一套 Liquid Glass 视觉（时间 + 白色进度条/拇指 + 底部播放/下一集玻璃胶囊；快进态自动收起按钮行突出 16:9 预览小方框） */}
       <Animated.View
         pointerEvents={controlsVisible || scrubbing ? 'box-none' : 'none'}
         style={[
@@ -406,14 +378,15 @@ export default function CinemaOrdinaryPlayer({
       >
         <LinearGradient
           pointerEvents="none"
-          colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.62)']}
-          style={styles.videoScrim}
+          colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.68)']}
+          style={scrubbing ? styles.videoScrimCompact : styles.videoScrim}
         />
 
         <View style={styles.videoBottom}>
-          <Text style={[styles.videoTime, type('500')]}>
-            {formatTime(position)} / {formatTime(duration)}
-          </Text>
+          <View style={styles.videoTimeRow}>
+            <Text style={[styles.videoTime, type('500')]}>{formatTime(position)}</Text>
+            <Text style={[styles.videoTime, type('500')]}>{formatTime(duration)}</Text>
+          </View>
 
           <View
             style={styles.trackTouch}
@@ -470,11 +443,8 @@ export default function CinemaOrdinaryPlayer({
               pointerEvents="none"
               style={[
                 styles.trackBar,
-                {
-                  height: scrubbing ? 5 : track.height,
-                  borderRadius: scrubbing ? 2.5 : track.radius,
-                  backgroundColor: palette.progressTrack,
-                },
+                scrubbing && styles.trackBarActive,
+                { backgroundColor: palette.progressTrackFullscreen || 'rgba(255,255,255,0.22)' },
               ]}
             >
               <View
@@ -482,7 +452,7 @@ export default function CinemaOrdinaryPlayer({
                   styles.trackBuffered,
                   {
                     width: `${Math.round(bufferedProgress * 100)}%`,
-                    borderRadius: scrubbing ? 2.5 : track.radius,
+                    backgroundColor: palette.progressBufferedFullscreen || 'rgba(255,255,255,0.38)',
                   },
                 ]}
               />
@@ -491,33 +461,91 @@ export default function CinemaOrdinaryPlayer({
                   styles.trackWatched,
                   {
                     width: `${Math.round(progress * 100)}%`,
-                    borderRadius: scrubbing ? 2.5 : track.radius,
-                    backgroundColor: palette.progressWatched,
+                    backgroundColor: palette.progressWatchedFullscreen || '#f5f5f7',
                   },
                 ]}
               />
             </View>
+            {trackWidth > 0 && (
+              <View
+                pointerEvents="none"
+                style={[
+                  styles.scrubThumb,
+                  {
+                    left: thumbOffset,
+                    width: thumbSize,
+                    height: thumbSize,
+                    borderRadius: thumbSize / 2,
+                    top: (22 - thumbSize) / 2,
+                    backgroundColor: palette.progressThumbFullscreen || '#ffffff',
+                  },
+                  scrubbing && styles.scrubThumbActive,
+                ]}
+              />
+            )}
             {scrubbing && trackWidth > 0 && (
-              <>
-                <View
-                  pointerEvents="none"
-                  style={[
-                    styles.scrubThumb,
-                    { left: Math.max(0, Math.min(trackWidth - 12, trackWidth * progress - 6)) },
-                  ]}
-                />
-                <SeekPreviewBubble
-                  compact
-                  targetTime={position}
-                  duration={duration}
-                  deltaSec={scrubDeltaSec}
-                  trackWidth={trackWidth}
-                  thumbnail={seekThumbnail}
-                  previewPlayer={seekPreviewPlayer}
-                />
-              </>
+              <SeekPreviewBubble
+                compact
+                targetTime={position}
+                duration={duration}
+                deltaSec={scrubDeltaSec}
+                trackWidth={trackWidth}
+                thumbnail={seekThumbnail}
+                previewPlayer={seekPreviewPlayer}
+              />
             )}
           </View>
+
+          {!scrubbing && controlsVisible && (
+            <View style={styles.videoActionsRow}>
+              <GlassSurface
+                dark
+                radius={17}
+                interactive={false}
+                blurTarget={blurTarget}
+                style={[
+                  styles.videoPlaybackPill,
+                  !onNextEpisode && styles.videoPlaybackPillSingle,
+                ]}
+              >
+                <Pressable
+                  onPress={onTogglePlay}
+                  accessibilityRole="button"
+                  accessibilityLabel={playing ? '暂停' : '播放'}
+                  style={({ pressed }) => [styles.videoPillBtn, pressed && styles.pressed]}
+                >
+                  <SemanticIcon name={playing ? 'pause' : 'play'} size={16} color="#f5f5f7" />
+                </Pressable>
+                {onNextEpisode && (
+                  <Pressable
+                    onPress={onNextEpisode}
+                    accessibilityRole="button"
+                    accessibilityLabel="下一集"
+                    style={({ pressed }) => [styles.videoPillBtn, pressed && styles.pressed]}
+                  >
+                    <SemanticIcon name="skipForward" size={16} color="#f5f5f7" />
+                  </Pressable>
+                )}
+              </GlassSurface>
+
+              <Pressable
+                onPress={onEnterFullscreen}
+                accessibilityRole="button"
+                accessibilityLabel="全屏"
+                style={({ pressed }) => [pressed && styles.pressed]}
+              >
+                <GlassSurface
+                  dark
+                  radius={17}
+                  interactive={false}
+                  blurTarget={blurTarget}
+                  style={styles.videoCircleBtn}
+                >
+                  <SemanticIcon name="viewfinder" size={16} color="#f5f5f7" />
+                </GlassSurface>
+              </Pressable>
+            </View>
+          )}
         </View>
       </Animated.View>
     </View>
@@ -911,65 +939,103 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    height: '45%',
+    height: '58%',
   },
-  centerPlayWrap: {
-    ...StyleSheet.absoluteFill,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  playButton: {
-    backgroundColor: 'rgba(255,255,255,0.24)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.38)',
-    alignItems: 'center',
-    justifyContent: 'center',
+  videoScrimCompact: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: '44%',
   },
   videoBottom: {
-    paddingHorizontal: 16,
-    paddingBottom: 12,
-    gap: 8,
+    paddingHorizontal: 14,
+    paddingBottom: 10,
     overflow: 'visible',
+  },
+  videoTimeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 2,
   },
   videoTime: {
     color: '#e5e5ea',
-    fontSize: 12,
-    lineHeight: 16,
+    fontSize: 11,
+    lineHeight: 15,
+    fontVariant: ['tabular-nums'],
   },
   trackTouch: {
-    height: 24,
+    height: 22,
     justifyContent: 'center',
     overflow: 'visible',
   },
   trackBar: {
     width: '100%',
+    height: 3,
+    borderRadius: 1.5,
     overflow: 'hidden',
+  },
+  trackBarActive: {
+    height: 5,
+    borderRadius: 2.5,
   },
   trackBuffered: {
     position: 'absolute',
     left: 0,
     top: 0,
     bottom: 0,
-    backgroundColor: 'rgba(255,255,255,0.38)',
+    borderRadius: 2.5,
   },
   trackWatched: {
     position: 'absolute',
     left: 0,
     top: 0,
     bottom: 0,
+    borderRadius: 2.5,
   },
   scrubThumb: {
     position: 'absolute',
-    width: 12,
-    height: 12,
-    borderRadius: 6,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
     top: 6,
     backgroundColor: '#ffffff',
+  },
+  scrubThumbActive: {
     shadowColor: '#ffffff',
     shadowOffset: { width: 0, height: 0 },
     shadowOpacity: 0.65,
-    shadowRadius: 4,
+    shadowRadius: 5,
     elevation: 4,
+  },
+  videoActionsRow: {
+    marginTop: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  videoPlaybackPill: {
+    height: 34,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 4,
+    gap: 2,
+  },
+  videoPlaybackPillSingle: {
+    paddingHorizontal: 0,
+  },
+  videoPillBtn: {
+    width: 34,
+    height: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  videoCircleBtn: {
+    width: 34,
+    height: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   metaBlock: {
     gap: 4,
