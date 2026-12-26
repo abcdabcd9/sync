@@ -388,6 +388,7 @@ export default function CinemaScreen() {
   //    避免用户以为软件卡死。
   //    只在 status 实际变化时更新页面，避免重复原生事件重渲染。
   const wasPlayingRef = useRef(false);
+  const userIntentPlayingRef = useRef(true);
   const isScrubbing = useRef(false);
   const [snifferUrl, setSnifferUrl] = useState<string | null>(null);
   const snifferUrlRef = useRef<string | null>(null);
@@ -417,9 +418,9 @@ export default function CinemaScreen() {
       if (status === 'readyToPlay') {
         const shouldResumeAfterBuffer =
           pendingSeekResumeRef.current ||
-          (IS_IOS && prevStatus === 'loading' && wasPlayingRef.current && !isScrubbing.current);
+          (prevStatus === 'loading' && userIntentPlayingRef.current && !isScrubbing.current);
         pendingSeekResumeRef.current = false;
-        if (shouldResumeAfterBuffer && wasPlayingRef.current && !player.playing) {
+        if (shouldResumeAfterBuffer && !player.playing) {
           try {
             player.play();
             setIsPlaying(true);
@@ -428,7 +429,10 @@ export default function CinemaScreen() {
       }
     });
     const playingSub = player.addListener('playingChange', ({ isPlaying: nextPlaying }) => {
-      if (nextPlaying) wasPlayingRef.current = true;
+      if (nextPlaying) {
+        wasPlayingRef.current = true;
+        userIntentPlayingRef.current = true;
+      }
     });
     return () => {
       try { sub?.remove?.(); } catch {}
@@ -756,11 +760,15 @@ export default function CinemaScreen() {
     }
   }, [player]);
 
-  // 换源时重置已渲染时间/时长基准，确保新片源总时长第一时间刷新
+  // 换源时重置已渲染时间/时长基准，确保新片源总时长第一时间刷新且恢复自动播放意图
   useEffect(() => {
     lastRenderedTimeRef.current = -1;
     lastRenderedDurationRef.current = 0;
     bufferedRef.current = 0;
+    if (currentUrl) {
+      userIntentPlayingRef.current = true;
+      wasPlayingRef.current = true;
+    }
   }, [currentUrl]);
 
   useEffect(() => {
@@ -1144,6 +1152,7 @@ export default function CinemaScreen() {
     const wasPlaying = player.playing || (IS_IOS && isIOSRateTransitionActive(player));
     if (IS_IOS) cancelIOSRateTransition(player);
     wasPlayingRef.current = !wasPlaying;
+    userIntentPlayingRef.current = !wasPlaying;
     if (wasPlaying) {
       player.pause(); setIsPlaying(false);
       if (!isLocalMedia) emitCommand('PAUSE', player.currentTime);
@@ -1220,8 +1229,11 @@ export default function CinemaScreen() {
     lastTapTime.current = 0;
     // 🎚️ 通知同步层：拖动期间屏蔽漂移检测，避免把用户 seek 误判为播放漂移
     setScrubbing(true);
-    // 🐞 必须读 player.playing 实时值，不能读 isPlaying state（拖动期间轮询被跳过，state 可能过期）
-    wasPlayingRef.current = player.playing || (IS_IOS && isIOSRateTransitionActive(player));
+    // 🐞 必须读 player.playing 实时值；若上次 seek 仍在缓冲（status==='loading'），按 userIntentPlayingRef 保留播放意图，防止连续拖动变成暂停
+    wasPlayingRef.current =
+      player.playing ||
+      (player.status === 'loading' && userIntentPlayingRef.current) ||
+      (IS_IOS && isIOSRateTransitionActive(player));
     if (IS_IOS) cancelIOSRateTransition(player);
     if (wasPlayingRef.current) player.pause();
     const startSec = Number.isFinite(player.currentTime) ? player.currentTime : 0;
@@ -1666,7 +1678,10 @@ export default function CinemaScreen() {
             gestureLock.current = 'horizontal';
             isScrubbing.current = true;
             scrubActiveRef.current = true;
-            wasPlayingRef.current = player.playing || (IS_IOS && isIOSRateTransitionActive(player));
+            wasPlayingRef.current =
+              player.playing ||
+              (player.status === 'loading' && userIntentPlayingRef.current) ||
+              (IS_IOS && isIOSRateTransitionActive(player));
             if (IS_IOS) cancelIOSRateTransition(player);
             if (wasPlayingRef.current) player.pause();
             setScrubbing(true);

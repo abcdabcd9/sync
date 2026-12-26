@@ -172,24 +172,27 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     p.loop = false;
     p.muted = false;
     p.staysActiveInBackground = true;
-    p.preservesPitch = true;
+    // ⏩ iOS 2× 变速零卡顿关键：expo-video 原生层把 preservesPitch=true 硬编码映射为
+    //    高延迟的 AVAudioTimePitchAlgorithm.spectral（FFT 相位声码器），在 1.0× ↔ 2.0× 切换
+    //    瞬间会触发 CoreAudio 200~350ms 音频管线重建卡顿。iOS 侧关闭后走 .varispeed 硬件重采样，
+    //    1.0× 正常播放音色完全不变，2.0× 起止实现真正 0ms 无卡顿；Android 保持原样不变。
+    p.preservesPitch = Platform.OS !== 'ios';
     // 与 expo-audio 的 mixWithOthers 对齐，避免每次播放态切换反复改写 iOS AVAudioSession
     p.audioMixingMode = 'mixWithOthers';
     // 放宽 seek 容差到 ±1.5s，匹配常见 HLS 关键帧间隔，显著缩短拖动/快进起播延迟
     p.seekTolerance = { toleranceBefore: 1.5, toleranceAfter: 1.5 };
     // 解除分辨率上限，允许自适应流优先选择最高清晰度（1080p / 原画）
     p.maxResolution = null;
-    // 跨平台前向缓冲配置（兼顾抗抖动、高清 ABR 升档与 iOS 零卡顿倍速切换）：
-    // - iOS：20s 前向缓冲 + waitsToMinimizeStalling: false —— 彻底消除 iOS AVPlayer 在
-    //   1.0× ↔ 2.0× 变速瞬间强行进入 .waitingToPlayAtSpecifiedRate 导致的起止卡顿，
-    //   同时保留 20s 预缓冲与断流恢复兜底。
+    // 跨平台前向缓冲配置（兼顾抗抖动、高清 ABR 升档与切集/快进自动起播）：
+    // - iOS：20s 前向缓冲 + waitsToMinimizeStalling: true —— 必须开启以保障 HLS ABR 稳定选高清、
+    //   切集与快进松手后缓冲就绪自动起播不掉停。
     // - Android：15s 目标缓冲（expo-video 会同时把 minBufferUs 与 maxBufferUs 设为该值；
     //   若设成 45s，ExoPlayer ABR 在攒满 45s 前会长期锁定在低清档位导致画面发糊，15s 与默认
     //   minBuffer 对齐，既防转圈又能快速升至原画）
     p.bufferOptions = Platform.OS === 'ios'
       ? {
           preferredForwardBufferDuration: 20,
-          waitsToMinimizeStalling: false,
+          waitsToMinimizeStalling: true,
         }
       : {
           preferredForwardBufferDuration: 15,
@@ -791,6 +794,23 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         lastPlayingState.current = true;
         setMediaPageUrl(resolvedPage);
         publishLocalLoad({ ...request, status: 'ready' });
+        // iOS VideoPlayer.swift 的 replaceCurrentItem 在 DispatchQueue.main.async 中挂载新项，
+        // 切集（如跳过片尾进入下一集）后若首次 play() 落在挂载前，补一次 180ms 轻量复检确保自动开播。
+        if (Platform.OS === 'ios') {
+          setTimeout(() => {
+            if (
+              localLoadRef.current.generation === request.generation &&
+              lastPlayingState.current &&
+              !player.playing &&
+              player.status !== 'error'
+            ) {
+              try {
+                player.play();
+                setIsPlaying(true);
+              } catch {}
+            }
+          }, 180);
+        }
       } catch {
         if (localLoadRef.current.generation !== request.generation) return;
         setIsPlaying(false);

@@ -279,7 +279,8 @@ test('source contracts: stability upgrades, pre-sniffing, offline MP4 download &
   const cinemaSrc = fs.readFileSync(path.join(ROOT, 'src/app/cinema.tsx'), 'utf8');
   const nativePropsSrc = fs.readFileSync(path.join(ROOT, 'src/hooks/cinema/nativePlayerProps.ts'), 'utf8');
   assert.ok(nativePropsSrc.includes('scrubbingModeOptions'), 'scrubbingModeOptions helper must be wired');
-  assert.ok(useCinemaSrc.includes('waitsToMinimizeStalling: false'), 'iOS waitsToMinimizeStalling must be disabled to prevent 2x rate hitch');
+  assert.ok(useCinemaSrc.includes('waitsToMinimizeStalling: true'), 'iOS waitsToMinimizeStalling must stay enabled for HD ABR and auto-play');
+  assert.ok(useCinemaSrc.includes("p.preservesPitch = Platform.OS !== 'ios'"), 'iOS preservesPitch must bypass .spectral FFT stutter');
   assert.ok(cinemaSrc.includes('pendingSeekResumeRef'), 'readyToPlay seek resume must be wired');
   assert.ok(cinemaSrc.includes("mode={snifferMode}") && cinemaSrc.includes("'presniff'"), 'next-episode presniff must be wired');
   assert.ok(cinemaSrc.includes('onDownloadOffline'), 'in-player offline MP4 download must be wired');
