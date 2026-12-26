@@ -38,7 +38,7 @@ const NativeGlassView = nativeGlass?.isLiquidGlassAvailable && nativeGlass.isGla
 // 避免页面上每个 GlassSurface 挂载时并发触发数十次 AccessibilityInfo 原生桥接调用。
 type BoolListener = (value: boolean) => void;
 
-let cachedReduceMotion = true;
+let cachedReduceMotion = false;
 let reduceMotionInitialized = false;
 const reduceMotionListeners = new Set<BoolListener>();
 

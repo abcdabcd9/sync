@@ -8,7 +8,6 @@ import { View, Text, StyleSheet, TouchableOpacity, Platform, useWindowDimensions
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import * as Crypto from 'expo-crypto';
-import { BlurTargetView } from 'expo-blur';
 import { useRouter, useLocalSearchParams, useNavigation, useFocusEffect } from 'expo-router';
 import { VideoView } from 'expo-video';
 // 使用事件订阅；状态值去重，避免原生重复事件触发全页更新。
@@ -489,8 +488,11 @@ export default function CinemaScreen() {
   //    否则 beginScrub 会重复暂停播放器、重复 setScrubbing，previewScrub 反复 setState
   //    形成「Maximum update depth exceeded」循环。
   const scrubActiveRef = useRef(false);
-  // 🐞 拖动预览去重：相同时间值不重复 setCurrentTime，避免无谓重渲染。
+  // 🐞 拖动预览去重与节流：相同时间值不重复 setCurrentTime，且全屏拖动时按 50ms 节流避免 120fps 重渲染整页。
   const currentTimeRef = useRef(0);
+  const lastRenderedTimeRef = useRef(-1);
+  const lastScrubRenderAtRef = useRef(0);
+  const lastIndicatorRef = useRef('');
   const lastTapTime = useRef(0);
   // 🐞 大跨度 seek 后的播放兜底重试定时器（HLS 重新拉流期间 play() 会被原生侧丢弃）
   const resumeRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -619,53 +621,87 @@ export default function CinemaScreen() {
   //    其实还在原位置继续播 —— 于是进度条显示 0、时间显示 00:00，看起来像「重新开始」。
   //    这里把轮询条件从 isImmersive 放宽为「只要有 player 就跑」，并在挂载后
   //    立即用播放器真实位置做一次同步，保证重新进入影院时进度条立刻回到正确位置。
+  // 🚀 性能优化：全屏隐藏控制层期间，500ms 轮询仅更新 ref 并按需评估片头/片尾按钮与预嗅探，
+  //    跳过 setCurrentTime/setDuration/setBufferedTime，使观影期间 React 零无谓重渲染；
+  //    用户点按唤出控制层（showUI）时立即同步最新时间到 state。
+  const skipSettingsRef = useRef({ introEnabled: false, introSeconds: 0, outroEnabled: false, outroSeconds: 0 });
+  const currentUrlMirrorRef = useRef<string | null>(currentUrl);
+  const preSniffTriggerRef = useRef<(cur: number, dur: number) => void>(() => {});
+  // 🧠 片头/片尾跳过按钮状态与点击去重 token（提前声明供 500ms 轮询直接驱动）
+  const introClickedTokenRef = useRef<string | null>(null);
+  const outroClickedTokenRef = useRef<string | null>(null);
+  const [introButtonVisible, setIntroButtonVisible] = useState(false);
+  const [outroButtonVisible, setOutroButtonVisible] = useState(false);
+  const syncPlayerTimeToState = useCallback(() => {
+    if (!player || isScrubbing.current || gestureLock.current !== 'none') return;
+    const cur = player.currentTime || 0;
+    const dur = player.duration || 1;
+    currentTimeRef.current = cur;
+    progressRef.current = cur / dur;
+    if (Math.abs(dur - durationRef.current) > 0.5 || durationRef.current <= 1) {
+      durationRef.current = dur;
+      setDuration(dur);
+    }
+    if (Math.abs(cur - lastRenderedTimeRef.current) >= 0.45) {
+      lastRenderedTimeRef.current = cur;
+      setCurrentTime(cur);
+    }
+    if (!IS_IOS || player.playing || !isIOSRateTransitionActive(player)) {
+      const playingNow = player.playing;
+      setIsPlaying((prev) => (prev === playingNow ? prev : playingNow));
+    }
+    let buf = 0;
+    try {
+      const raw = player.bufferedPosition;
+      if (typeof raw === 'number' && isFinite(raw) && raw > 0) {
+        buf = Math.min(raw, dur);
+      }
+    } catch {
+      buf = 0;
+    }
+    if (Math.abs(buf - bufferedRef.current) > 0.5 || (buf === 0 && bufferedRef.current !== 0)) {
+      bufferedRef.current = buf;
+      setBufferedTime(buf);
+    }
+  }, [player]);
+
   useEffect(() => {
     let interval: ReturnType<typeof setInterval> | undefined;
+    let initTimer: ReturnType<typeof setTimeout> | undefined;
     if (player) {
-      // 立即同步一次（不等 500ms），避免重新挂载后出现「进度条空一帧」
-      const syncOnce = () => {
+      // 立即异步同步一次（不等 500ms），避免重新挂载后出现「进度条空一帧」
+      initTimer = setTimeout(syncPlayerTimeToState, 0);
+      interval = setInterval(() => {
         if (isScrubbing.current || gestureLock.current !== 'none') return;
         const cur = player.currentTime || 0;
         const dur = player.duration || 1;
         currentTimeRef.current = cur;
-        setCurrentTime(cur);
-        setDuration(dur); durationRef.current = dur;
+        durationRef.current = dur;
         progressRef.current = cur / dur;
-        if (!IS_IOS || player.playing || !isIOSRateTransitionActive(player)) setIsPlaying(player.playing);
-      };
-      syncOnce();
-      interval = setInterval(() => {
-        if (!isScrubbing.current && gestureLock.current === 'none') {
-          const cur = player.currentTime || 0;
-          const dur = player.duration || 1;
-          currentTimeRef.current = cur;
-          setCurrentTime(cur);
-          setDuration(dur); durationRef.current = dur;
-          progressRef.current = cur / dur;
-          if (!IS_IOS || player.playing || !isIOSRateTransitionActive(player)) setIsPlaying(player.playing);
 
-          // 📊 缓存进度：复用同一个 500ms 轮询，不新增定时器。
-          //    -1（无媒体）/ 0（当前点未缓存）统一归一化为 0 → 不画缓存条。
-          //    变化不足 0.5s 时不 setState，避免无谓重渲染。
-          //    ⚠️ 拖动期间（isScrubbing）整个分支被跳过，缓存条不会跟着手指乱跳。
-          let buf = 0;
-          try {
-            const raw = player.bufferedPosition;
-            if (typeof raw === 'number' && isFinite(raw) && raw > 0) {
-              buf = Math.min(raw, dur);
-            }
-          } catch {
-            buf = 0;
-          }
-          if (Math.abs(buf - bufferedRef.current) > 0.5 || (buf === 0 && bufferedRef.current !== 0)) {
-            bufferedRef.current = buf;
-            setBufferedTime(buf);
-          }
+        // 片头/片尾按钮与下一集预嗅探在控制层隐藏时仍需准确触发
+        const urlNow = currentUrlMirrorRef.current;
+        const s = skipSettingsRef.current;
+        const introDec = decideIntroButton({ settings: s, currentTime: cur, duration: dur });
+        const nextIntro = introDec.visible && introClickedTokenRef.current !== urlNow;
+        setIntroButtonVisible((prev) => (prev === nextIntro ? prev : nextIntro));
+        const outroDec = decideOutroButton({ settings: s, currentTime: cur, duration: dur });
+        const nextOutro = outroDec.visible && outroClickedTokenRef.current !== urlNow;
+        setOutroButtonVisible((prev) => (prev === nextOutro ? prev : nextOutro));
+        preSniffTriggerRef.current(cur, dur);
+
+        // 全屏且控制层已隐藏：无需驱动 React 重渲染，保证 100% 原生硬件视频帧率
+        if (immersiveRef.current && !controlsVisibleRef.current && !moreMenuVisibleRef.current) {
+          return;
         }
+        syncPlayerTimeToState();
       }, 500);
     }
-    return () => clearInterval(interval);
-  }, [player]);
+    return () => {
+      if (initTimer) clearTimeout(initTimer);
+      clearInterval(interval);
+    };
+  }, [player, syncPlayerTimeToState]);
 
   // 🎬 视频观看历史（V1）：播放进度采集
   //    - 仅在「有播放源」时启用，避免空播放器产生脏记录
@@ -762,15 +798,11 @@ export default function CinemaScreen() {
   const { getShowSettings, saveShowSettings } = useSkipIntroOutro(user?.id ?? null, authEpoch);
   const currentShowKey = buildShowKey(episodePageUrl || '');
   const skipSettings = getShowSettings(currentShowKey);
-  // 🧠 片头按钮：记录本次加载是否已点击过「跳过片头」，避免重复触发
-  const introClickedTokenRef = useRef<string | null>(null);
-  // 🧠 片尾按钮：记录本次加载是否已点击过「跳过片尾」，避免重复触发
-  const outroClickedTokenRef = useRef<string | null>(null);
+  useEffect(() => {
+    skipSettingsRef.current = skipSettings;
+    currentUrlMirrorRef.current = currentUrl;
+  }, [skipSettings, currentUrl]);
   const syncActive = partnerJoined;
-  // 🧠 片头按钮可见性（由 500ms 轮询驱动 currentTime/duration 变化后重算）
-  const [introButtonVisible, setIntroButtonVisible] = useState(false);
-  // 🧠 片尾按钮可见性（由 500ms 轮询驱动 currentTime/duration 变化后重算）
-  const [outroButtonVisible, setOutroButtonVisible] = useState(false);
   // 🧠 设置面板开关（在「更多」菜单中打开）
   const [showSkipSettings, setShowSkipSettings] = useState(false);
   const skipPresence = usePopupPresence(showSkipSettings);
@@ -870,36 +902,15 @@ export default function CinemaScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- updatePendingResumeStatus 为稳定引用
   }, [pendingResume]);
 
-  // ⏭️ 片头按钮可见性（Sync Cinema V1.2：片头改为手动跳过）
-  //    与片尾按钮完全对称：只决定「是否展示按钮」，绝不自动 seek。
-  //    用户点击后由 handleSkipIntro 执行一次 seek 到 introSeconds。
-  //    · 切集：currentUrl 变化 → 已点击 token 失效 → 按新集实际进度重新评估；
-  //    · 已越过片头区间 → 自动隐藏；
-  //    · 历史续播位置由续播 effect 单独处理，本按钮不影响历史播放位置。
+  // ⏭️ 片头/片尾按钮可见性在设置或切换片源时立即重算（日常播放推进由 500ms 轮询内直接更新，避免多余 effect）
   useEffect(() => {
-    const decision = decideIntroButton({
-      settings: skipSettings,
-      currentTime,
-      duration,
-    });
-    // 已点击过本集片头 → 不再展示（避免重复触发）
-    const clicked = introClickedTokenRef.current === currentUrl;
-    setIntroButtonVisible(decision.visible && !clicked);
-  }, [skipSettings, currentTime, duration, currentUrl]);
-
-  // ⏭️ 片尾按钮可见性（Sync Cinema V1.1）
-  //    由 currentTime / duration 变化驱动重算。只决定「是否展示按钮」，
-  //    绝不自动跳集 —— 点击行为由 handleSkipOutro 走「结束本集」流程。
-  useEffect(() => {
-    const decision = decideOutroButton({
-      settings: skipSettings,
-      currentTime,
-      duration,
-    });
-    // 已点击过本集片尾 → 不再展示（避免重复触发）
-    const clicked = outroClickedTokenRef.current === currentUrl;
-    setOutroButtonVisible(decision.visible && !clicked);
-  }, [skipSettings, currentTime, duration, currentUrl]);
+    const cur = currentTimeRef.current;
+    const dur = durationRef.current;
+    const introDecision = decideIntroButton({ settings: skipSettings, currentTime: cur, duration: dur });
+    setIntroButtonVisible(introDecision.visible && introClickedTokenRef.current !== currentUrl);
+    const outroDecision = decideOutroButton({ settings: skipSettings, currentTime: cur, duration: dur });
+    setOutroButtonVisible(outroDecision.visible && outroClickedTokenRef.current !== currentUrl);
+  }, [skipSettings, currentUrl]);
 
   // 💡 屏幕常亮：仅在「沉浸式全屏 + 正在播放」时激活，其余情况立即释放。
   //    用固定 tag，保证多次激活/释放不会叠加锁；卸载时兜底释放。
@@ -921,21 +932,47 @@ export default function CinemaScreen() {
     if (hideTimer.current) clearTimeout(hideTimer.current);
     setShowMoreMenu(false);
     // 🎛️ 立即同步 ref：单击隐藏后立刻标记为不可见，下一次单击即按「显示」处理，
-    //    不再被 300ms 淡出动画期间过期的 controlsVisibleRef 误判为「已显示」。
+    //    淡出完成后卸载全屏玻璃控制层，消除隐藏态的 GPU 模糊合成开销。
     controlsVisibleRef.current = false;
-    Animated.timing(controlsOpacity, { toValue: 0, duration: 300, useNativeDriver: true }).start(({ finished }) => {
-      if (finished) { setControlsVisible(false); }
+    Animated.timing(controlsOpacity, {
+      toValue: 0,
+      duration: 180,
+      useNativeDriver: true,
+      isInteraction: false,
+    }).start(({ finished }) => {
+      if (finished && !controlsVisibleRef.current) {
+        setControlsVisible(false);
+      }
     });
   }, [controlsOpacity]);
 
   const showUI = useCallback(() => {
     if (hideTimer.current) clearTimeout(hideTimer.current);
-    // 🎛️ 立即同步 ref：快速连续点按以最新状态为准，避免动画期间读到过期可见性。
-    setControlsVisible(true); controlsVisibleRef.current = true;
-    Animated.timing(controlsOpacity, { toValue: 1, duration: 200, useNativeDriver: true }).start();
+    // 🎛️ 立即同步最新进度 + ref：快速连续点按以最新状态为准，唤出瞬间进度条即精准对齐。
+    syncPlayerTimeToState();
+    setControlsVisible(true);
+    controlsVisibleRef.current = true;
+    Animated.timing(controlsOpacity, {
+      toValue: 1,
+      duration: 140,
+      useNativeDriver: true,
+      isInteraction: false,
+    }).start();
     if (moreMenuVisibleRef.current || speedLongPressRef.current || isScrubbing.current) return;
     hideTimer.current = setTimeout(hideUI, 5000);
-  }, [controlsOpacity, hideUI]);
+  }, [controlsOpacity, hideUI, syncPlayerTimeToState]);
+
+  // 进入全屏时预读一次当前屏幕亮度，保证首次左侧滑动零延迟使用真实初值
+  useEffect(() => {
+    if (!isImmersive) return;
+    Brightness.getBrightnessAsync()
+      .then((b) => {
+        if (typeof b === 'number' && Number.isFinite(b)) {
+          initialBrightness.current = b;
+        }
+      })
+      .catch(() => {});
+  }, [isImmersive]);
 
   // 🎬 P2.UI §5：普通播放器画幅内控制层也走 5s 自动隐藏。
   //    进入普通模式（含从全屏退出）时先显示控制层并启动 5s 定时；
@@ -1049,9 +1086,12 @@ export default function CinemaScreen() {
     const max = Number.isFinite(durationRef.current) && durationRef.current > 0 ? durationRef.current : 0;
     const p = max > 0 ? Math.max(0, Math.min(1, t / max)) : 0;
     progressRef.current = p;
-    // 仅更新 UI 时间显示，绝不写 player.currentTime；相同时间值不重复 setCurrentTime。
-    if (currentTimeRef.current !== t) {
-      currentTimeRef.current = t;
+    currentTimeRef.current = t;
+    // 仅更新 UI 时间显示，绝不写 player.currentTime；按 50ms 节流避免拖动期间高频重渲染整页
+    const now = Date.now();
+    if (Math.abs(lastRenderedTimeRef.current - t) >= 0.4 && now - lastScrubRenderAtRef.current >= 50) {
+      lastScrubRenderAtRef.current = now;
+      lastRenderedTimeRef.current = t;
       setCurrentTime(t);
     }
   }, [clampSeekTime]);
@@ -1455,21 +1495,18 @@ export default function CinemaScreen() {
         }
 
         if (gestureLock.current === 'none') {
-          if (Math.abs(dx) > 30 || Math.abs(dy) > 30) {
-            if (Math.abs(dx) > Math.abs(dy)) {
-              if (!Number.isFinite(player.duration) || player.duration <= 0) return;
-              gestureLock.current = 'horizontal';
-              isScrubbing.current = true;
-              // 🛡️ P0：横向快进同样占用拖动生命周期锁，与进度条拖动互斥，
-              //    避免两条路径同时持有拖动状态导致状态错乱。
-              scrubActiveRef.current = true;
-              // 🐞 与进度条拖动一致：读 player.playing 实时值，避免 state 过期导致松手不恢复播放
-              wasPlayingRef.current = player.playing;
-              // 🎚️ 进入横向快进：通知同步层屏蔽漂移检测
-              setScrubbing(true);
-            } else {
-              gestureLock.current = x0 < w / 2 ? 'brightness' : 'volume';
-            }
+          const absX = Math.abs(dx);
+          const absY = Math.abs(dy);
+          // 竖向亮度/音量降低至 12px 死区，滑动瞬间立即响应；横向快进保持 22px 防止误触
+          if (absY >= 12 && absY > absX) {
+            gestureLock.current = x0 < w / 2 ? 'brightness' : 'volume';
+          } else if (absX >= 22 && absX >= absY) {
+            if (!Number.isFinite(player.duration) || player.duration <= 0) return;
+            gestureLock.current = 'horizontal';
+            isScrubbing.current = true;
+            scrubActiveRef.current = true;
+            wasPlayingRef.current = player.playing;
+            setScrubbing(true);
           } else { return; }
         }
 
@@ -1477,36 +1514,37 @@ export default function CinemaScreen() {
           const deltaSec = (dx / w) * 180;
           const newTime = clampSeekTime(initialTime.current + deltaSec);
           previewScrub(newTime);
-          setIndicatorText(`${deltaSec > 0 ? '快进' : '快退'}至 ${formatTime(newTime)}`);
+          const nextHint = `${deltaSec > 0 ? '快进' : '快退'}至 ${formatTime(newTime)}`;
+          if (lastIndicatorRef.current !== nextHint) {
+            lastIndicatorRef.current = nextHint;
+            setIndicatorText(nextHint);
+          }
           // 🎚️ 方案 A：滑动过程中只更新 UI 与指示器，不写 player.currentTime。
           //    真正的 seek 统一在 onPanResponderRelease 的 horizontal 分支执行一次，
           //    避免 HLS 在滑动期间被反复打断导致加载极慢。
 
         } else if (gestureLock.current === 'brightness') {
           const delta = -(dy / h) * 1.5;
-          let newB = Math.max(0, Math.min(1, initialBrightness.current + delta));
-          // 🎚️ 竖向反馈条已包含图标 + 百分比，屏幕中间的指示块不再重复显示
+          const newB = Math.max(0, Math.min(1, initialBrightness.current + delta));
           finalGestureValue.current = newB;
           gestureHudRef.current?.show('brightness', newB);
 
-          // 🍎 核心修复：对系统硬件 API 增加 150ms 节流阀，解除 Bridge 大塞车
+          // 🍎 80ms 轻量硬件节流：兼顾跟手度与系统 Bridge 顺畅
           const now = Date.now();
-          if (now - lastBrightnessTime.current > 150) {
-            Brightness.setBrightnessAsync(newB).catch(()=>{});
+          if (now - lastBrightnessTime.current >= 80) {
+            Brightness.setBrightnessAsync(newB).catch(() => {});
             lastBrightnessTime.current = now;
           }
 
         } else if (gestureLock.current === 'volume') {
           const delta = -(dy / h) * 1.5;
-          let newV = Math.max(0, Math.min(1, initialVolume.current + delta));
-          // 🎚️ 竖向反馈条已包含图标 + 百分比，屏幕中间的指示块不再重复显示
+          const newV = Math.max(0, Math.min(1, initialVolume.current + delta));
           finalGestureValue.current = newV;
           gestureHudRef.current?.show('volume', newV);
 
-          // 🍎 与亮度分支一致：150ms 节流 + 1% 量化去重
-          //    每帧直接写 player.volume 会让原生音频管线反复重建 → 断续 / 破音
+          // 🍎 60ms 轻量节流 + 1% 量化去重：流畅跟手且无音频破音
           const now = Date.now();
-          if (now - lastVolumeTime.current > 150) {
+          if (now - lastVolumeTime.current >= 60) {
             const quantized = Math.round(newV * 100) / 100;
             if (quantized !== lastVolumeValue.current) {
               if (Math.abs(player.volume - quantized) > 0.0001) setPlayerVolume(player, quantized);
@@ -1529,6 +1567,7 @@ export default function CinemaScreen() {
           gestureLock.current = 'none';
           return;
         }
+        lastIndicatorRef.current = '';
         setIndicatorText('');
         // 🎚️ 手势结束：收起竖向反馈条（无论哪个分支都必须收起）
         gestureHudRef.current?.hide();
@@ -1621,6 +1660,7 @@ export default function CinemaScreen() {
         scrubActiveRef.current = false;
         if (safePlayer) previewScrub(safePlayer.currentTime);
         if (controlsVisibleRef.current) showUI();
+        lastIndicatorRef.current = '';
         setIndicatorText('');
         // 🎚️ 手势中断：同样收起竖向反馈条
         gestureHudRef.current?.hide();
@@ -1669,39 +1709,26 @@ export default function CinemaScreen() {
   //    'presniff'→ 临近片尾提前后台预嗅探下一集 m3u8，点击「跳过片尾」即秒切
   // ============================================================
 
-  // 下一集提前静默预嗅探：在距离片尾窗口前 90s（至少剩 120s）提前嗅探下一集 m3u8 并缓存
-  useEffect(() => {
-    if (isLocalMedia || !currentUrl || snifferUrl) return;
-    if (currentEpisodeIndex < 0 || currentEpisodeIndex >= episodeList.length - 1) return;
-    if (!Number.isFinite(duration) || duration <= 60) return;
-    const nextEp = episodeList[currentEpisodeIndex + 1];
-    if (!nextEp?.url) return;
-    if (getPreSniffedEpisode(nextEp.url)) return;
-    if (attemptedPreSniffUrlsRef.current.has(nextEp.url)) return;
-    const outroSec = skipSettings.outroEnabled ? skipSettings.outroSeconds : 0;
-    const triggerRemain = Math.max(120, outroSec + 90);
-    const remaining = duration - currentTime;
-    if (remaining > triggerRemain) return;
-    attemptedPreSniffUrlsRef.current.add(nextEp.url);
-    const t = setTimeout(() => {
+  // 下一集提前静默预嗅探：由 500ms 轮询通过 ref 直接触发（即使全屏控制层隐藏也能准确预嗅探）
+  useLayoutEffect(() => {
+    preSniffTriggerRef.current = (cur: number, dur: number) => {
+      if (isLocalMedia || !currentUrl || snifferUrlRef.current) return;
+      if (currentEpisodeIndex < 0 || currentEpisodeIndex >= episodeList.length - 1) return;
+      if (!Number.isFinite(dur) || dur <= 60) return;
+      const nextEp = episodeList[currentEpisodeIndex + 1];
+      if (!nextEp?.url) return;
+      if (getPreSniffedEpisode(nextEp.url)) return;
+      if (attemptedPreSniffUrlsRef.current.has(nextEp.url)) return;
+      const outroSec = skipSettings.outroEnabled ? skipSettings.outroSeconds : 0;
+      const triggerRemain = Math.max(120, outroSec + 90);
+      if (dur - cur > triggerRemain) return;
+      attemptedPreSniffUrlsRef.current.add(nextEp.url);
       snifferModeRef.current = 'presniff';
       setSnifferMode('presniff');
       snifferUrlRef.current = nextEp.url;
       setSnifferUrl(nextEp.url);
-    }, 0);
-    return () => clearTimeout(t);
-  }, [
-    isLocalMedia,
-    currentUrl,
-    snifferUrl,
-    currentEpisodeIndex,
-    episodeList,
-    duration,
-    currentTime,
-    skipSettings.outroEnabled,
-    skipSettings.outroSeconds,
-    getPreSniffedEpisode,
-  ]);
+    };
+  });
 
   // 监听切集请求 → 启动隐藏 WebView 嗅探新集（切集模式）
   //    🐞 修复「关闭影院后重新进入，约 10 秒后自动嗅探并播放上一次的视频」：
@@ -1921,18 +1948,11 @@ export default function CinemaScreen() {
     </View>
   );
 
-  // 🚨 P0 Android 原生闪退隔离：Android 上不再用 BlurTargetView 包裹播放器页面。
-  //    旧实现让 BlurTargetView 同时是「祖先容器」和「玻璃控件采样目标」，
-  //    内部还包含原生视频 Surface 与隐藏嗅探 WebView，形成循环 RenderNode 依赖，
-  //    在 Skia/Vulkan 合成下触发 SIGSEGV（libhwui.so computeClipAndTransformImpl 递归）。
-  //    iOS 保持 BlurTargetView 不变（Liquid Glass 采样路径）。
-  const PageContainer = Platform.OS === 'android' ? View : BlurTargetView;
+  // 🚀 性能优化：GlassSurface 在 iOS 与 Android 均不再采样 blurTarget，
+  //    移除包裹 VideoView 的多余原生 BlurTargetView 合成层，全屏硬解更流畅。
   return (
     <View style={[styles.container, { backgroundColor: isImmersive ? '#000' : palette.background }]}>
-      {/* 🧊 §11 / §13-4：iOS 下 BlurTargetView 作为真正的页面内容容器（flex:1），
-          把播放器 / 全屏视频 / 弹幕等真实内容包在里面，玻璃控件才能采样到真实画面。
-          Android 下退化为普通 View，玻璃控件改用半透明材质兜底（不采样）。 */}
-      <PageContainer ref={Platform.OS === 'android' ? undefined : blurTargetRef} style={[styles.container, { backgroundColor: isImmersive ? '#000' : palette.background }]}>
+      <View style={[styles.container, { backgroundColor: isImmersive ? '#000' : palette.background }]}>
 
       {/* 🕵️ 隐藏嗅探 WebView：用于选集抓取、切集与临近片尾预嗅探，1x1 透明 */}
       {snifferUrl ? (
@@ -2043,45 +2063,47 @@ export default function CinemaScreen() {
           {/* 🎚️ 音量/亮度竖向反馈条：左侧=亮度，右侧=音量，纯展示不拦截手势 */}
           <GestureFeedbackHud ref={gestureHudRef} />
 
-          {/* 🎛️ 全屏控制层（设计源 84:418）：顶部返回/影片名/同步状态/时间 + 底部进度/工具组/弹幕/播放共享/退出全屏 */}
-          <CinemaFullscreenControls
-            dark
-            position={currentTime}
-            duration={duration}
-            buffered={bufferedTime}
-            playing={isPlaying}
-            mediaTitle={mediaTitle}
-            episodeLabel={isLocalMedia ? '本地视频' : (currentEpisodeLabel || '第 1 集')}
-            syncLabel={isLocalMedia ? '本地离线播放' : safePartnerStatus}
-            connected={partnerJoined}
-            rate={selectedRate}
-            opacity={controlsOpacity}
-            interactive={controlsVisible && !showInput}
-            episodePanelOpen={showEpisodeDrawer}
-            speedPanelOpen={showFullscreenSpeed}
-            morePanelOpen={showMoreMenu}
-            invitePanelOpen={showFullscreenInvite}
-            onBack={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setIsImmersive(false); }}
-            onTogglePlay={handleTogglePlay}
-            onSeek={seekDirect}
-            onScrubStart={beginScrub}
-            onScrubPreview={previewScrub}
-            onScrubEnd={commitSeek}
-            onScrubCancel={cancelScrub}
-            onNextEpisode={switchNextEpisode}
-            onResync={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy); emitCommand('FORCE_SYNC', player?.currentTime || 0); }}
-            onOpenDanmakuInput={openDanmakuInput}
-            onSpeedPressIn={onSpeedPressIn}
-            onSpeedPressOut={onFullscreenSpeedPressOut}
-            onSpeedPressCancel={onSpeedPressCancel}
-            onOpenSpeed={() => toggleFullscreenPanel('speed')}
-            onOpenInvite={() => toggleFullscreenPanel('invite')}
-            onOpenEpisodes={() => toggleFullscreenPanel('episodes')}
-            onOpenMore={() => toggleFullscreenPanel('more')}
-            onChangeMedia={handleQuickBackToBrowser}
-            onExitFullscreen={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium); setIsImmersive(false); }}
-            blurTarget={blurTargetRef}
-          />
+          {/* 🎛️ 全屏控制层（仅在可见或淡出过程中挂载，隐藏态彻底释放 6 个玻璃模糊层，保障全屏满帧观影） */}
+          {controlsVisible && (
+            <CinemaFullscreenControls
+              dark
+              position={currentTime}
+              duration={duration}
+              buffered={bufferedTime}
+              playing={isPlaying}
+              mediaTitle={mediaTitle}
+              episodeLabel={isLocalMedia ? '本地视频' : (currentEpisodeLabel || '第 1 集')}
+              syncLabel={isLocalMedia ? '本地离线播放' : safePartnerStatus}
+              connected={partnerJoined}
+              rate={selectedRate}
+              opacity={controlsOpacity}
+              interactive={controlsVisible && !showInput}
+              episodePanelOpen={showEpisodeDrawer}
+              speedPanelOpen={showFullscreenSpeed}
+              morePanelOpen={showMoreMenu}
+              invitePanelOpen={showFullscreenInvite}
+              onBack={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setIsImmersive(false); }}
+              onTogglePlay={handleTogglePlay}
+              onSeek={seekDirect}
+              onScrubStart={beginScrub}
+              onScrubPreview={previewScrub}
+              onScrubEnd={commitSeek}
+              onScrubCancel={cancelScrub}
+              onNextEpisode={switchNextEpisode}
+              onResync={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy); emitCommand('FORCE_SYNC', player?.currentTime || 0); }}
+              onOpenDanmakuInput={openDanmakuInput}
+              onSpeedPressIn={onSpeedPressIn}
+              onSpeedPressOut={onFullscreenSpeedPressOut}
+              onSpeedPressCancel={onSpeedPressCancel}
+              onOpenSpeed={() => toggleFullscreenPanel('speed')}
+              onOpenInvite={() => toggleFullscreenPanel('invite')}
+              onOpenEpisodes={() => toggleFullscreenPanel('episodes')}
+              onOpenMore={() => toggleFullscreenPanel('more')}
+              onChangeMedia={handleQuickBackToBrowser}
+              onExitFullscreen={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium); setIsImmersive(false); }}
+              blurTarget={blurTargetRef}
+            />
+          )}
 
         </View>
       )}
@@ -2251,7 +2273,7 @@ export default function CinemaScreen() {
           </Animated.View>
         </KeyboardAvoidingView>
       )}
-      </PageContainer>
+      </View>
     </View>
   );
 }

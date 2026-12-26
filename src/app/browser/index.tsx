@@ -1,7 +1,6 @@
 // --- START OF FILE src/app/browser/index.tsx ---
 import React, { useRef, useState, useMemo, useCallback, useEffect, type ComponentProps, type ComponentRef } from 'react';
 import { View, StyleSheet, Text, Keyboard, Platform, UIManager, Alert, Animated, TextInput, useWindowDimensions } from 'react-native';
-import { BlurTargetView } from 'expo-blur';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { HistoryNavigation } from '../../hooks/browser/watchHistoryLogic';
 import type { PendingResumeTask } from '../../context/BrowserSessionContext';
@@ -807,14 +806,10 @@ export default function BrowserScreen() {
     webViewRef.current?.reload();
   }, []);
 
-  // 🚨 P0 Android 原生闪退隔离：Android 上不再用 BlurTargetView 包裹原生 WebView。
-  //    Chromium 的 RenderNode 一旦被纳入 blur 采样链，会与 Skia/Vulkan 合成冲突
-  //    （SIGTRAP libwebviewchromium.so WebViewFunctor::drawVk / SIGSEGV libhwui.so）。
-  //    iOS 保持 BlurTargetView 不变（Liquid Glass 采样路径）。
-  const ContentContainer = Platform.OS === 'android' ? View : BlurTargetView;
+  // 🚀 性能优化：GlassSurface 不再采样 blurTarget，移除包裹 WebView 的多余原生 BlurTargetView 合成层。
   return (
     <View style={[styles.container, { backgroundColor: palette.canvas }]}>
-      <ContentContainer ref={Platform.OS === 'android' ? undefined : blurTargetRef} style={styles.container}>
+      <View style={styles.container}>
         {hasNavigated ? (
           <View style={styles.webContainer}>
             <Animated.View
@@ -904,7 +899,7 @@ export default function BrowserScreen() {
             onAddBookmark={handleStartPageAddBookmark}
           />
         )}
-      </ContentContainer>
+      </View>
 
       {/* 🌐 悬浮玻璃控制层（设计源 117:402 / 114:405 / 164:662）：
           全屏 WebView 之上叠加顶栏（关闭 / 地址 / 设置）与底栏导航工具栏。

@@ -178,7 +178,7 @@ export default function CinemaFullscreenControls({
             }}
             style={({ pressed }) => [pressed && styles.pressed]}
           >
-            <GlassSurface dark radius={20} blurTarget={blurTarget} style={styles.circleBtn}>
+            <GlassSurface dark radius={20} interactive={false} blurTarget={blurTarget} style={styles.circleBtn}>
               <SemanticIcon name="chevronBack" size={20} color="#f5f5f7" />
             </GlassSurface>
           </Pressable>
@@ -227,7 +227,7 @@ export default function CinemaFullscreenControls({
           </View>
         </View>
 
-        <GlassSurface dark radius={20} blurTarget={blurTarget} style={styles.headerActionsPill}>
+        <GlassSurface dark radius={20} interactive={false} blurTarget={blurTarget} style={styles.headerActionsPill}>
           <Pressable
             onPress={onResync}
             accessibilityRole="button"
@@ -365,7 +365,7 @@ export default function CinemaFullscreenControls({
         {/* 底部控制行 */}
         <View style={styles.actionsRow}>
           <View style={styles.actionsLeft}>
-            <GlassSurface dark radius={20} blurTarget={blurTarget} style={styles.playbackPill}>
+            <GlassSurface dark radius={20} interactive={false} blurTarget={blurTarget} style={styles.playbackPill}>
               <Pressable
                 onPress={onTogglePlay}
                 accessibilityRole="button"
@@ -393,6 +393,7 @@ export default function CinemaFullscreenControls({
               <GlassSurface
                 dark
                 radius={20}
+                interactive={false}
                 blurTarget={blurTarget}
                 style={[styles.danmakuPill, { width: geo.danmakuWidth }]}
               >
@@ -411,7 +412,7 @@ export default function CinemaFullscreenControls({
           </View>
 
           <View style={styles.actionsRight}>
-            <GlassSurface dark radius={20} blurTarget={blurTarget} style={styles.toolsPill}>
+            <GlassSurface dark radius={20} interactive={false} blurTarget={blurTarget} style={styles.toolsPill}>
               <PlaybackSpeedButton
                 testID="fullscreen-speed-btn"
                 accessibilityLabel={`播放倍速，当前 ${rate} 倍`}
@@ -464,7 +465,7 @@ export default function CinemaFullscreenControls({
               accessibilityLabel="退出全屏"
               style={({ pressed }) => [pressed && styles.pressed]}
             >
-              <GlassSurface dark radius={20} blurTarget={blurTarget} style={styles.circleBtn}>
+              <GlassSurface dark radius={20} interactive={false} blurTarget={blurTarget} style={styles.circleBtn}>
                 <SemanticIcon name="contract" size={20} color="#f5f5f7" />
               </GlassSurface>
             </Pressable>

@@ -55,7 +55,7 @@ export default function CinemaHomeDock({
         style={[styles.tabletHost, { top: topOffset }]}
         testID="cinema-home-dock-tablet"
       >
-        <GlassSurface dark={dark} radius={26} blurTarget={blurTarget} style={styles.tabletPill}>
+        <GlassSurface dark={dark} radius={26} interactive={false} blurTarget={blurTarget} style={styles.tabletPill}>
           {items.map((item) => {
             const color = item.selected ? palette.dockSelectedText : palette.dockText;
             const badgeCount = item.unread && item.unread > 0 ? item.unread : 0;
@@ -98,7 +98,7 @@ export default function CinemaHomeDock({
       style={[styles.phoneHost, { bottom: bottomOffset }]}
       testID="cinema-home-dock-phone"
     >
-      <GlassSurface dark={dark} radius={32} blurTarget={blurTarget} style={styles.phonePill}>
+      <GlassSurface dark={dark} radius={32} interactive={false} blurTarget={blurTarget} style={styles.phonePill}>
         {items.map((item) => {
           const color = item.selected ? palette.dockSelectedText : palette.dockText;
           const badgeCount = item.unread && item.unread > 0 ? item.unread : 0;

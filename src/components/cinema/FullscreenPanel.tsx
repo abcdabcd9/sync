@@ -80,6 +80,7 @@ export default function FullscreenPanel({
         <GlassSurface
           dark
           radius={22}
+          interactive={false}
           blurTarget={blurTarget}
           style={[styles.glass, contentStyle]}
         >

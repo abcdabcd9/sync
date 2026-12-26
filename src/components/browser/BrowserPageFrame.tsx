@@ -1,6 +1,5 @@
-import { createContext, useContext, useMemo, useRef, type ComponentRef, type ReactNode } from 'react';
-import { Platform, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { BlurTargetView } from 'expo-blur';
+import { createContext, useContext, useMemo, type ReactNode } from 'react';
+import { StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { haptic } from '../../constants/haptics';
 import GlassSurface from '../ui/GlassSurface';
@@ -40,7 +39,6 @@ export default function BrowserPageFrame({
   const geometry = browserPageGeometry(layout, insets);
   const colors = browserChromeColors[dark ? 'dark' : 'light'];
   const type = useSharedTypography();
-  const blurTarget = useRef<ComponentRef<typeof View> | null>(null);
 
   const scrollCtx = useMemo<BrowserPageScrollContextValue>(
     () => ({
@@ -59,11 +57,9 @@ export default function BrowserPageFrame({
     [geometry.titleY, insets.bottom, colors.primaryText, title, type],
   );
 
-  // 🚨 P0 Android 原生闪退隔离：Android 不使用 BlurTargetView 采样（见 GlassSurface）。
-  const ContentContainer = Platform.OS === 'android' ? View : BlurTargetView;
   return (
     <View style={[styles.root, { backgroundColor: colors.canvas }]}>
-      <ContentContainer ref={Platform.OS === 'android' ? undefined : blurTarget} style={styles.root}>
+      <View style={styles.root}>
         <View style={styles.body}>
           <View style={[styles.column, { maxWidth: geometry.columnWidth, width: width - 2 * geometry.contentInset }]}>
             <BrowserPageScrollContext.Provider value={scrollCtx}>
@@ -71,7 +67,7 @@ export default function BrowserPageFrame({
             </BrowserPageScrollContext.Provider>
           </View>
         </View>
-      </ContentContainer>
+      </View>
       <View
         pointerEvents="box-none"
         style={[styles.navBar, {
@@ -88,7 +84,7 @@ export default function BrowserPageFrame({
           }}
           accessibilityLabel="返回"
         >
-          <GlassSurface dark={dark} blurTarget={blurTarget} radius={22} style={styles.back}>
+          <GlassSurface dark={dark} radius={22} style={styles.back}>
             <SemanticIcon name="chevronBack" size={22} color={colors.primaryText} />
           </GlassSurface>
         </SpringGlassPressable>
@@ -99,7 +95,7 @@ export default function BrowserPageFrame({
             accessibilityLabel="清空"
             testID="browser-clear"
           >
-            <GlassSurface dark={dark} blurTarget={blurTarget} radius={22} style={styles.back}>
+            <GlassSurface dark={dark} radius={22} style={styles.back}>
               <SemanticIcon
                 name="trash"
                 size={20}

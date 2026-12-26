@@ -67,7 +67,7 @@ export default function BrowserGlassChrome({
         style={[styles.addressWrap, { top: geometry.top, width: addressWidth }]}
         pointerEvents="box-none"
       >
-        <GlassSurface dark={dark} radius={metrics.addressBar.radius} blurTarget={blurTarget} style={styles.addressBar}>
+        <GlassSurface dark={dark} radius={metrics.addressBar.radius} interactive={false} blurTarget={blurTarget} style={styles.addressBar}>
           {addingBookmark && (
             <Pressable onPress={onCancelBookmark} hitSlop={8} accessibilityRole="button" accessibilityLabel="取消添加书签">
               <SemanticIcon name="close" size={16} color={colors.secondaryText} weight="500" />
@@ -105,7 +105,7 @@ export default function BrowserGlassChrome({
       >
         <View style={styles.navToolbar}>
           <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-            <GlassSurface dark={dark} radius={metrics.navToolbar.radius} blurTarget={blurTarget} style={StyleSheet.absoluteFill}>{null}</GlassSurface>
+            <GlassSurface dark={dark} radius={metrics.navToolbar.radius} interactive={false} blurTarget={blurTarget} style={StyleSheet.absoluteFill}>{null}</GlassSurface>
           </View>
           <Pressable testID="browser-back" style={styles.navBtn} onPress={onGoBack} disabled={!canGoBack} accessibilityState={{ disabled: !canGoBack }} accessibilityRole="button" accessibilityLabel="后退">
             <SemanticIcon name="chevronLeft" size={22} color={canGoBack ? colors.primaryText : colors.secondaryText} weight="500" />

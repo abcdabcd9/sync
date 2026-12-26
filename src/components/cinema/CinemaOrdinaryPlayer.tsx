@@ -642,6 +642,7 @@ export default function CinemaOrdinaryPlayer({
       <GlassSurface
         dark={isDark}
         radius={32}
+        interactive={false}
         blurTarget={blurTarget}
         style={[
           styles.toolbarPill,

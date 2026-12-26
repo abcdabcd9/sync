@@ -119,6 +119,12 @@ function FloatingPlayerContent({
 
   const isCinemaRoute = pathname === '/cinema' || pathname.startsWith('/cinema/');
   const isHidden = (isCinemaRoute && !isMinimized) || forceHide;
+  const [rendered, setRendered] = useState(!isHidden);
+  const [prevHidden, setPrevHidden] = useState(isHidden);
+  if (isHidden !== prevHidden) {
+    setPrevHidden(isHidden);
+    if (!isHidden) setRendered(true);
+  }
 
   useEffect(() => {
     if (isCinemaRoute && isMinimized) {
@@ -130,11 +136,20 @@ function FloatingPlayerContent({
 
   useEffect(() => {
     if (isHidden) {
-      Animated.timing(slideAnim, {
+      if (!rendered) return undefined;
+      let alive = true;
+      const anim = Animated.timing(slideAnim, {
         toValue: 200,
-        duration: 240,
+        duration: 200,
         useNativeDriver: true,
-      }).start();
+      });
+      anim.start(({ finished }) => {
+        if (alive && finished) setRendered(false);
+      });
+      return () => {
+        alive = false;
+        anim.stop();
+      };
     } else if (currentUrl) {
       Animated.spring(slideAnim, {
         toValue: 0,
@@ -143,7 +158,8 @@ function FloatingPlayerContent({
         useNativeDriver: true,
       }).start();
     }
-  }, [isHidden, currentUrl, slideAnim]);
+    return undefined;
+  }, [isHidden, rendered, currentUrl, slideAnim]);
 
   const snapToDock = useCallback((side: 'left' | 'right') => {
     setDockSide(side);
@@ -209,6 +225,8 @@ function FloatingPlayerContent({
     }
   };
 
+  if (!rendered) return null;
+
   const safeBottom = Math.max(insets.bottom, Platform.OS === 'ios' ? 34 : 24);
   const dynamicBottom = safeBottom + 64 + 16;
   const accentColor = isDark ? '#409cff' : '#007aff';
@@ -256,6 +274,7 @@ function FloatingPlayerContent({
           <GlassSurface
             dark={isDark}
             radius={30}
+            interactive={false}
             style={[styles.card, { width: cardWidth }]}
           >
             <View style={[styles.badgeIcon, { backgroundColor: accentColor }]}>
@@ -321,7 +340,7 @@ function FloatingPlayerContent({
           accessibilityLabel="展开悬浮播放器"
           style={styles.dockHitArea}
         >
-          <GlassSurface dark={isDark} radius={22} style={styles.dockPill}>
+          <GlassSurface dark={isDark} radius={22} interactive={false} style={styles.dockPill}>
             <SemanticIcon
               name={dockSide === 'left' ? 'chevronRight' : 'chevronBack'}
               size={20}
