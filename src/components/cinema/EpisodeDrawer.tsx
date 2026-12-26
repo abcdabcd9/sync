@@ -132,6 +132,7 @@ export default function EpisodeDrawer({
         <GlassSurface
           dark={dark}
           radius={geo.sheet.radius}
+          interactive={false}
           blurTarget={blurTarget}
           style={[styles.sheet, { backgroundColor: surface.sheetBg }]}
         >

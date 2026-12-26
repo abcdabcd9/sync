@@ -89,7 +89,7 @@ export default function OrdinaryMorePopover({
           },
         ]}
       >
-        <GlassSurface dark={dark} radius={22} blurTarget={blurTarget} style={styles.card}>
+        <GlassSurface dark={dark} radius={22} interactive={false} blurTarget={blurTarget} style={styles.card}>
           {/* 1. 弹幕：点击行切换显隐，右侧保留发送弹幕快捷入口 */}
           <View style={[styles.row, { borderBottomColor: dividerColor }]}>
             <Pressable

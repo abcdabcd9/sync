@@ -690,6 +690,13 @@ export default function CinemaScreen() {
         setOutroButtonVisible((prev) => (prev === nextOutro ? prev : nextOutro));
         preSniffTriggerRef.current(cur, dur);
 
+        // 远端同步或系统媒体控制改变播放态时，即便全屏控制层隐藏也要同步 isPlaying（驱动防息屏），
+        // 仅在状态真正翻转时触发更新，稳态播放期间仍保持 0 重渲染。
+        if (!IS_IOS || player.playing || !isIOSRateTransitionActive(player)) {
+          const playingNow = player.playing;
+          setIsPlaying((prev) => (prev === playingNow ? prev : playingNow));
+        }
+
         // 全屏且控制层已隐藏：无需驱动 React 重渲染，保证 100% 原生硬件视频帧率
         if (immersiveRef.current && !controlsVisibleRef.current && !moreMenuVisibleRef.current) {
           return;
@@ -931,9 +938,14 @@ export default function CinemaScreen() {
     if (speedLongPressRef.current || isScrubbing.current) return;
     if (hideTimer.current) clearTimeout(hideTimer.current);
     setShowMoreMenu(false);
-    // 🎛️ 立即同步 ref：单击隐藏后立刻标记为不可见，下一次单击即按「显示」处理，
-    //    淡出完成后卸载全屏玻璃控制层，消除隐藏态的 GPU 模糊合成开销。
+    // 🎛️ 立即同步 ref：单击隐藏后立刻标记为不可见，下一次单击即按「显示」处理；
+    //    普通模式由 CinemaOrdinaryPlayer 自行淡出，直接置 false 消除双重动画延迟；
+    //    全屏模式淡出完成后卸载玻璃控制层，彻底释放隐藏态 GPU 模糊层。
     controlsVisibleRef.current = false;
+    if (!immersiveRef.current) {
+      setControlsVisible(false);
+      return;
+    }
     Animated.timing(controlsOpacity, {
       toValue: 0,
       duration: 180,
@@ -961,6 +973,20 @@ export default function CinemaScreen() {
     if (moreMenuVisibleRef.current || speedLongPressRef.current || isScrubbing.current) return;
     hideTimer.current = setTimeout(hideUI, 5000);
   }, [controlsOpacity, hideUI, syncPlayerTimeToState]);
+
+  // 浮层全部关闭后恢复 5s 自动隐藏定时器，避免关闭更多/选集/邀请浮层后控制栏一直常驻不隐藏
+  const anyOverlayOpen =
+    showFullscreenInvite || showFullscreenSpeed || showSkipSettings || showInput || showEpisodeDrawer || showMoreMenu;
+  useEffect(() => {
+    if (anyOverlayOpen) {
+      if (hideTimer.current) clearTimeout(hideTimer.current);
+      return;
+    }
+    if (controlsVisibleRef.current && !speedLongPressRef.current && !isScrubbing.current) {
+      if (hideTimer.current) clearTimeout(hideTimer.current);
+      hideTimer.current = setTimeout(hideUI, 5000);
+    }
+  }, [anyOverlayOpen, hideUI]);
 
   // 进入全屏时预读一次当前屏幕亮度，保证首次左侧滑动零延迟使用真实初值
   useEffect(() => {
@@ -1101,6 +1127,9 @@ export default function CinemaScreen() {
   const performSeek = useCallback((seconds: number, resumePlayback: boolean) => {
     if (!player) return;
     const newTime = clampSeekTime(seconds);
+    currentTimeRef.current = newTime;
+    lastRenderedTimeRef.current = newTime;
+    setCurrentTime(newTime);
     // 📊 缓存判定：目标点落在缓存区外（且非本地视频）→ 立即弹「正在加载中」
     const isBuffered = isLocalMedia || (bufferedRef.current > 0 && newTime <= bufferedRef.current + 0.5);
     if (!isBuffered) setForceLoadingHint(true);
@@ -1606,6 +1635,9 @@ export default function CinemaScreen() {
         } else if (gestureLock.current === 'horizontal') {
           // 🎚️ 方案 A：滑动全程唯一一次真实 seek
           const targetTime = clampSeekTime(progressRef.current * durationRef.current);
+          currentTimeRef.current = targetTime;
+          lastRenderedTimeRef.current = targetTime;
+          setCurrentTime(targetTime);
           if (IS_IOS) cancelIOSRateTransition(player);
           // 📊 与进度条拖动一致：目标落在缓存区外（且非本地视频）→ 立即弹「正在加载中」
           const isBuffered = isLocalMedia || (bufferedRef.current > 0 && targetTime <= bufferedRef.current + 0.5);

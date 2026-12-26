@@ -275,8 +275,9 @@ export default function BrowserScreen() {
             getCachedWebTitle(result.pageUrl) ||
             cleanWebMediaTitle(actualLoadedTitle.current) ||
             (active?.title && !isPlaceholderMediaTitle(active.title) ? active.title.trim() : '') ||
-            null;
-          loadUrl(result.url, result.pageUrl || null, launchTitle ? { title: launchTitle } : undefined);
+            '';
+          if (launchTitle && result.pageUrl) rememberWebTitle(result.pageUrl, launchTitle);
+          loadUrl(result.url, result.pageUrl || null);
           return true;
         });
         return 'matched';
@@ -670,19 +671,19 @@ export default function BrowserScreen() {
         getCachedWebTitle(pageUrl) ||
         cleanWebMediaTitle(actualLoadedTitle.current) ||
         (pendingResume?.title && !isPlaceholderMediaTitle(pendingResume.title) ? pendingResume.title.trim() : '') ||
-        null;
-      const launchOptions = launchTitle ? { title: launchTitle } : undefined;
+        '';
+      if (launchTitle && pageUrl) rememberWebTitle(pageUrl, launchTitle);
       if (manualResumeTask) {
         goCinema(() => {
           const active = pendingResumeRef.current;
           if (!browserAliveRef.current || active?.taskId !== manualResumeTask.taskId || isResumeTaskExpired(active)) return false;
           committedHandoffRef.current = active.taskId;
           updatePendingResumeStatus(active.taskId, RESUME_TASK_STATUS.MATCHED);
-          loadUrl(target, pageUrl, launchOptions);
+          loadUrl(target, pageUrl);
           return true;
         });
       } else {
-        loadUrl(target, pageUrl, launchOptions);
+        loadUrl(target, pageUrl);
         goCinema();
       }
     },

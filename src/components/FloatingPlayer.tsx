@@ -17,6 +17,7 @@ import { SPRING } from '../constants/motion';
 import { useAppTheme } from '../context/ThemeContext';
 import { useCinema } from '../hooks/useCinema';
 import { useOwnerKey } from '../hooks/useOwnerKey';
+import { useWebMediaTitle } from '../services/cinema/webPosterResolver';
 import GlassSurface from './ui/GlassSurface';
 import SemanticIcon from './ui/SemanticIcon';
 import { glassControlColors } from './ui/glassControls';
@@ -31,6 +32,9 @@ import { useSharedTypography } from './ui/sharedTypography';
 export default function FloatingPlayer() {
   const {
     currentUrl,
+    customTitle,
+    episodePageUrl,
+    isLocalMedia,
     closePlayer,
     isPlaying,
     togglePlay,
@@ -56,6 +60,9 @@ export default function FloatingPlayer() {
   return (
     <FloatingPlayerContent
       currentUrl={currentUrl}
+      customTitle={customTitle}
+      episodePageUrl={episodePageUrl}
+      isLocalMedia={isLocalMedia}
       closePlayer={closePlayer}
       isPlaying={isPlaying}
       togglePlay={togglePlay}
@@ -67,6 +74,9 @@ export default function FloatingPlayer() {
 
 interface FloatingPlayerContentProps {
   currentUrl: string;
+  customTitle: string | null;
+  episodePageUrl: string | null;
+  isLocalMedia: boolean;
   closePlayer: () => void;
   isPlaying: boolean;
   togglePlay: () => void;
@@ -111,6 +121,9 @@ function createFloatingPanResponder(bridge: FloatingDragBridge) {
 
 function FloatingPlayerContent({
   currentUrl,
+  customTitle,
+  episodePageUrl,
+  isLocalMedia,
   closePlayer,
   isPlaying,
   togglePlay,
@@ -120,6 +133,10 @@ function FloatingPlayerContent({
   const { isDark } = useAppTheme();
   const palette = isDark ? glassControlColors.dark : glassControlColors.light;
   const type = useSharedTypography();
+  const resolvedWebTitle = useWebMediaTitle(episodePageUrl, isLocalMedia ? null : customTitle);
+  const displayTitle =
+    (isLocalMedia ? customTitle?.trim() : (resolvedWebTitle || customTitle?.trim())) ||
+    '同步放映厅';
   const router = useRouter();
   const pathname = usePathname();
   const insets = useSafeAreaInsets();
@@ -289,6 +306,7 @@ function FloatingPlayerContent({
     if (dockSide !== 'none') return;
     haptic.medium();
     setIsMinimized(false);
+    lastPanXRef.current = 0;
     panX.setValue(0);
     dockAnim.setValue(0);
     setDockSide('none');
@@ -357,7 +375,7 @@ function FloatingPlayerContent({
                 numberOfLines={1}
                 style={[styles.title, type('600'), { color: palette.primaryText }]}
               >
-                同步放映厅
+                {displayTitle}
               </Text>
               <Text
                 numberOfLines={1}
