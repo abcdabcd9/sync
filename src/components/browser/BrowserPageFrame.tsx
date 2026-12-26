@@ -87,18 +87,21 @@ export default function BrowserPageFrame({
           <Pressable
             onPress={onClear}
             disabled={clearDisabled}
-            hitSlop={8}
             accessibilityRole="button"
+            accessibilityLabel="清空"
             testID="browser-clear"
-            style={[styles.clear, layout === 'compact' && styles.compactClear]}
+            style={({ pressed }) => [
+              clearDisabled && styles.disabled,
+              pressed && !clearDisabled && styles.pressed,
+            ]}
           >
-            <Text
-              style={[browserChromeType.clearAction, type('500'), {
-                color: clearDisabled ? colors.secondaryText : colors.accent,
-              }]}
-            >
-              清空
-            </Text>
+            <GlassSurface dark={dark} blurTarget={blurTarget} radius={22} style={styles.back}>
+              <SemanticIcon
+                name="trash"
+                size={20}
+                color={clearDisabled ? colors.secondaryText : colors.primaryText}
+              />
+            </GlassSurface>
           </Pressable>
         )}
       </View>
@@ -118,6 +121,6 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  clear: { paddingVertical: 8 },
-  compactClear: { paddingHorizontal: 10 },
+  pressed: { opacity: 0.7 },
+  disabled: { opacity: 0.45 },
 });
