@@ -13,6 +13,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { WatchRecord } from '../../hooks/browser/watchHistoryLogic';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
+import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
 import { useSharedTypography } from '../ui/sharedTypography';
 import { cinemaHomePlaceholderAssets } from './cinemaHomeAssets';
@@ -272,56 +273,14 @@ export default function CinemaHomeView({
           paddingHorizontal: geometry.inset,
         }}
       >
-        {/* 顶栏：影院大标题 + 离线/本地视频 & 历史记录圆形快捷按钮 */}
+        {/* 顶栏标题：影院大标题随内容滚动，右上两个 Liquid Glass 按钮绝对悬浮穿透 */}
         <View
           testID="cinema-home-header"
-          style={[styles.header, { marginBottom: tablet ? 20 : 18 }]}
+          style={[styles.header, { marginBottom: tablet ? 20 : 18, paddingRight: onDownloads ? 104 : 52 }]}
         >
           <Text style={[cinemaHomeType.pageTitle, font('700'), { color: palette.primaryText }]}>
             影院
           </Text>
-          <View style={styles.headerActions}>
-            {onDownloads && (
-              <Pressable
-                testID="cinema-home-downloads-btn"
-                onPress={onDownloads}
-                accessibilityRole="button"
-                accessibilityLabel="离线下载与本地视频"
-                style={({ pressed }) => [
-                  styles.historyBtn,
-                  { backgroundColor: palette.historyButtonBg, borderColor: palette.cardBorder },
-                  pressed && styles.pressed,
-                ]}
-              >
-                <SemanticIcon name="download" size={21} color={palette.primaryText} />
-                {(activeDownloadCount > 0 || offlineCount > 0) && (
-                  <View
-                    style={[
-                      styles.downloadBadge,
-                      { backgroundColor: activeDownloadCount > 0 ? palette.accent : palette.secondaryText },
-                    ]}
-                  >
-                    <Text style={[styles.downloadBadgeText, font('700')]}>
-                      {activeDownloadCount > 0 ? activeDownloadCount : offlineCount}
-                    </Text>
-                  </View>
-                )}
-              </Pressable>
-            )}
-            <Pressable
-              testID="cinema-home-history-btn"
-              onPress={onHistory}
-              accessibilityRole="button"
-              accessibilityLabel="观看历史"
-              style={({ pressed }) => [
-                styles.historyBtn,
-                { backgroundColor: palette.historyButtonBg, borderColor: palette.cardBorder },
-                pressed && styles.pressed,
-              ]}
-            >
-              <SemanticIcon name="history" size={22} color={palette.primaryText} />
-            </Pressable>
-          </View>
         </View>
 
         {/* 主视觉区域：横屏平板采用左右分栏，其余垂直排布 */}
@@ -440,12 +399,56 @@ export default function CinemaHomeView({
           </View>
         )}
       </ScrollView>
+
+      {/* 右上悬浮 Liquid Glass 快捷按钮（离线/本地视频 + 观看历史）：上滑时内容自然穿透到玻璃圆钮后方 */}
+      <View
+        pointerEvents="box-none"
+        style={[styles.floatingHeaderActions, { top: topPad, right: geometry.inset }]}
+      >
+        {onDownloads && (
+          <Pressable
+            testID="cinema-home-downloads-btn"
+            onPress={onDownloads}
+            accessibilityRole="button"
+            accessibilityLabel="离线下载与本地视频"
+            style={({ pressed }) => [styles.actionBtnWrap, pressed && styles.pressed]}
+          >
+            <GlassSurface dark={dark} radius={22} style={styles.historyBtn}>
+              <SemanticIcon name="download" size={21} color={palette.primaryText} />
+            </GlassSurface>
+            {(activeDownloadCount > 0 || offlineCount > 0) && (
+              <View
+                pointerEvents="none"
+                style={[
+                  styles.downloadBadge,
+                  { backgroundColor: activeDownloadCount > 0 ? palette.accent : palette.secondaryText },
+                ]}
+              >
+                <Text style={[styles.downloadBadgeText, font('700')]}>
+                  {activeDownloadCount > 0 ? activeDownloadCount : offlineCount}
+                </Text>
+              </View>
+            )}
+          </Pressable>
+        )}
+        <Pressable
+          testID="cinema-home-history-btn"
+          onPress={onHistory}
+          accessibilityRole="button"
+          accessibilityLabel="观看历史"
+          style={({ pressed }) => [styles.actionBtnWrap, pressed && styles.pressed]}
+        >
+          <GlassSurface dark={dark} radius={22} style={styles.historyBtn}>
+            <SemanticIcon name="history" size={22} color={palette.primaryText} />
+          </GlassSurface>
+        </Pressable>
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1 },
+  screen: { flex: 1, position: 'relative' },
   pressed: { opacity: 0.78 },
   header: {
     flexDirection: 'row',
@@ -453,10 +456,15 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     minHeight: 46,
   },
-  headerActions: {
+  floatingHeaderActions: {
+    position: 'absolute',
+    zIndex: 20,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+  },
+  actionBtnWrap: {
+    position: 'relative',
   },
   downloadBadge: {
     position: 'absolute',
@@ -477,15 +485,8 @@ const styles = StyleSheet.create({
   historyBtn: {
     width: 44,
     height: 44,
-    borderRadius: 22,
-    borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.06,
-    shadowRadius: 10,
-    elevation: 2,
   },
   landscapeSplit: {
     flexDirection: 'row',
