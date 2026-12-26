@@ -1076,3 +1076,87 @@ export function useWebMediaTitle(
   if (resolvedByPage.page === pageUrl && resolvedByPage.title) return resolvedByPage.title;
   return getCachedWebTitle(pageUrl);
 }
+
+/**
+ * 为全局悬浮窗等单媒体卡片同时解析真实剧名与封面图 URL（复用观看历史同一套缓存与抓取器）。
+ */
+export function useWebMediaInfo(
+  pageUrl: string | null | undefined,
+  customTitle?: string | null,
+): { title: string; posterUrl: string; retryPoster: () => void } {
+  const cleanCustom =
+    customTitle && !isPlaceholderMediaTitle(customTitle)
+      ? cleanWebMediaTitle(customTitle) || customTitle.trim()
+      : '';
+
+  const [resolved, setResolved] = useState<{ page: string; title: string; posterUrl: string }>({
+    page: pageUrl || '',
+    title: cleanCustom || getCachedWebTitle(pageUrl),
+    posterUrl: getCachedWebPoster(pageUrl),
+  });
+
+  useEffect(() => {
+    if (!pageUrl || !/^https?:\/\//i.test(pageUrl)) return undefined;
+
+    let cancelled = false;
+    void (async () => {
+      await ensureCacheLoaded();
+      if (cancelled) return;
+      const cachedTitle = cleanCustom || getCachedWebTitle(pageUrl);
+      const cachedPoster = getCachedWebPoster(pageUrl);
+      if (cachedTitle && isUsablePosterUrl(cachedPoster)) {
+        setResolved({ page: pageUrl, title: cachedTitle, posterUrl: cachedPoster });
+        return;
+      }
+      if (cachedTitle || isUsablePosterUrl(cachedPoster)) {
+        setResolved({
+          page: pageUrl,
+          title: cachedTitle,
+          posterUrl: isUsablePosterUrl(cachedPoster) ? cachedPoster : '',
+        });
+      }
+      const meta = await resolveWebMediaForPage(pageUrl, { hintTitle: cleanCustom || undefined });
+      if (!cancelled) {
+        setResolved({
+          page: pageUrl,
+          title: cleanCustom || meta.title || cachedTitle,
+          posterUrl: isUsablePosterUrl(meta.posterUrl) ? meta.posterUrl! : cachedPoster,
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pageUrl, cleanCustom]);
+
+  const retryPoster = useCallback(() => {
+    if (!pageUrl || !/^https?:\/\//i.test(pageUrl)) return;
+    void resolveWebMediaForPage(pageUrl, {
+      hintTitle: cleanCustom || undefined,
+      forceRefresh: true,
+    }).then((meta) => {
+      if (isUsablePosterUrl(meta.posterUrl)) {
+        setResolved((prev) => ({
+          page: pageUrl,
+          title: cleanCustom || meta.title || prev.title,
+          posterUrl: meta.posterUrl!,
+        }));
+      }
+    });
+  }, [pageUrl, cleanCustom]);
+
+  const cachedTitle = getCachedWebTitle(pageUrl);
+  const cachedPoster = getCachedWebPoster(pageUrl);
+  const samePage = resolved.page === (pageUrl || '');
+  return {
+    title: cleanCustom || (samePage && resolved.title ? resolved.title : cachedTitle),
+    posterUrl:
+      samePage && isUsablePosterUrl(resolved.posterUrl)
+        ? resolved.posterUrl
+        : isUsablePosterUrl(cachedPoster)
+          ? cachedPoster
+          : '',
+    retryPoster,
+  };
+}

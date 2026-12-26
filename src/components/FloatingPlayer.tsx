@@ -10,6 +10,7 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
+import { Image } from 'expo-image';
 import { usePathname, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { haptic } from '../constants/haptics';
@@ -17,7 +18,11 @@ import { SPRING } from '../constants/motion';
 import { useAppTheme } from '../context/ThemeContext';
 import { useCinema } from '../hooks/useCinema';
 import { useOwnerKey } from '../hooks/useOwnerKey';
-import { useWebMediaTitle } from '../services/cinema/webPosterResolver';
+import {
+  buildPosterImageHeaders,
+  isUsablePosterUrl,
+  useWebMediaInfo,
+} from '../services/cinema/webPosterResolver';
 import GlassSurface from './ui/GlassSurface';
 import SemanticIcon from './ui/SemanticIcon';
 import { glassControlColors } from './ui/glassControls';
@@ -133,10 +138,19 @@ function FloatingPlayerContent({
   const { isDark } = useAppTheme();
   const palette = isDark ? glassControlColors.dark : glassControlColors.light;
   const type = useSharedTypography();
-  const resolvedWebTitle = useWebMediaTitle(episodePageUrl, isLocalMedia ? null : customTitle);
+  const { title: resolvedWebTitle, posterUrl: resolvedPosterUrl, retryPoster } = useWebMediaInfo(
+    isLocalMedia ? null : episodePageUrl,
+    isLocalMedia ? null : customTitle,
+  );
   const displayTitle =
     (isLocalMedia ? customTitle?.trim() : (resolvedWebTitle || customTitle?.trim())) ||
     '同步放映厅';
+  const [failedPosterUrl, setFailedPosterUrl] = useState<string | null>(null);
+  const retriedPageRef = useRef<string | null>(null);
+  const activePosterUrl =
+    !isLocalMedia && isUsablePosterUrl(resolvedPosterUrl) && failedPosterUrl !== resolvedPosterUrl
+      ? resolvedPosterUrl
+      : '';
   const router = useRouter();
   const pathname = usePathname();
   const insets = useSafeAreaInsets();
@@ -367,9 +381,39 @@ function FloatingPlayerContent({
             interactive={false}
             style={[styles.card, { width: cardWidth }]}
           >
-            <View style={[styles.badgeIcon, { backgroundColor: accentColor }]}>
-              <SemanticIcon name="cinema" size={18} color="#ffffff" />
-            </View>
+            {activePosterUrl ? (
+              <View
+                style={[
+                  styles.posterWrap,
+                  {
+                    borderColor: isDark
+                      ? 'rgba(255,255,255,0.16)'
+                      : 'rgba(23,23,26,0.10)',
+                  },
+                ]}
+              >
+                <Image
+                  source={{
+                    uri: activePosterUrl,
+                    headers: buildPosterImageHeaders(episodePageUrl),
+                  }}
+                  contentFit="cover"
+                  transition={160}
+                  style={StyleSheet.absoluteFill}
+                  onError={() => {
+                    setFailedPosterUrl(activePosterUrl);
+                    if (episodePageUrl && retriedPageRef.current !== episodePageUrl) {
+                      retriedPageRef.current = episodePageUrl;
+                      retryPoster();
+                    }
+                  }}
+                />
+              </View>
+            ) : (
+              <View style={[styles.badgeIcon, { backgroundColor: accentColor }]}>
+                <SemanticIcon name="cinema" size={18} color="#ffffff" />
+              </View>
+            )}
             <View style={styles.textWrap}>
               <Text
                 numberOfLines={1}
@@ -476,6 +520,15 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  posterWrap: {
+    width: 36,
+    height: 44,
+    borderRadius: 9,
+    overflow: 'hidden',
+    backgroundColor: '#1c1e24',
+    borderWidth: StyleSheet.hairlineWidth,
+    flexShrink: 0,
   },
   textWrap: {
     flex: 1,
