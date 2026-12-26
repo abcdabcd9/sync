@@ -11,7 +11,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-import { VideoView, type VideoPlayer } from 'expo-video';
+import { VideoView, type VideoPlayer, type VideoThumbnail } from 'expo-video';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import EpisodeChip from '../ui/EpisodeChip';
@@ -23,6 +23,7 @@ import { useSharedTypography } from '../ui/sharedTypography';
 import EpisodeDrawer, { formatEpisodeChipLabel } from './EpisodeDrawer';
 import OrdinaryMorePopover, { type OrdinaryMoreMenu } from './OrdinaryMorePopover';
 import PlaybackSpeedButton from './PlaybackSpeedButton';
+import SeekPreviewBubble from './SeekPreviewBubble';
 import {
   getOrdinaryLayoutGeometry,
   ordinaryDarkChipSelection,
@@ -75,6 +76,9 @@ export interface CinemaOrdinaryPlayerProps {
   episodeDrawer?: { onClose: () => void; visible?: boolean };
   onEnterFullscreen: () => void;
   controlsVisible?: boolean;
+  scrubbing?: boolean;
+  scrubDeltaSec?: number;
+  seekThumbnail?: VideoThumbnail | null;
   onVideoTap?: () => void;
   onVideoLongPressStart?: () => void;
   onVideoLongPressEnd?: () => void;
@@ -136,6 +140,9 @@ export default function CinemaOrdinaryPlayer({
   episodeDrawer,
   onEnterFullscreen,
   controlsVisible = true,
+  scrubbing = false,
+  scrubDeltaSec,
+  seekThumbnail,
   onVideoTap,
   onVideoLongPressStart,
   onVideoLongPressEnd,
@@ -409,8 +416,8 @@ export default function CinemaOrdinaryPlayer({
               style={[
                 styles.trackBar,
                 {
-                  height: track.height,
-                  borderRadius: track.radius,
+                  height: scrubbing ? 5 : track.height,
+                  borderRadius: scrubbing ? 2.5 : track.radius,
                   backgroundColor: palette.progressTrack,
                 },
               ]}
@@ -420,7 +427,7 @@ export default function CinemaOrdinaryPlayer({
                   styles.trackBuffered,
                   {
                     width: `${Math.round(bufferedProgress * 100)}%`,
-                    borderRadius: track.radius,
+                    borderRadius: scrubbing ? 2.5 : track.radius,
                   },
                 ]}
               />
@@ -429,12 +436,31 @@ export default function CinemaOrdinaryPlayer({
                   styles.trackWatched,
                   {
                     width: `${Math.round(progress * 100)}%`,
-                    borderRadius: track.radius,
+                    borderRadius: scrubbing ? 2.5 : track.radius,
                     backgroundColor: palette.progressWatched,
                   },
                 ]}
               />
             </View>
+            {scrubbing && trackWidth > 0 && (
+              <>
+                <View
+                  pointerEvents="none"
+                  style={[
+                    styles.scrubThumb,
+                    { left: Math.max(0, Math.min(trackWidth - 12, trackWidth * progress - 6)) },
+                  ]}
+                />
+                <SeekPreviewBubble
+                  compact
+                  targetTime={position}
+                  duration={duration}
+                  deltaSec={scrubDeltaSec}
+                  trackWidth={trackWidth}
+                  thumbnail={seekThumbnail}
+                />
+              </>
+            )}
           </View>
         </View>
       </Animated.View>
@@ -845,6 +871,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingBottom: 12,
     gap: 8,
+    overflow: 'visible',
   },
   videoTime: {
     color: '#e5e5ea',
@@ -854,6 +881,7 @@ const styles = StyleSheet.create({
   trackTouch: {
     height: 24,
     justifyContent: 'center',
+    overflow: 'visible',
   },
   trackBar: {
     width: '100%',
@@ -871,6 +899,19 @@ const styles = StyleSheet.create({
     left: 0,
     top: 0,
     bottom: 0,
+  },
+  scrubThumb: {
+    position: 'absolute',
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    top: 6,
+    backgroundColor: '#ffffff',
+    shadowColor: '#ffffff',
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.65,
+    shadowRadius: 4,
+    elevation: 4,
   },
   metaBlock: {
     gap: 4,

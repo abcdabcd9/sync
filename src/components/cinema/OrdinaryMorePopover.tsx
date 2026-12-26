@@ -136,40 +136,26 @@ export default function OrdinaryMorePopover({
             </Text>
           </Pressable>
 
-          {/* 3. 片头跳过 */}
+          {/* 3. 跳过片头 / 片尾（合并为单项，避免重复入口） */}
           <Pressable
             onPress={menu.onOpenSkipSettings}
             accessibilityRole="button"
-            accessibilityLabel="片头跳过设置"
-            style={({ pressed }) => [
-              styles.row,
-              { borderBottomColor: dividerColor },
-              pressed && styles.pressed,
-            ]}
-          >
-            <Text style={[styles.label, type('500'), { color: palette.primaryText }]}>片头跳过</Text>
-            <View style={styles.trailing}>
-              <Text style={[styles.value, type('400'), { color: palette.secondaryText }]}>
-                {menu.introLabel || '设置'}
-              </Text>
-              <SemanticIcon name="chevronRight" size={11} color={palette.secondaryText} />
-            </View>
-          </Pressable>
-
-          {/* 4. 片尾跳过 */}
-          <Pressable
-            onPress={menu.onOpenSkipSettings}
-            accessibilityRole="button"
-            accessibilityLabel="片尾跳过设置"
+            accessibilityLabel="跳过片头片尾设置"
             style={({ pressed }) => [
               menu.onDownloadOffline ? [styles.row, { borderBottomColor: dividerColor }] : styles.rowLast,
               pressed && styles.pressed,
             ]}
           >
-            <Text style={[styles.label, type('500'), { color: palette.primaryText }]}>片尾跳过</Text>
+            <Text style={[styles.label, type('500'), { color: palette.primaryText }]}>跳过片头 / 片尾</Text>
             <View style={styles.trailing}>
-              <Text style={[styles.value, type('400'), { color: palette.secondaryText }]}>
-                {menu.outroLabel || '设置'}
+              <Text style={[styles.value, type('400'), { color: palette.secondaryText }]} numberOfLines={1}>
+                {menu.introLabel && menu.outroLabel
+                  ? `头 ${menu.introLabel}  尾 ${menu.outroLabel}`
+                  : menu.introLabel
+                    ? `片头 ${menu.introLabel}`
+                    : menu.outroLabel
+                      ? `片尾 ${menu.outroLabel}`
+                      : '设置'}
               </Text>
               <SemanticIcon name="chevronRight" size={11} color={palette.secondaryText} />
             </View>

@@ -70,25 +70,20 @@ export default function FullscreenMorePopover({
       <Pressable
         onPress={onOpenSkipSettings}
         accessibilityRole="button"
-        accessibilityLabel="片头跳过设置"
-        style={({ pressed }) => [styles.row, styles.divider, pressed && styles.pressed]}
-      >
-        <Text style={[styles.label, type('500')]}>片头跳过</Text>
-        <View style={styles.trailing}>
-          <Text style={[styles.value, type('400')]}>{introLabel || '设置'}</Text>
-          <SemanticIcon name="chevronRight" size={11} color="#d1d1d6" />
-        </View>
-      </Pressable>
-
-      <Pressable
-        onPress={onOpenSkipSettings}
-        accessibilityRole="button"
-        accessibilityLabel="片尾跳过设置"
+        accessibilityLabel="跳过片头片尾设置"
         style={({ pressed }) => [styles.row, onDownloadOffline && styles.divider, pressed && styles.pressed]}
       >
-        <Text style={[styles.label, type('500')]}>片尾跳过</Text>
+        <Text style={[styles.label, type('500')]}>跳过片头 / 片尾</Text>
         <View style={styles.trailing}>
-          <Text style={[styles.value, type('400')]}>{outroLabel || '设置'}</Text>
+          <Text style={[styles.value, type('400')]} numberOfLines={1}>
+            {introLabel && outroLabel
+              ? `头 ${introLabel}  尾 ${outroLabel}`
+              : introLabel
+                ? `片头 ${introLabel}`
+                : outroLabel
+                  ? `片尾 ${outroLabel}`
+                  : '设置'}
+          </Text>
           <SemanticIcon name="chevronRight" size={11} color="#d1d1d6" />
         </View>
       </Pressable>

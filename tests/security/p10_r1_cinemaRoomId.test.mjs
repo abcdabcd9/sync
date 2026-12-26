@@ -190,6 +190,7 @@ export default {};
   relStub('src/hooks/profile/useProfileCache', `export const useProfileCache = () => ({ profile: null });`);
   relStub('src/hooks/cinema/useRoomMembers', `export const useRoomMembers = () => [];`);
   relStub('src/hooks/cinema/nativePlayerProps', `export const setPlayerCurrentTime = () => {}; export const setPlayerVolume = () => {}; export const setPlayerScrubbingMode = () => {};`);
+  relStub('src/hooks/cinema/useSeekFramePreview', `export const useSeekFramePreview = () => ({ thumbnail: null, startSeekPreview: () => {}, updateSeekPreview: () => {}, stopSeekPreview: () => {} });`);
   relStub('src/services/cinema/offlineDownloadManager', `export const startOfflineDownload = async () => ({});`);
   relStub('src/services/cinema/episodeListFetcher', `export const fetchEpisodeListFast = async () => [];`);
   relStub('src/services/cinema/webPosterResolver', `export const getCachedWebPoster = () => ''; export const isPlaceholderMediaTitle = () => false; export const useWebMediaTitle = () => '';`);

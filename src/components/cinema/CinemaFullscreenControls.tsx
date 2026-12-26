@@ -8,6 +8,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import type { VideoThumbnail } from 'expo-video';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
@@ -15,6 +16,7 @@ import { glassControlColors, glassControlType, typeStyle } from '../ui/glassCont
 import { useSharedTypography } from '../ui/sharedTypography';
 import { formatEpisodeChipLabel } from './EpisodeDrawer';
 import PlaybackSpeedButton from './PlaybackSpeedButton';
+import SeekPreviewBubble from './SeekPreviewBubble';
 import { fullscreenGeometry } from './cinemaFullscreenDesign';
 
 export interface CinemaFullscreenControlsProps {
@@ -34,6 +36,14 @@ export interface CinemaFullscreenControlsProps {
   speedPanelOpen?: boolean;
   morePanelOpen?: boolean;
   invitePanelOpen?: boolean;
+  /** 是否正在拖动进度条 / 横向快进（用于展开进度条与渲染实时画面预览气泡） */
+  scrubbing?: boolean;
+  /** 当前拖动相对起点的偏移秒数 */
+  scrubDeltaSec?: number;
+  /** 实时帧缩略图（本地/MP4 可用；HLS 走主画幅原生追帧） */
+  seekThumbnail?: VideoThumbnail | null;
+  /** 控制层隐藏状态下横向快进时仅显示底部精简进度条与预览，不弹出顶栏和工具按钮 */
+  scrubOnly?: boolean;
   onBack: () => void;
   onTogglePlay: () => void;
   onSeek?: (seconds: number) => void;
@@ -87,6 +97,10 @@ export default function CinemaFullscreenControls({
   speedPanelOpen = false,
   morePanelOpen = false,
   invitePanelOpen = false,
+  scrubbing = false,
+  scrubDeltaSec,
+  seekThumbnail,
+  scrubOnly = false,
   onBack,
   onTogglePlay,
   onSeek,
@@ -133,32 +147,39 @@ export default function CinemaFullscreenControls({
   const bottomInset = Math.max(geo.actionsBottom, insets.bottom + 12);
   const chipNum = formatEpisodeChipLabel(episodeLabel, 0);
   const displayEpisode = episodeLabel?.trim() || `第${chipNum}集`;
-  const thumbOffset = trackWidth > 0 ? Math.max(0, Math.min(trackWidth - 10, trackWidth * progress - 5)) : 0;
+  const thumbSize = scrubbing ? 14 : 10;
+  const thumbOffset =
+    trackWidth > 0
+      ? Math.max(0, Math.min(trackWidth - thumbSize, trackWidth * progress - thumbSize / 2))
+      : 0;
 
   return (
     <Animated.View
       testID="fullscreen-controls"
-      pointerEvents={interactive ? 'box-none' : 'none'}
-      importantForAccessibility={interactive ? 'auto' : 'no-hide-descendants'}
+      pointerEvents={interactive && !scrubOnly ? 'box-none' : 'none'}
+      importantForAccessibility={interactive && !scrubOnly ? 'auto' : 'no-hide-descendants'}
       style={[
         StyleSheet.absoluteFill,
         styles.overlay,
-        opacity ? { opacity } : null,
+        !scrubOnly && opacity ? { opacity } : null,
       ]}
     >
       {/* 上下微渐变衬底，保证任何明亮画面下文字与图标可读 */}
-      <LinearGradient
-        pointerEvents="none"
-        colors={['rgba(0,0,0,0.58)', 'rgba(0,0,0,0)']}
-        style={styles.topScrim}
-      />
+      {!scrubOnly && (
+        <LinearGradient
+          pointerEvents="none"
+          colors={['rgba(0,0,0,0.58)', 'rgba(0,0,0,0)']}
+          style={styles.topScrim}
+        />
+      )}
       <LinearGradient
         pointerEvents="none"
         colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.68)']}
-        style={styles.bottomScrim}
+        style={scrubOnly ? styles.bottomScrimCompact : styles.bottomScrim}
       />
 
-      {/* 顶栏 */}
+      {/* 顶栏（仅非 scrubOnly 态渲染） */}
+      {!scrubOnly && (
       <View
         style={[
           styles.topBar,
@@ -251,8 +272,9 @@ export default function CinemaFullscreenControls({
           </Pressable>
         </GlassSurface>
       </View>
+      )}
 
-      {/* 底栏：进度条 + 4 组玻璃控制胶囊 */}
+      {/* 底栏：进度条 + 跟随式预览气泡 + 4 组玻璃控制胶囊 */}
       <View
         style={[
           styles.bottomArea,
@@ -326,6 +348,7 @@ export default function CinemaFullscreenControls({
             pointerEvents="none"
             style={[
               styles.trackBar,
+              scrubbing && styles.trackBarActive,
               { backgroundColor: palette.progressTrackFullscreen || 'rgba(255,255,255,0.22)' },
             ]}
           >
@@ -355,14 +378,29 @@ export default function CinemaFullscreenControls({
                 styles.thumb,
                 {
                   left: thumbOffset,
+                  width: thumbSize,
+                  height: thumbSize,
+                  borderRadius: thumbSize / 2,
+                  top: (22 - thumbSize) / 2,
                   backgroundColor: palette.progressThumbFullscreen || '#ffffff',
                 },
+                scrubbing && styles.thumbActive,
               ]}
+            />
+          )}
+          {scrubbing && trackWidth > 0 && (
+            <SeekPreviewBubble
+              targetTime={position}
+              duration={duration}
+              deltaSec={scrubDeltaSec}
+              trackWidth={trackWidth}
+              thumbnail={seekThumbnail}
             />
           )}
         </View>
 
-        {/* 底部控制行 */}
+        {/* 底部控制行（仅非 scrubOnly 态渲染） */}
+        {!scrubOnly && (
         <View style={styles.actionsRow}>
           <View style={styles.actionsLeft}>
             <GlassSurface dark radius={20} interactive={false} blurTarget={blurTarget} style={styles.playbackPill}>
@@ -471,6 +509,7 @@ export default function CinemaFullscreenControls({
             </Pressable>
           </View>
         </View>
+        )}
       </View>
     </Animated.View>
   );
@@ -494,6 +533,13 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     height: 148,
+  },
+  bottomScrimCompact: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    height: 112,
   },
   topBar: {
     position: 'absolute',
@@ -572,12 +618,16 @@ const styles = StyleSheet.create({
     borderRadius: 1.5,
     overflow: 'hidden',
   },
+  trackBarActive: {
+    height: 5,
+    borderRadius: 2.5,
+  },
   trackFill: {
     position: 'absolute',
     left: 0,
     top: 0,
     bottom: 0,
-    borderRadius: 1.5,
+    borderRadius: 2.5,
   },
   thumb: {
     position: 'absolute',
@@ -585,6 +635,13 @@ const styles = StyleSheet.create({
     height: 10,
     borderRadius: 5,
     top: 6,
+  },
+  thumbActive: {
+    shadowColor: '#ffffff',
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.65,
+    shadowRadius: 6,
+    elevation: 4,
   },
   actionsRow: {
     flexDirection: 'row',

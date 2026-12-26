@@ -19,7 +19,8 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { useAppTheme } from '../context/ThemeContext';
 import { useCinema } from '../hooks/useCinema';
 import { requestIOSRate, requestedIOSRate, cancelIOSRateTransition, isIOSRateTransitionActive } from '../hooks/cinema/iosRateTransition';
-import { setPlayerCurrentTime, setPlayerVolume, setPlayerScrubbingMode } from '../hooks/cinema/nativePlayerProps';
+import { setPlayerCurrentTime, setPlayerVolume } from '../hooks/cinema/nativePlayerProps';
+import { useSeekFramePreview } from '../hooks/cinema/useSeekFramePreview';
 import { useAuth } from '../hooks/useAuth';
 import { useOwnerKey } from '../hooks/useOwnerKey';
 import { useBrowserSession } from '../context/BrowserSessionContext';
@@ -445,13 +446,66 @@ export default function CinemaScreen() {
   const [inputText, setInputText] = useState('');
   const [showInput, setShowInput] = useState(false);
   const [indicatorText, setIndicatorText] = useState('');
-  const [seekHud, setSeekHud] = useState<{
-    direction: 'forward' | 'backward';
-    targetTime: number;
-    totalTime: number;
-    deltaSec: number;
-  } | null>(null);
-  const lastSeekHudAtRef = useRef(0);
+  // ⏭️ 实时进度条拖动/横向快进预览态（挂载在进度条上方，取代旧屏中快进方块）
+  const {
+    thumbnail: seekThumbnail,
+    startSeekPreview,
+    updateSeekPreview,
+    stopSeekPreview,
+  } = useSeekFramePreview(safePlayer, currentUrl);
+  const seekPreviewRef = useRef({
+    startSeekPreview,
+    updateSeekPreview,
+    stopSeekPreview,
+  });
+  useLayoutEffect(() => {
+    seekPreviewRef.current = { startSeekPreview, updateSeekPreview, stopSeekPreview };
+  });
+  const [scrubUi, setScrubUi] = useState<{ active: boolean; deltaSec: number } | null>(null);
+  const scrubStartSecRef = useRef(0);
+
+  // ⏯️ 双击播放/暂停中心轻量磨砂反馈动效
+  const [playToggleCue, setPlayToggleCue] = useState<'play' | 'pause' | null>(null);
+  const [playToggleCueOpacity] = useState(() => new Animated.Value(0));
+  const [playToggleCueScale] = useState(() => new Animated.Value(0.86));
+  const playToggleCueTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const triggerPlayToggleCue = useCallback(
+    (icon: 'play' | 'pause') => {
+      if (playToggleCueTimerRef.current) clearTimeout(playToggleCueTimerRef.current);
+      setPlayToggleCue(icon);
+      playToggleCueOpacity.stopAnimation();
+      playToggleCueScale.stopAnimation();
+      playToggleCueOpacity.setValue(0.96);
+      playToggleCueScale.setValue(0.86);
+      Animated.parallel([
+        Animated.spring(playToggleCueScale, {
+          toValue: 1,
+          friction: 7,
+          tension: 180,
+          useNativeDriver: true,
+        }),
+        Animated.sequence([
+          Animated.delay(240),
+          Animated.timing(playToggleCueOpacity, {
+            toValue: 0,
+            duration: 240,
+            useNativeDriver: true,
+          }),
+        ]),
+      ]).start();
+      playToggleCueTimerRef.current = setTimeout(() => {
+        setPlayToggleCue(null);
+        playToggleCueTimerRef.current = null;
+      }, 520);
+    },
+    [playToggleCueOpacity, playToggleCueScale],
+  );
+  useEffect(
+    () => () => {
+      if (playToggleCueTimerRef.current) clearTimeout(playToggleCueTimerRef.current);
+    },
+    [],
+  );
 
   // 💬 弹幕开关：默认开启（保持原有行为不变），关闭后不再渲染任何弹幕
   const [danmakuEnabled, setDanmakuEnabled] = useState(true);
@@ -504,6 +558,14 @@ export default function CinemaScreen() {
   const lastScrubRenderAtRef = useRef(0);
   const lastIndicatorRef = useRef('');
   const lastTapTime = useRef(0);
+  const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearSingleTapTimer = useCallback(() => {
+    if (singleTapTimerRef.current) {
+      clearTimeout(singleTapTimerRef.current);
+      singleTapTimerRef.current = null;
+    }
+  }, []);
+  useEffect(() => () => clearSingleTapTimer(), [clearSingleTapTimer]);
   // 🐞 大跨度 seek 后的播放兜底重试定时器（HLS 重新拉流期间 play() 会被原生侧丢弃）
   const resumeRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -1054,7 +1116,7 @@ export default function CinemaScreen() {
     setTimeout(() => { autoNextGuardRef.current = false; }, 800);
   });
 
-  const handleTogglePlay = () => {
+  const handleTogglePlay = (options?: { fromDoubleTap?: boolean }) => {
     if (!player) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     // 🐞 用户手动暂停/播放时，取消 seek 后的兜底重试，
@@ -1071,7 +1133,33 @@ export default function CinemaScreen() {
       player.play(); setIsPlaying(true);
       if (!isLocalMedia) emitCommand('PLAY', player.currentTime);
     }
-    showUI();
+    if (options?.fromDoubleTap) {
+      triggerPlayToggleCue(wasPlaying ? 'pause' : 'play');
+      if (controlsVisibleRef.current) showUI();
+    } else {
+      showUI();
+    }
+  };
+
+  // ⏯️ 统一视频画幅点按分发（全屏 + 普通模式共用）：
+  //    · 单击：切换控制层显隐（230ms 防双击冲突窗口）
+  //    · 双击（260ms 内二次轻触）：立刻播放 / 暂停，并弹出中心磨砂状态微动效
+  const handleVideoSurfaceTap = () => {
+    const now = Date.now();
+    if (singleTapTimerRef.current && now - lastTapTime.current < 260) {
+      clearSingleTapTimer();
+      lastTapTime.current = 0;
+      handleTogglePlay({ fromDoubleTap: true });
+      return;
+    }
+    lastTapTime.current = now;
+    clearSingleTapTimer();
+    singleTapTimerRef.current = setTimeout(() => {
+      singleTapTimerRef.current = null;
+      lastTapTime.current = 0;
+      if (controlsVisibleRef.current) hideUI();
+      else showUI();
+    }, 230);
   };
 
   // ============================================================
@@ -1104,6 +1192,10 @@ export default function CinemaScreen() {
     if (scrubActiveRef.current) return;
     scrubActiveRef.current = true;
     if (hideTimer.current) clearTimeout(hideTimer.current);
+    if (singleTapTimerRef.current) {
+      clearTimeout(singleTapTimerRef.current);
+      singleTapTimerRef.current = null;
+    }
     gestureLock.current = 'horizontal';
     isScrubbing.current = true;
     // 🛡️ §9.2：进度条操作开始即清空点按历史，避免松手后误触发视频层双击。
@@ -1113,19 +1205,10 @@ export default function CinemaScreen() {
     // 🐞 必须读 player.playing 实时值，不能读 isPlaying state（拖动期间轮询被跳过，state 可能过期）
     wasPlayingRef.current = player.playing || (IS_IOS && isIOSRateTransitionActive(player));
     if (IS_IOS) cancelIOSRateTransition(player);
-    // Android 拖动期开启 scrubbingModeOptions 加速解码器寻址；两端拖动期间暂停解码
-    if (IS_ANDROID) {
-      try {
-        setPlayerScrubbingMode(player, {
-          scrubbingModeEnabled: true,
-          increaseCodecOperatingRate: true,
-          enableDynamicScheduling: true,
-          useDecodeOnlyFlag: true,
-          allowSkippingMediaCodecFlush: true,
-        });
-      } catch {}
-    }
     if (wasPlayingRef.current) player.pause();
+    scrubStartSecRef.current = Number.isFinite(player.currentTime) ? player.currentTime : 0;
+    setScrubUi({ active: true, deltaSec: 0 });
+    seekPreviewRef.current.startSeekPreview();
   }, [player, setScrubbing]);
 
   const previewScrub = useCallback((seconds: number) => {
@@ -1133,13 +1216,17 @@ export default function CinemaScreen() {
     const max = Number.isFinite(durationRef.current) && durationRef.current > 0 ? durationRef.current : 0;
     const p = max > 0 ? Math.max(0, Math.min(1, t / max)) : 0;
     progressRef.current = p;
-    currentTimeRef.current = t;
-    // 仅更新 UI 时间显示，绝不写 player.currentTime；按 50ms 节流避免拖动期间高频重渲染整页
-    const now = Date.now();
-    if (Math.abs(lastRenderedTimeRef.current - t) >= 0.4 && now - lastScrubRenderAtRef.current >= 50) {
-      lastScrubRenderAtRef.current = now;
-      lastRenderedTimeRef.current = t;
-      setCurrentTime(t);
+    if (currentTimeRef.current !== t) {
+      currentTimeRef.current = t;
+      // 按 40ms 节流刷新进度条与预览气泡（25fps 顺滑跟手），并驱动实时画面预览
+      const now = Date.now();
+      if (now - lastScrubRenderAtRef.current >= 40) {
+        lastScrubRenderAtRef.current = now;
+        lastRenderedTimeRef.current = t;
+        setCurrentTime(t);
+        setScrubUi({ active: true, deltaSec: Math.round(t - scrubStartSecRef.current) });
+      }
+      seekPreviewRef.current.updateSeekPreview(t);
     }
   }, [clampSeekTime]);
 
@@ -1183,9 +1270,8 @@ export default function CinemaScreen() {
     scrubActiveRef.current = false;
     gestureLock.current = 'none';
     isScrubbing.current = false;
-    if (IS_ANDROID) {
-      try { setPlayerScrubbingMode(player, { scrubbingModeEnabled: false }); } catch {}
-    }
+    seekPreviewRef.current.stopSeekPreview();
+    setScrubUi(null);
     performSeek(seconds, true);
     // 🎚️ 解除拖动标记：放在 seek 之后，让轮询以新位置为基准重新计算漂移
     setScrubbing(false);
@@ -1206,9 +1292,8 @@ export default function CinemaScreen() {
     scrubActiveRef.current = false;
     gestureLock.current = 'none';
     isScrubbing.current = false;
-    if (IS_ANDROID && player) {
-      try { setPlayerScrubbingMode(player, { scrubbingModeEnabled: false }); } catch {}
-    }
+    seekPreviewRef.current.stopSeekPreview();
+    setScrubUi(null);
     if (player && wasPlayingRef.current && !player.playing) {
       player.play();
       setIsPlaying(true);
@@ -1480,15 +1565,6 @@ export default function CinemaScreen() {
     if (controlsVisibleRef.current) showUI();
   };
 
-  const formatTime = (sec: number) => {
-  // 🍎 如果是直播流（无穷大或无效），直接显示 LIVE！
-  if (!isFinite(sec) || sec <= 0) return 'LIVE'; 
-  
-  const m = Math.floor(sec / 60).toString().padStart(2, '0');
-  const s = Math.floor(sec % 60).toString().padStart(2, '0');
-  return `${m}:${s}`;
-};
-
   const gestureHandlers: Parameters<typeof PanResponder.create>[0] = {
       onStartShouldSetPanResponder: () => !!safePlayer && !showInput && !showMoreMenu &&
         !showEpisodeDrawer && !showFullscreenSpeed && !showFullscreenInvite && !showSkipSettings,
@@ -1526,6 +1602,7 @@ export default function CinemaScreen() {
             longPressTriggered.current = true;
             longPressActive.current = true;
             // 🛡️ §9.2：长按成功即清空点按历史，避免松手被误判为「双击播放/暂停」。
+            clearSingleTapTimer();
             lastTapTime.current = 0;
             onVideoLongPressStart();
           }, 250);
@@ -1549,14 +1626,23 @@ export default function CinemaScreen() {
           const absY = Math.abs(dy);
           // 竖向亮度/音量降低至 12px 死区，滑动瞬间立即响应；横向快进保持 22px 防止误触
           if (absY >= 12 && absY > absX) {
+            clearSingleTapTimer();
+            lastTapTime.current = 0;
             gestureLock.current = x0 < w / 2 ? 'brightness' : 'volume';
           } else if (absX >= 22 && absX >= absY) {
             if (!Number.isFinite(player.duration) || player.duration <= 0) return;
+            clearSingleTapTimer();
+            lastTapTime.current = 0;
             gestureLock.current = 'horizontal';
             isScrubbing.current = true;
             scrubActiveRef.current = true;
-            wasPlayingRef.current = player.playing;
+            wasPlayingRef.current = player.playing || (IS_IOS && isIOSRateTransitionActive(player));
+            if (IS_IOS) cancelIOSRateTransition(player);
+            if (wasPlayingRef.current) player.pause();
             setScrubbing(true);
+            scrubStartSecRef.current = initialTime.current;
+            setScrubUi({ active: true, deltaSec: 0 });
+            seekPreviewRef.current.startSeekPreview();
           } else { return; }
         }
 
@@ -1564,19 +1650,7 @@ export default function CinemaScreen() {
           const deltaSec = (dx / w) * 180;
           const newTime = clampSeekTime(initialTime.current + deltaSec);
           previewScrub(newTime);
-          const now = Date.now();
-          if (now - lastSeekHudAtRef.current >= 40) {
-            lastSeekHudAtRef.current = now;
-            setSeekHud({
-              direction: deltaSec >= 0 ? 'forward' : 'backward',
-              targetTime: newTime,
-              totalTime: durationRef.current > 1 ? durationRef.current : 0,
-              deltaSec: Math.round(newTime - initialTime.current),
-            });
-          }
-          // 🎚️ 方案 A：滑动过程中只更新 UI 与指示器，不写 player.currentTime。
-          //    真正的 seek 统一在 onPanResponderRelease 的 horizontal 分支执行一次，
-          //    避免 HLS 在滑动期间被反复打断导致加载极慢。
+          // 进度条与顶部预览气泡直接随 newTime 实时更新，并由 useSeekFramePreview 推送实时画面预览
 
         } else if (gestureLock.current === 'brightness') {
           const delta = -(dy / h) * 1.5;
@@ -1624,7 +1698,6 @@ export default function CinemaScreen() {
         }
         lastIndicatorRef.current = '';
         setIndicatorText('');
-        setSeekHud(null);
         // 🎚️ 手势结束：收起竖向反馈条（无论哪个分支都必须收起）
         gestureHudRef.current?.hide();
 
@@ -1642,25 +1715,12 @@ export default function CinemaScreen() {
         }
         if (gestureLock.current === 'none') {
           if (Math.abs(gestureState.dx) < 10 && Math.abs(gestureState.dy) < 10) {
-            const now = Date.now();
-            // 🎛️ 控制栏显隐双向切换（P0 修复）：
-            //    · 控制栏「已显示」→ 单击立即隐藏（取消自动隐藏计时器），不再被 300ms 双击窗口吞掉。
-            //    · 控制栏「已隐藏」→ 单击立即显示并启动 5s 自动隐藏；若在 300ms 内再次单击，
-            //      视为「双击播放/暂停」（仅在隐藏态生效，符合主流播放器习惯）。
-            //    以 controlsVisibleRef 实时值为准，快速连续点按始终以最新状态为准。
-            if (controlsVisibleRef.current) {
-              hideUI();
-              lastTapTime.current = 0;
-            } else if (now - lastTapTime.current < 300) {
-              handleTogglePlay();
-              lastTapTime.current = 0;
-            } else {
-              showUI();
-              lastTapTime.current = now;
-            }
+            handleVideoSurfaceTap();
           }
         } else if (gestureLock.current === 'horizontal') {
-          // 🎚️ 方案 A：滑动全程唯一一次真实 seek
+          seekPreviewRef.current.stopSeekPreview();
+          setScrubUi(null);
+          // 🎚️ 松手落位最终精确 seek 并恢复播放
           const targetTime = clampSeekTime(progressRef.current * durationRef.current);
           currentTimeRef.current = targetTime;
           lastRenderedTimeRef.current = targetTime;
@@ -1686,13 +1746,12 @@ export default function CinemaScreen() {
           }
           // 解除拖动标记：放在 seek 之后，让轮询以新位置为基准
           setScrubbing(false);
-          showUI();
+          if (controlsVisibleRef.current) showUI();
         }
         gestureLock.current = 'none';
         isScrubbing.current = false;
         // 🛡️ P0：释放拖动生命周期锁（幂等，任何分支结束都清空）。
         scrubActiveRef.current = false;
-        if (controlsVisibleRef.current) showUI();
         // 🛡️ 无条件兜底：任何分支结束都必须解除拖动标记，
         //    否则 isScrubbingRef 卡在 true 会让同步漂移检测永久失效。
         setScrubbing(false);
@@ -1700,6 +1759,7 @@ export default function CinemaScreen() {
       // 🛡️ 手势被系统中断：兜底恢复播放并解除拖动标记
       onPanResponderTerminate: () => {
         clearLongPressTimer();
+        clearSingleTapTimer();
         ++gestureSequence.current;
         // ⏩ §21：系统强制取消触摸 → 安全清理临时倍速与交互锁定，避免永久锁死。
         if (longPressTriggered.current) {
@@ -1708,6 +1768,8 @@ export default function CinemaScreen() {
           onSpeedPressCancel();
         }
         if (gestureLock.current === 'horizontal') {
+          seekPreviewRef.current.stopSeekPreview();
+          setScrubUi(null);
           if (player && wasPlayingRef.current && !player.playing) {
             player.play();
             setIsPlaying(true);
@@ -1721,7 +1783,6 @@ export default function CinemaScreen() {
         if (controlsVisibleRef.current) showUI();
         lastIndicatorRef.current = '';
         setIndicatorText('');
-        setSeekHud(null);
         // 🎚️ 手势中断：同样收起竖向反馈条
         gestureHudRef.current?.hide();
         // 🛡️ 无条件兜底解除拖动标记
@@ -1737,17 +1798,22 @@ export default function CinemaScreen() {
   useLayoutEffect(() => {
     cleanupGestureRef.current = () => {
       clearLongPressTimer();
+      clearSingleTapTimer();
       longPressTriggered.current = false;
       longPressActive.current = false;
       ++gestureSequence.current;
       if (speedLongPressRef.current || speedPressTimer.current) finishSpeedGesture();
+      if (scrubActiveRef.current) {
+        seekPreviewRef.current.stopSeekPreview();
+      }
+      scrubActiveRef.current = false;
       gestureLock.current = 'none';
       isScrubbing.current = false;
       setScrubbing(false);
+      setScrubUi(null);
       gestureHudRef.current?.hide();
       lastIndicatorRef.current = '';
       setIndicatorText('');
-      setSeekHud(null);
     };
   });
   useEffect(() => {
@@ -1983,14 +2049,13 @@ export default function CinemaScreen() {
       : '正在加载中';
   const isSpeedHud = indicatorText === '2× 倍速播放';
   const topHudOffset = isImmersive ? Math.max(insets.top + 16, 20) : 14;
-  const seekHudRatio =
-    seekHud && seekHud.totalTime > 0
-      ? Math.max(0, Math.min(1, seekHud.targetTime / seekHud.totalTime))
-      : 0;
-  const seekDeltaLabel = seekHud
-    ? `${seekHud.deltaSec >= 0 ? '+' : ''}${seekHud.deltaSec}s`
-    : '';
   const skipSideInset = isImmersive ? Math.max(20, insets.right + 14) : 16;
+  const closeSkipSettings = () => {
+    Keyboard.dismiss();
+    setSkipInputError('');
+    setShowSkipSettings(false);
+    if (isImmersive) showUI();
+  };
   const videoFeedback = (
     <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
       <View style={StyleSheet.absoluteFill} pointerEvents="none">
@@ -2010,42 +2075,24 @@ export default function CinemaScreen() {
             </View>
           </View>
         )}
-        {/* ⏭️ 横向快进 / 快退精致胶囊：图标 + 目标/总时长 + 偏移秒数 + 迷你进度条 */}
-        {seekHud && (
-          <View
-            style={[styles.seekHudHost, { top: isImmersive ? '24%' : '30%' }]}
-            pointerEvents="none"
-          >
-            <View style={styles.seekHudPill}>
-              <View style={styles.seekHudRow}>
-                <SemanticIcon
-                  name={seekHud.direction === 'forward' ? 'fastForward' : 'rewind'}
-                  size={14}
-                  color="#f5f5f7"
-                />
-                <Text style={[styles.seekHudTime, type('600')]}>
-                  {formatTime(seekHud.targetTime)}
-                </Text>
-                {seekHud.totalTime > 0 && (
-                  <Text style={[styles.seekHudTotal, type('400')]}>
-                    / {formatTime(seekHud.totalTime)}
-                  </Text>
-                )}
-                <Text style={[styles.seekHudDelta, type('600')]}>
-                  {seekDeltaLabel}
-                </Text>
-              </View>
-              {seekHud.totalTime > 0 && (
-                <View style={styles.seekHudTrack}>
-                  <View
-                    style={[
-                      styles.seekHudFill,
-                      { width: `${Math.round(seekHudRatio * 100)}%` },
-                    ]}
-                  />
-                </View>
-              )}
-            </View>
+        {/* ⏯️ 双击播放 / 暂停中心磨砂状态微动效 */}
+        {playToggleCue && (
+          <View style={styles.playCueOverlay} pointerEvents="none">
+            <Animated.View
+              style={[
+                styles.playCueCircle,
+                {
+                  opacity: playToggleCueOpacity,
+                  transform: [{ scale: playToggleCueScale }],
+                },
+              ]}
+            >
+              <SemanticIcon
+                name={playToggleCue === 'play' ? 'play' : 'pause'}
+                size={24}
+                color="#f5f5f7"
+              />
+            </Animated.View>
           </View>
         )}
       </View>
@@ -2192,9 +2239,12 @@ export default function CinemaScreen() {
               setIsImmersive(true);
               showUI();
             }}
-            // 🎬 P2.UI §5：画幅内控制层显隐（复用全屏同一套 5s 自动隐藏定时器）
+            // 🎬 P2.UI §5：画幅内控制层显隐与双击播放/暂停（与全屏共用同一套手势语义）
             controlsVisible={controlsVisible}
-            onVideoTap={() => { if (controlsVisibleRef.current) hideUI(); else showUI(); }}
+            scrubbing={Boolean(scrubUi?.active)}
+            scrubDeltaSec={scrubUi?.deltaSec}
+            seekThumbnail={seekThumbnail}
+            onVideoTap={handleVideoSurfaceTap}
             // ⏩ P2.UI §6：视频右侧长按临时 2x（复用倍速按钮的长按机制，松手恢复原倍速）
             onVideoLongPressStart={onVideoLongPressStart}
             onVideoLongPressEnd={onSpeedPressCancel}
@@ -2217,8 +2267,8 @@ export default function CinemaScreen() {
           {/* 🎚️ 音量/亮度竖向反馈条：左侧=亮度，右侧=音量，纯展示不拦截手势 */}
           <GestureFeedbackHud ref={gestureHudRef} />
 
-          {/* 🎛️ 全屏控制层（仅在可见或淡出过程中挂载，隐藏态彻底释放 6 个玻璃模糊层，保障全屏满帧观影） */}
-          {controlsVisible && (
+          {/* 🎛️ 全屏控制层（仅在可见、淡出或横向快进过程中挂载；隐藏态彻底释放 6 个玻璃模糊层，保障满帧观影） */}
+          {(controlsVisible || Boolean(scrubUi?.active)) && (
             <CinemaFullscreenControls
               dark
               position={currentTime}
@@ -2232,6 +2282,10 @@ export default function CinemaScreen() {
               rate={selectedRate}
               opacity={controlsOpacity}
               interactive={controlsVisible && !showInput}
+              scrubbing={Boolean(scrubUi?.active)}
+              scrubDeltaSec={scrubUi?.deltaSec}
+              seekThumbnail={seekThumbnail}
+              scrubOnly={!controlsVisible && Boolean(scrubUi?.active)}
               episodePanelOpen={showEpisodeDrawer}
               speedPanelOpen={showFullscreenSpeed}
               morePanelOpen={showMoreMenu}
@@ -2291,16 +2345,6 @@ export default function CinemaScreen() {
           pointerEvents={skipPresence.interactive ? 'auto' : 'none'}
           importantForAccessibility={skipPresence.interactive ? 'auto' : 'no-hide-descendants'}
         >
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => {
-              Keyboard.dismiss();
-              setShowSkipSettings(false);
-              if (isImmersive) showUI();
-            }}
-            accessibilityRole="button"
-            accessibilityLabel="关闭跳过片头片尾设置"
-          />
           <KeyboardAvoidingView
             behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
             style={styles.skipSettingsKbd}
@@ -2317,6 +2361,13 @@ export default function CinemaScreen() {
               keyboardShouldPersistTaps="handled"
               showsVerticalScrollIndicator={false}
             >
+              {/* 点击卡片外部任意空白区域 → 自动取消并关闭弹窗（放在 ScrollView 内底层，避免被 ScrollView 吞掉触摸） */}
+              <Pressable
+                style={StyleSheet.absoluteFill}
+                onPress={closeSkipSettings}
+                accessibilityRole="button"
+                accessibilityLabel="点击外部取消并关闭跳过片头片尾设置"
+              />
               <Animated.View
                 style={{
                   width: skipCardWidth,
@@ -2353,11 +2404,7 @@ export default function CinemaScreen() {
                       </Text>
                     </View>
                     <Pressable
-                      onPress={() => {
-                        Keyboard.dismiss();
-                        setShowSkipSettings(false);
-                        if (isImmersive) showUI();
-                      }}
+                      onPress={closeSkipSettings}
                       accessibilityRole="button"
                       accessibilityLabel="关闭"
                       style={({ pressed }) => [
@@ -2479,11 +2526,7 @@ export default function CinemaScreen() {
 
                   <View style={styles.skipActionsRow}>
                     <Pressable
-                      onPress={() => {
-                        Keyboard.dismiss();
-                        setShowSkipSettings(false);
-                        if (isImmersive) showUI();
-                      }}
+                      onPress={closeSkipSettings}
                       accessibilityRole="button"
                       accessibilityLabel="取消"
                       style={({ pressed }) => [
@@ -2575,58 +2618,21 @@ const styles = StyleSheet.create({
     lineHeight: 17,
     letterSpacing: 0.2,
   },
-  seekHudHost: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
+  playCueOverlay: {
+    ...StyleSheet.absoluteFill,
     alignItems: 'center',
-    zIndex: 34,
+    justifyContent: 'center',
+    zIndex: 33,
   },
-  seekHudPill: {
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: 'rgba(20, 22, 26, 0.80)',
+  playCueCircle: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: 'rgba(20, 22, 26, 0.78)',
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255, 255, 255, 0.16)',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 20,
-    minWidth: 156,
-  },
-  seekHudRow: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    gap: 6,
-  },
-  seekHudTime: {
-    color: '#ffffff',
-    fontSize: 15,
-    lineHeight: 20,
-    fontVariant: ['tabular-nums'],
-  },
-  seekHudTotal: {
-    color: 'rgba(255, 255, 255, 0.58)',
-    fontSize: 12,
-    lineHeight: 16,
-    fontVariant: ['tabular-nums'],
-  },
-  seekHudDelta: {
-    color: '#409cff',
-    fontSize: 12,
-    lineHeight: 16,
-    fontVariant: ['tabular-nums'],
-  },
-  seekHudTrack: {
-    width: 132,
-    height: 3,
-    borderRadius: 1.5,
-    backgroundColor: 'rgba(255, 255, 255, 0.22)',
-    overflow: 'hidden',
-  },
-  seekHudFill: {
-    height: '100%',
-    borderRadius: 1.5,
-    backgroundColor: '#f5f5f7',
+    borderColor: 'rgba(255, 255, 255, 0.18)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 
   // ⏳ 加载中 / 播放中断：铺满画幅居中，与音量/亮度条共用同款磨砂胶囊材质

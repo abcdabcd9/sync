@@ -76,6 +76,7 @@ function loadFullscreenControls() {
     },
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) },
     './PlaybackSpeedButton': { default: passthrough('PlaybackSpeedButton') },
+    './SeekPreviewBubble': { default: passthrough('SeekPreviewBubble') },
     // 全屏控制栏现在复用 EpisodeDrawer 的纯数字编号格式化函数（仅展示用）。
     './EpisodeDrawer': { formatEpisodeChipLabel: (label, index) => label || String(index + 1) },
     '../ui/GlassSurface': { default: passthrough('GlassSurface') },
@@ -341,8 +342,10 @@ test('cinema.tsx: pan responder respects scrub lock for gesture ownership', () =
 });
 
 test('cinema.tsx: polling effect keeps currentTimeRef in sync (no stale dedupe)', () => {
-  const effect = cinemaSource.slice(cinemaSource.indexOf('const syncOnce = () => {'));
-  const body = effect.slice(0, effect.indexOf('return () =>'));
+  const start = cinemaSource.indexOf('const syncPlayerTimeToState = useCallback(() => {');
+  assert.ok(start > 0, 'syncPlayerTimeToState must exist');
+  const effect = cinemaSource.slice(start);
+  const body = effect.slice(0, effect.indexOf('clearInterval(interval);'));
   const occurrences = body.match(/currentTimeRef\.current = cur;/g) || [];
-  assert.ok(occurrences.length >= 2, 'both syncOnce and interval must update currentTimeRef');
+  assert.ok(occurrences.length >= 2, 'both syncPlayerTimeToState and interval must update currentTimeRef');
 });
