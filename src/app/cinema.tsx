@@ -2210,7 +2210,6 @@ export default function CinemaScreen() {
             onMinimize={() => { setIsMinimized(true); router.back(); }}
             onInvite={() => router.push({ pathname: '/invite_friend', params: { roomId: inviteRoomId } })}
             onTogglePlay={handleTogglePlay}
-            onNextEpisode={episodeList.length > 1 ? switchNextEpisode : undefined}
             onSeek={seekDirect}
             onScrubStart={beginScrub}
             onScrubPreview={previewScrub}

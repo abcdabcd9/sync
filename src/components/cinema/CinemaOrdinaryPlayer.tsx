@@ -59,8 +59,7 @@ export interface CinemaOrdinaryPlayerProps {
   speedLocked: boolean;
   onMinimize: () => void;
   onInvite: () => void;
-  onTogglePlay: () => void;
-  onNextEpisode?: () => void;
+  onTogglePlay?: () => void;
   onSeek: (seconds: number) => void;
   onScrubStart?: () => void;
   onScrubPreview?: (seconds: number) => void;
@@ -131,8 +130,6 @@ export default function CinemaOrdinaryPlayer({
   speedLocked,
   onMinimize,
   onInvite,
-  onTogglePlay,
-  onNextEpisode,
   onSeek,
   onScrubStart,
   onScrubPreview,
@@ -367,7 +364,7 @@ export default function CinemaOrdinaryPlayer({
 
       {videoOverlay}
 
-      {/* 底部控制层：与全屏模式保持同一套 Liquid Glass 视觉（时间 + 白色进度条/拇指 + 底部播放/下一集玻璃胶囊；快进态自动收起按钮行突出 16:9 预览小方框） */}
+      {/* 底部控制层：简洁无遮挡，仅保留时间、进度条（含 16:9 快进预览小方框）与「双击暂停/播放」轻量标识 */}
       <Animated.View
         pointerEvents={controlsVisible || scrubbing ? 'box-none' : 'none'}
         style={[
@@ -378,13 +375,25 @@ export default function CinemaOrdinaryPlayer({
       >
         <LinearGradient
           pointerEvents="none"
-          colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.68)']}
-          style={scrubbing ? styles.videoScrimCompact : styles.videoScrim}
+          colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.62)']}
+          style={styles.videoScrim}
         />
 
         <View style={styles.videoBottom}>
           <View style={styles.videoTimeRow}>
             <Text style={[styles.videoTime, type('500')]}>{formatTime(position)}</Text>
+            {!scrubbing && (
+              <View style={styles.doubleTapHint} pointerEvents="none">
+                <SemanticIcon
+                  name={playing ? 'pause' : 'play'}
+                  size={10}
+                  color="rgba(255,255,255,0.68)"
+                />
+                <Text style={[styles.doubleTapHintText, type('500')]}>
+                  {playing ? '双击暂停' : '双击播放'}
+                </Text>
+              </View>
+            )}
             <Text style={[styles.videoTime, type('500')]}>{formatTime(duration)}</Text>
           </View>
 
@@ -495,57 +504,6 @@ export default function CinemaOrdinaryPlayer({
               />
             )}
           </View>
-
-          {!scrubbing && controlsVisible && (
-            <View style={styles.videoActionsRow}>
-              <GlassSurface
-                dark
-                radius={17}
-                interactive={false}
-                blurTarget={blurTarget}
-                style={[
-                  styles.videoPlaybackPill,
-                  !onNextEpisode && styles.videoPlaybackPillSingle,
-                ]}
-              >
-                <Pressable
-                  onPress={onTogglePlay}
-                  accessibilityRole="button"
-                  accessibilityLabel={playing ? '暂停' : '播放'}
-                  style={({ pressed }) => [styles.videoPillBtn, pressed && styles.pressed]}
-                >
-                  <SemanticIcon name={playing ? 'pause' : 'play'} size={16} color="#f5f5f7" />
-                </Pressable>
-                {onNextEpisode && (
-                  <Pressable
-                    onPress={onNextEpisode}
-                    accessibilityRole="button"
-                    accessibilityLabel="下一集"
-                    style={({ pressed }) => [styles.videoPillBtn, pressed && styles.pressed]}
-                  >
-                    <SemanticIcon name="skipForward" size={16} color="#f5f5f7" />
-                  </Pressable>
-                )}
-              </GlassSurface>
-
-              <Pressable
-                onPress={onEnterFullscreen}
-                accessibilityRole="button"
-                accessibilityLabel="全屏"
-                style={({ pressed }) => [pressed && styles.pressed]}
-              >
-                <GlassSurface
-                  dark
-                  radius={17}
-                  interactive={false}
-                  blurTarget={blurTarget}
-                  style={styles.videoCircleBtn}
-                >
-                  <SemanticIcon name="viewfinder" size={16} color="#f5f5f7" />
-                </GlassSurface>
-              </Pressable>
-            </View>
-          )}
         </View>
       </Animated.View>
     </View>
@@ -939,13 +897,6 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    height: '58%',
-  },
-  videoScrimCompact: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
     height: '44%',
   },
   videoBottom: {
@@ -964,6 +915,22 @@ const styles = StyleSheet.create({
     fontSize: 11,
     lineHeight: 15,
     fontVariant: ['tabular-nums'],
+  },
+  doubleTapHint: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(20, 22, 26, 0.52)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 10,
+  },
+  doubleTapHintText: {
+    color: 'rgba(255, 255, 255, 0.72)',
+    fontSize: 10,
+    lineHeight: 14,
   },
   trackTouch: {
     height: 22,
@@ -1008,34 +975,6 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.65,
     shadowRadius: 5,
     elevation: 4,
-  },
-  videoActionsRow: {
-    marginTop: 6,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  videoPlaybackPill: {
-    height: 34,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 4,
-    gap: 2,
-  },
-  videoPlaybackPillSingle: {
-    paddingHorizontal: 0,
-  },
-  videoPillBtn: {
-    width: 34,
-    height: 34,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  videoCircleBtn: {
-    width: 34,
-    height: 34,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   metaBlock: {
     gap: 4,
