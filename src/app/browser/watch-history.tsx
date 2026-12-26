@@ -85,20 +85,19 @@ export default function WatchHistoryScreen() {
       }
       haptic.light();
       const seekSeconds = resolveResumeSeconds(item);
-      const displayTitle = resolveDisplayTitle(item, titles[item.id], item.title || item.domain);
       setPendingResume({
         recordKey: item.recordKey || item.mediaKey,
         mediaKey: item.mediaKey,
         pageUrl: target,
         mediaUrl: item.mediaUrl,
         seekSeconds,
-        title: displayTitle,
+        title: item.title,
         episodeLabel: item.episodeLabel,
       });
       setPendingUrl(target);
       leaveHistory();
     },
-    [setPendingUrl, setPendingResume, titles]
+    [setPendingUrl, setPendingResume]
   );
 
   const handleDelete = useCallback(

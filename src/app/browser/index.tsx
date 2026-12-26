@@ -271,13 +271,8 @@ export default function BrowserScreen() {
               resumeNavTaskIdRef.current !== task.taskId || isResumeTaskExpired(active)) return false;
           committedHandoffRef.current = task.taskId;
           updatePendingResumeStatus(task.taskId, RESUME_TASK_STATUS.MATCHED);
-          const launchTitle =
-            getCachedWebTitle(result.pageUrl) ||
-            cleanWebMediaTitle(actualLoadedTitle.current) ||
-            (active?.title && !isPlaceholderMediaTitle(active.title) ? active.title.trim() : '') ||
-            '';
-          if (launchTitle && result.pageUrl) rememberWebTitle(result.pageUrl, launchTitle);
-          loadUrl(result.url, result.pageUrl || null);
+          const seekSec = Number(active?.seekSeconds);
+          loadUrl(result.url, result.pageUrl || null, Number.isFinite(seekSec) && seekSec > 0 ? { initialSeek: seekSec } : undefined);
           return true;
         });
         return 'matched';
@@ -294,7 +289,7 @@ export default function BrowserScreen() {
       setResumeHandoff('failed');
       return 'none';
     },
-    [loadUrl, goCinema, updatePendingResumeStatus, actualLoadedTitle]
+    [loadUrl, goCinema, updatePendingResumeStatus]
   );
 
   // 🎬 嗅探命中回调（故障 B2）：必须定义在 useBrowserNavigation 之后，

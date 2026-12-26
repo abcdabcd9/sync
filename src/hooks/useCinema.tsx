@@ -72,6 +72,8 @@ export interface LoadUrlOptions {
   isLocal?: boolean;
   /** 切集命中预嗅探缓存时保留既有选集列表，不清空不重抓 */
   keepEpisodes?: boolean;
+  /** 历史续播初始跳转秒数：在 replaceAsync 完成后、play() 之前直接定位，消除 00:00→目标点二次加载 */
+  initialSeek?: number;
 }
 
 export interface CinemaContextValue {
@@ -778,6 +780,10 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         if (Platform.OS === 'ios') player.pause();
         await player.replaceAsync(source);
         if (localLoadRef.current.generation !== request.generation) return;
+        const seekTarget = options?.initialSeek;
+        if (typeof seekTarget === 'number' && Number.isFinite(seekTarget) && seekTarget > 0) {
+          try { setPlayerCurrentTime(player, seekTarget); } catch {}
+        }
         player.play();
         setIsPlaying(true);
         lastPlayingState.current = true;

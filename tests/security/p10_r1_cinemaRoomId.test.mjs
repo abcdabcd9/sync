@@ -191,6 +191,7 @@ export default {};
   relStub('src/hooks/cinema/useRoomMembers', `export const useRoomMembers = () => [];`);
   relStub('src/hooks/cinema/nativePlayerProps', `export const setPlayerCurrentTime = () => {}; export const setPlayerVolume = () => {}; export const setPlayerScrubbingMode = () => {};`);
   relStub('src/services/cinema/offlineDownloadManager', `export const startOfflineDownload = async () => ({});`);
+  relStub('src/services/cinema/episodeListFetcher', `export const fetchEpisodeListFast = async () => [];`);
   relStub('src/services/cinema/webPosterResolver', `export const getCachedWebPoster = () => ''; export const isPlaceholderMediaTitle = () => false; export const useWebMediaTitle = () => '';`);
   relStub('src/components/ui/GlassSurface', `export default () => null;`);
   relStub('src/components/ui/SemanticIcon', `export default () => null;`);

@@ -37,7 +37,8 @@ export function startResumePosition({
   const target = Number(targetSeconds);
   const stopAt = Number.isFinite(deadline) ? deadline! : now() + 45000;
   const interval = 250;
-  const tolerance = 2;
+  // HLS 常见关键帧间隔 4~6 秒：放宽前向关键帧容差至 5 秒，避免准确落在前一个关键帧时被误判失败而二次重拖
+  const tolerance = target > 0 ? 5 : 2;
   const settleMs = 1500;
   const stableMs = 750;
   const retryAfterMs = 2500;
@@ -46,6 +47,7 @@ export function startResumePosition({
   let stopped = false;
   let attempts = 0;
   let issuedAt: number | null = null;
+  let readyAfterSeekAt: number | null = null;
   let stableSince: number | null = null;
   let lastPosition: number | null = null;
 
@@ -85,6 +87,8 @@ export function startResumePosition({
       return;
     }
     if (status !== 'readyToPlay' || !Number.isFinite(duration) || duration <= 0) {
+      // 网络加载/缓冲期间不累计重试计时，避免正常 HLS 寻址缓冲被 2.5s 强制打断重拖
+      readyAfterSeekAt = null;
       stableSince = null;
       lastPosition = null;
       later();
@@ -97,7 +101,9 @@ export function startResumePosition({
 
     const t = now();
     if (issuedAt !== null) {
+      if (readyAfterSeekAt === null) readyAfterSeekAt = t;
       const elapsed = t - issuedAt;
+      const readyElapsed = t - readyAfterSeekAt;
       // The player can advance while the check is pending, but a reset to the
       // beginning or a large unrelated jump must not confirm the saved point.
       const within = Number.isFinite(position) &&
@@ -116,16 +122,17 @@ export function startResumePosition({
       }
       stableSince = null;
       lastPosition = null;
-      if (elapsed < retryAfterMs) { later(); return; }
+      if (readyElapsed < retryAfterMs) { later(); return; }
       if (attempts >= maxAttempts) { finish(onAborted); return; }
     }
 
-    // If the current source is already at the requested point, avoid a needless
-    // seek. Still wait for independent native observations before confirmation.
+    // 若播放器已通过 initialSeek 定位到目标关键帧附近，跳过多余的二次 seek
+    const alreadyTolerance = target > 0 ? 4 : 0.5;
     const alreadyThere = attempts === 0 && Number.isFinite(position) &&
-      Math.abs(position - target) <= 0.5;
+      Math.abs(position - target) <= alreadyTolerance;
     attempts += 1;
     issuedAt = t;
+    readyAfterSeekAt = null;
     try {
       if (!alreadyThere) player!.currentTime = target;
     } catch {

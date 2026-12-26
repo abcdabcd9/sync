@@ -44,6 +44,7 @@ import type { ComponentRef } from 'react';
 import { useProfileCache } from '../hooks/profile/useProfileCache';
 import { useRoomMembers } from '../hooks/cinema/useRoomMembers';
 import { startOfflineDownload } from '../services/cinema/offlineDownloadManager';
+import { fetchEpisodeListFast } from '../services/cinema/episodeListFetcher';
 import {
   getCachedWebPoster,
   isPlaceholderMediaTitle,
@@ -491,6 +492,7 @@ export default function CinemaScreen() {
   // 🐞 拖动预览去重与节流：相同时间值不重复 setCurrentTime，且全屏拖动时按 50ms 节流避免 120fps 重渲染整页。
   const currentTimeRef = useRef(0);
   const lastRenderedTimeRef = useRef(-1);
+  const lastRenderedDurationRef = useRef(0);
   const lastScrubRenderAtRef = useRef(0);
   const lastIndicatorRef = useRef('');
   const lastTapTime = useRef(0);
@@ -634,12 +636,15 @@ export default function CinemaScreen() {
   const [outroButtonVisible, setOutroButtonVisible] = useState(false);
   const syncPlayerTimeToState = useCallback(() => {
     if (!player || isScrubbing.current || gestureLock.current !== 'none') return;
-    const cur = player.currentTime || 0;
-    const dur = player.duration || 1;
+    const cur = Number.isFinite(player.currentTime) && player.currentTime >= 0 ? player.currentTime : 0;
+    const rawDur = player.duration;
+    const dur = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 0;
     currentTimeRef.current = cur;
-    progressRef.current = cur / dur;
-    if (Math.abs(dur - durationRef.current) > 0.5 || durationRef.current <= 1) {
-      durationRef.current = dur;
+    durationRef.current = dur > 0 ? dur : 1;
+    progressRef.current = dur > 0 ? cur / dur : 0;
+    // 用独立的 lastRenderedDurationRef 判断总时长变化，避免被 durationRef 抢先覆盖导致总时长卡死在 00:01
+    if (Math.abs(dur - lastRenderedDurationRef.current) > 0.5) {
+      lastRenderedDurationRef.current = dur;
       setDuration(dur);
     }
     if (Math.abs(cur - lastRenderedTimeRef.current) >= 0.45) {
@@ -654,7 +659,7 @@ export default function CinemaScreen() {
     try {
       const raw = player.bufferedPosition;
       if (typeof raw === 'number' && isFinite(raw) && raw > 0) {
-        buf = Math.min(raw, dur);
+        buf = dur > 0 ? Math.min(raw, dur) : raw;
       }
     } catch {
       buf = 0;
@@ -665,6 +670,13 @@ export default function CinemaScreen() {
     }
   }, [player]);
 
+  // 换源时重置已渲染时间/时长基准，确保新片源总时长第一时间刷新
+  useEffect(() => {
+    lastRenderedTimeRef.current = -1;
+    lastRenderedDurationRef.current = 0;
+    bufferedRef.current = 0;
+  }, [currentUrl]);
+
   useEffect(() => {
     let interval: ReturnType<typeof setInterval> | undefined;
     let initTimer: ReturnType<typeof setTimeout> | undefined;
@@ -673,11 +685,12 @@ export default function CinemaScreen() {
       initTimer = setTimeout(syncPlayerTimeToState, 0);
       interval = setInterval(() => {
         if (isScrubbing.current || gestureLock.current !== 'none') return;
-        const cur = player.currentTime || 0;
-        const dur = player.duration || 1;
+        const cur = Number.isFinite(player.currentTime) && player.currentTime >= 0 ? player.currentTime : 0;
+        const rawDur = player.duration;
+        const dur = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 0;
         currentTimeRef.current = cur;
-        durationRef.current = dur;
-        progressRef.current = cur / dur;
+        durationRef.current = dur > 0 ? dur : 1;
+        progressRef.current = dur > 0 ? cur / dur : 0;
 
         // 片头/片尾按钮与下一集预嗅探在控制层隐藏时仍需准确触发
         const urlNow = currentUrlMirrorRef.current;
@@ -1796,19 +1809,32 @@ export default function CinemaScreen() {
     }
   }, [episodeSwitchRequest, player, currentUrl]);
 
-  // 监听首次抓取请求 → 只抓选集列表（列表模式，不切集）
-  //    🐞 同上：无播放源时忽略 + nonce 去重，避免残留请求在重新进入影院时复活
+  // 监听首次抓取请求 → 优先轻量 HTTP 拉取选集（不挂载隐藏 WebView 与播放流竞争带宽），
+  // 仅当纯 HTTP 返回空（如站点需 JS 挑战）时再降级挂载 HiddenSnifferWebView。
   const consumedListNonceRef = useRef<number | null>(null);
   useEffect(() => {
-    if (!episodeListRequest || !episodeListRequest.url) return;
-    if (!currentUrl) return;
-    if (consumedListNonceRef.current === episodeListRequest.nonce) return;
+    if (!episodeListRequest || !episodeListRequest.url) return undefined;
+    if (!currentUrl) return undefined;
+    if (consumedListNonceRef.current === episodeListRequest.nonce) return undefined;
     consumedListNonceRef.current = episodeListRequest.nonce;
-    snifferModeRef.current = 'list';
-    setSnifferMode('list');
-    snifferUrlRef.current = episodeListRequest.url;
-    setSnifferUrl(episodeListRequest.url);
-  }, [episodeListRequest, currentUrl]);
+    const reqUrl = episodeListRequest.url;
+    let cancelled = false;
+    void fetchEpisodeListFast(reqUrl).then((fastEpisodes) => {
+      if (cancelled) return;
+      if (fastEpisodes.length > 0) {
+        applyEpisodeList(fastEpisodes, reqUrl);
+        return;
+      }
+      // 降级：站点需 JS 挑战时才挂载隐藏 WebView
+      snifferModeRef.current = 'list';
+      setSnifferMode('list');
+      snifferUrlRef.current = reqUrl;
+      setSnifferUrl(reqUrl);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [episodeListRequest, currentUrl, applyEpisodeList]);
 
   // 嗅探到 m3u8 → 直接播放（走 loadUrl，保持同步广播）
   //    ⚠️ 列表模式下忽略 m3u8，避免首次进入时误切集
