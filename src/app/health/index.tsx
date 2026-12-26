@@ -1,4 +1,4 @@
-import React, { type ComponentRef, useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -7,24 +7,15 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 
 import { useHealthData } from '../../hooks/useHealthData';
 import { useAuth } from '../../hooks/useAuth';
+import { useHealthV2Store, type HealthCategoryKey } from '../../hooks/health/useHealthV2Store';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
-import MealListItem from '../../components/MealListItem';
-import MealDetailSheet from '../../components/MealDetailSheet';
-import WaterProgress from '../../components/WaterProgress';
-import HealthV2ModuleModal, {
-  DEFAULT_HEALTH_V2_DATA,
-  getHealthV2ModuleMeta,
-  type HealthV2LocalData,
-  type HealthV2ModuleKey,
-} from '../../components/health/HealthV2ModuleModal';
 import GlassSurface from '../../components/ui/GlassSurface';
 import SemanticIcon from '../../components/ui/SemanticIcon';
 import { getDeviceLayout } from '../../components/ui/adaptiveLayout';
@@ -48,7 +39,7 @@ interface SparkBarProps {
 
 /**
  * Figma `05 · 健康中心` 摘要卡片右侧 7 柱微图（`179:440` / `207:1194`）：
- * 前 6 根使用柔和半透明底色，第 7 根（今日）按实时真实进度动态高亮。
+ * 前 6 根使用柔和半透明底色，第 7 根（今日）按实时进度动态高亮。
  */
 function SevenDaySparkBars({ color, softColor, todayRatio, baseHeights }: SparkBarProps) {
   const clampedToday = Math.max(8, Math.min(44, Math.round(8 + Math.min(1, Math.max(0, todayRatio)) * 36)));
@@ -65,13 +56,28 @@ function SevenDaySparkBars({ color, softColor, todayRatio, baseHeights }: SparkB
   );
 }
 
+interface SummaryCardSpec {
+  id: string;
+  category: HealthCategoryKey;
+  title: string;
+  topTag: string;
+  value: string;
+  unit: string;
+  footer: string;
+  color: string;
+  soft: string;
+  showBars: boolean;
+  ratio: number;
+  bars: readonly [number, number, number, number, number, number];
+}
+
 /**
- * 健康中心页面（Figma `05 · 健康中心` — `179:440` / `183:474` / `182:438` / `207:1194` / `216:2245`）：
- * - 顶部 Liquid Glass 返回圆钮 + 三段切换胶囊（摘要 / 共享 / 浏览）+ 右侧设置圆钮；
- * - 「摘要」页：饮水 / 饮食 / 连续打卡 7 柱微图卡片 + 饮食记录打卡卡 + 水分补充滑动条；
- * - 「共享」页：与你共享（搭子状态卡）+ 你共享的数据 + 共同目标（双人每日饮水对比条）；
- * - 「浏览」页：Figma 左侧彩色竖条分类列表，直达饮水 / 饮食 / 打卡 / 搭子与目标设置；
- * - 完整保留 FINAL-2 设备日期回拨提示横幅与 MealDetailSheet 身份/实例隔离参数。
+ * 健康中心一级主页（严格还原 Figma `05 · 健康中心` — `179:440` 摘要 / `183:474` 共享 / `182:438` 浏览）：
+ * - 「摘要」页纯粹展示 10 张健康指标摘要卡（步数 / 睡眠 / 饮水 / 运动 / 饮食 / 体重 / 心情 / 生活习惯 / 用药管理 / 经期管理），
+ *   点击任意卡片进入对应二级详情页 `/health/[category]` 进行记录与查看；
+ * - 「共享」页展示与你共享 / 你共享的数据 / 共同目标；
+ * - 「浏览」页展示全部健康分类，点击直达对应二级详情页；
+ * - 完整保留 FINAL-2 设备日期回拨提示横幅。
  */
 export default function HealthDetailScreen() {
   const { isDark } = useAppTheme();
@@ -83,72 +89,27 @@ export default function HealthDetailScreen() {
   const geo = getHealthLayoutGeometry(layout, width);
   const horizontalInset = Math.max(geo.inset, insets.left + 12, insets.right + 12);
 
+  const { user } = useAuth()!;
   const {
-    selectedMeal,
-    currentSessionOwnerKey,
-    selectedMealSelectionId,
     mealsStatus,
     waterAmount,
     maxWater,
-    streakDays,
     partnerId,
     partnerData,
-    openMeal,
-    closeMeal,
-    confirmCheck,
-    undoCheck,
-    setWaterDirect,
-    updateMaxWater,
     dateAnomalyNotice,
     clearDateAnomalyNotice,
   } = useHealthData()!;
 
+  const { data: v2 } = useHealthV2Store(user?.id);
+
   const [segment, setSegment] = useState<HealthSegment>('summary');
-  const [scrollEnabled, setScrollEnabled] = useState(true);
   const [todayLabel] = useState(() => formatHealthDateLabel(new Date()));
-  const { user } = useAuth()!;
-  const v2StorageKey = `@health_v2_records_${user?.id || 'guest'}`;
-  const [v2Data, setV2Data] = useState<HealthV2LocalData>(DEFAULT_HEALTH_V2_DATA);
-  const [activeV2Module, setActiveV2Module] = useState<HealthV2ModuleKey | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const raw = await AsyncStorage.getItem(v2StorageKey);
-        if (!cancelled && raw) {
-          const parsed = JSON.parse(raw) as Partial<HealthV2LocalData>;
-          setV2Data({ ...DEFAULT_HEALTH_V2_DATA, ...parsed });
-        }
-      } catch {
-        // 忽略本地扩展健康记录读取异常
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [v2StorageKey]);
-
-  const updateV2Data = (updater: (prev: HealthV2LocalData) => HealthV2LocalData) => {
-    setV2Data((prev) => {
-      const next = updater(prev);
-      AsyncStorage.setItem(v2StorageKey, JSON.stringify(next)).catch(() => {});
-      return next;
-    });
-  };
-
-  const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
-  const mealsSectionYRef = useRef(0);
-  const waterSectionYRef = useRef(0);
-
-  const safeMaxWater = Math.max(1, maxWater || 1800);
+  const safeMaxWater = Math.max(1, maxWater || 2000);
   const waterRatio = Math.min(1, Math.max(0, waterAmount / safeMaxWater));
   const waterPercent = Math.round(waterRatio * 100);
   const mealsDoneCount = MEALS.filter((m) => Boolean(mealsStatus?.[m])).length;
   const mealsRatio = mealsDoneCount / MEALS.length;
-  const allMealsDone = mealsDoneCount === MEALS.length;
-  const todayComplete = allMealsDone && waterAmount >= safeMaxWater;
-  const todayOverallRatio = (mealsDoneCount + (waterAmount >= safeMaxWater ? 1 : 0)) / 4;
 
   const partnerMeals = partnerData?.mealsStatus || {};
   const partnerMealsDone = MEALS.filter((m) => Boolean(partnerMeals[m])).length;
@@ -158,80 +119,231 @@ export default function HealthDetailScreen() {
   const metricCardWidth =
     geo.columns === 3 ? '31.5%' : geo.columns === 2 ? '48.2%' : '100%';
 
-  const jumpToSummarySection = (target: 'top' | 'meals' | 'water') => {
+  const openCategoryDetail = (cat: HealthCategoryKey) => {
     haptic.light();
-    setSegment('summary');
-    setTimeout(() => {
-      if (target === 'top') {
-        scrollRef.current?.scrollTo({ y: 0, animated: true });
-      } else if (target === 'meals') {
-        scrollRef.current?.scrollTo({ y: Math.max(0, mealsSectionYRef.current - 12), animated: true });
-      } else if (target === 'water') {
-        scrollRef.current?.scrollTo({ y: Math.max(0, waterSectionYRef.current - 12), animated: true });
-      }
-    }, 40);
+    router.push({ pathname: '/health/[category]', params: { category: cat } });
   };
 
-  const browseCategories = [
+  const sleepTotalHours = v2.sleepHours + v2.sleepMinutes / 60;
+  const sleepText =
+    sleepTotalHours > 0 ? `${v2.sleepHours}小时${v2.sleepMinutes}分钟` : '未记录';
+  const habitsDoneCount = v2.habits.filter((h) => h.done).length;
+  const medsTakenCount = v2.medPlans.filter((m) => m.taken).length;
+
+  const sleepColor = isDark ? '#8e8cf0' : '#5856d6';
+  const sleepSoft = isDark ? 'rgba(142,140,240,0.22)' : 'rgba(88,86,214,0.16)';
+  const bodyColor = isDark ? '#64d2ff' : '#32ade6';
+  const bodySoft = isDark ? 'rgba(100,210,255,0.22)' : 'rgba(50,173,230,0.18)';
+  const habitsColor = isDark ? '#ff9f0a' : '#e07a14';
+  const habitsSoft = isDark ? 'rgba(255,159,10,0.22)' : 'rgba(224,122,20,0.16)';
+  const medColor = isDark ? '#bf5af2' : '#af52de';
+  const medSoft = isDark ? 'rgba(191,90,242,0.22)' : 'rgba(175,82,222,0.16)';
+  const cycleColor = isDark ? '#ff375f' : '#ff2d55';
+  const cycleSoft = isDark ? 'rgba(255,55,95,0.22)' : 'rgba(255,45,85,0.16)';
+
+  // 严格按 Figma 179:440 顺序排列的 10 张摘要卡片
+  const summaryCards: readonly SummaryCardSpec[] = [
+    {
+      id: 'steps',
+      category: 'activity',
+      title: '步数',
+      topTag: '今天',
+      value: v2.steps.toLocaleString(),
+      unit: '步',
+      footer: '过去7天',
+      color: palette.diet,
+      soft: palette.dietSoft,
+      showBars: true,
+      ratio: Math.min(1, v2.steps / Math.max(1, v2.stepGoal)),
+      bars: [18, 30, 22, 34, 24, 38],
+    },
+    {
+      id: 'sleep',
+      category: 'sleep',
+      title: '睡眠',
+      topTag: '今天',
+      value: sleepText,
+      unit: '',
+      footer: '过去7天',
+      color: sleepColor,
+      soft: sleepSoft,
+      showBars: true,
+      ratio: Math.min(1, sleepTotalHours / Math.max(1, v2.sleepGoalHours)),
+      bars: [26, 20, 34, 28, 20, 30],
+    },
+    {
+      id: 'water',
+      category: 'water',
+      title: '饮水',
+      topTag: '今天',
+      value: waterAmount.toLocaleString(),
+      unit: 'mL',
+      footer: `目标 ${safeMaxWater.toLocaleString()} mL`,
+      color: palette.water,
+      soft: palette.waterSoft,
+      showBars: true,
+      ratio: waterRatio,
+      bars: [18, 28, 36, 24, 32, 40],
+    },
+    {
+      id: 'exercise',
+      category: 'activity',
+      title: '运动',
+      topTag: '今天',
+      value: String(v2.activeMinutes),
+      unit: '分钟',
+      footer: '过去7天',
+      color: palette.streak,
+      soft: palette.streakSoft,
+      showBars: true,
+      ratio: Math.min(1, v2.activeMinutes / 45),
+      bars: [14, 26, 18, 36, 28, 32],
+    },
+    {
+      id: 'diet',
+      category: 'diet',
+      title: '饮食',
+      topTag: '',
+      value: `${mealsDoneCount} / ${MEALS.length}`,
+      unit: '餐',
+      footer: '今日三餐记录',
+      color: palette.diet,
+      soft: palette.dietSoft,
+      showBars: true,
+      ratio: mealsRatio,
+      bars: [20, 32, 24, 36, 28, 40],
+    },
+    {
+      id: 'weight',
+      category: 'body',
+      title: '体重',
+      topTag: '',
+      value: v2.weightKg || '--',
+      unit: 'kg',
+      footer: '最近一次记录',
+      color: bodyColor,
+      soft: bodySoft,
+      showBars: false,
+      ratio: 0.5,
+      bars: [20, 20, 20, 20, 20, 20],
+    },
+    {
+      id: 'mental',
+      category: 'mental',
+      title: '心情',
+      topTag: '',
+      value: v2.mood || '未记录',
+      unit: '',
+      footer: '今日心情记录',
+      color: palette.streak,
+      soft: palette.streakSoft,
+      showBars: false,
+      ratio: 0.7,
+      bars: [20, 20, 20, 20, 20, 20],
+    },
+    {
+      id: 'habits',
+      category: 'habits',
+      title: '生活习惯',
+      topTag: '',
+      value: `${habitsDoneCount} / ${v2.habits.length}`,
+      unit: '已完成',
+      footer: '今日目标',
+      color: habitsColor,
+      soft: habitsSoft,
+      showBars: false,
+      ratio: habitsDoneCount / Math.max(1, v2.habits.length),
+      bars: [20, 20, 20, 20, 20, 20],
+    },
+    {
+      id: 'medication',
+      category: 'medication',
+      title: '用药管理',
+      topTag: '',
+      value: v2.medsEnabled ? `${medsTakenCount} / ${v2.medPlans.length}` : '尚未设置',
+      unit: v2.medsEnabled ? '次' : '',
+      footer: v2.medsEnabled ? '今日用药计划' : '可在编辑中启用或隐藏',
+      color: medColor,
+      soft: medSoft,
+      showBars: false,
+      ratio: 0.2,
+      bars: [20, 20, 20, 20, 20, 20],
+    },
+    {
+      id: 'cycle',
+      category: 'cycle',
+      title: '经期管理',
+      topTag: '',
+      value: v2.cycleEnabled ? v2.cycleStatus : '尚未设置',
+      unit: '',
+      footer: v2.cycleEnabled ? `本次已记录 ${v2.cycleDaysLogged} 天` : '可在编辑中启用或隐藏',
+      color: cycleColor,
+      soft: cycleSoft,
+      showBars: false,
+      ratio: 0.2,
+      bars: [20, 20, 20, 20, 20, 20],
+    },
+  ];
+
+  const browseCategories: readonly {
+    key: HealthCategoryKey | 'partner' | 'goals';
+    title: string;
+    desc: string;
+    color: string;
+  }[] = [
+    {
+      key: 'activity',
+      title: '活动',
+      desc: v2.steps > 0 ? `今日 ${v2.steps.toLocaleString()} 步 · 运动 ${v2.activeMinutes} 分钟` : '步数、步行距离与每日运动时长',
+      color: palette.diet,
+    },
+    {
+      key: 'sleep',
+      title: '睡眠',
+      desc: sleepTotalHours > 0 ? `昨夜睡眠 ${sleepText}` : '睡眠时长、入睡与起床记录',
+      color: sleepColor,
+    },
     {
       key: 'water',
       title: '饮水',
-      desc: '今日饮水量、滑动记录与每日饮水目标',
+      desc: `今日 ${waterAmount.toLocaleString()} mL · 目标 ${safeMaxWater.toLocaleString()} mL`,
       color: palette.water,
     },
     {
       key: 'diet',
       title: '饮食',
-      desc: '早餐、午餐、晚餐打卡与自定义食谱建议',
+      desc: `今日三餐已记录 ${mealsDoneCount} / ${MEALS.length} 餐`,
       color: palette.diet,
-    },
-    {
-      key: 'activity',
-      title: '活动',
-      desc: v2Data.steps > 0 ? `今日 ${v2Data.steps.toLocaleString()} 步 · 活动 ${v2Data.activeMinutes} 分钟` : '步数与每日活动时长记录',
-      color: getHealthV2ModuleMeta('activity').color,
-    },
-    {
-      key: 'sleep',
-      title: '睡眠',
-      desc: v2Data.sleepHours > 0 ? `昨夜睡眠 ${v2Data.sleepHours} 小时` : '记录每日睡眠时长与作息目标',
-      color: getHealthV2ModuleMeta('sleep').color,
     },
     {
       key: 'body',
       title: '身体测量',
-      desc: v2Data.weightKg ? `当前体重 ${v2Data.weightKg} kg` : '体重、身高与 BMI 记录',
-      color: getHealthV2ModuleMeta('body').color,
+      desc: v2.weightKg ? `当前体重 ${v2.weightKg} kg` : '体重、身高与 BMI 趋势记录',
+      color: bodyColor,
     },
     {
       key: 'mental',
       title: '心理健康',
-      desc: `今日心情：${v2Data.mood}`,
-      color: getHealthV2ModuleMeta('mental').color,
+      desc: v2.mood ? `今日心情：${v2.mood}` : '记录每日心情状态与情绪随笔',
+      color: palette.streak,
     },
     {
       key: 'habits',
       title: '生活习惯',
-      desc: `今日已完成 ${v2Data.habitsDone.length} / 4 项习惯`,
-      color: getHealthV2ModuleMeta('habits').color,
+      desc: `今日已完成 ${habitsDoneCount} / ${v2.habits.length} 项习惯`,
+      color: habitsColor,
     },
     {
       key: 'medication',
       title: '用药管理',
-      desc: `今日已记录 ${v2Data.medsTaken.length} 项服药状态`,
-      color: getHealthV2ModuleMeta('medication').color,
+      desc: v2.medsEnabled ? `今日计划 ${medsTakenCount} / ${v2.medPlans.length} 次` : '管理日常用药与营养剂服药计划',
+      color: medColor,
     },
     {
       key: 'cycle',
       title: '经期管理',
-      desc: `当前状态：${v2Data.cycleStatus}`,
-      color: getHealthV2ModuleMeta('cycle').color,
-    },
-    {
-      key: 'streak',
-      title: '连续打卡',
-      desc: '每日健康任务完成度与连续坚持天数',
-      color: palette.streak,
+      desc: v2.cycleEnabled ? `上次开始：${v2.cycleStartLabel}` : '月历标记周期与每日症状记录',
+      color: cycleColor,
     },
     {
       key: 'partner',
@@ -241,105 +353,23 @@ export default function HealthDetailScreen() {
     },
     {
       key: 'goals',
-      title: '目标与权限设置',
-      desc: '调整每日目标、提醒、数据来源与共享权限',
+      title: '健康设置与权限',
+      desc: '管理摘要显示项目、每日目标、提醒与数据来源',
       color: '#5b7699',
     },
-    {
-      key: 'relationship',
-      title: '搭子关系管理',
-      desc: '邀请好友建立搭子关系或管理当前绑定',
-      color: '#9e7a34',
-    },
-  ] as const;
+  ];
 
   const handleBrowsePress = (key: (typeof browseCategories)[number]['key']) => {
-    if (key === 'water') {
-      jumpToSummarySection('water');
-    } else if (key === 'diet') {
-      jumpToSummarySection('meals');
-    } else if (key === 'streak') {
-      jumpToSummarySection('top');
-    } else if (key === 'partner') {
+    if (key === 'partner') {
       haptic.light();
       setSegment('sharing');
     } else if (key === 'goals') {
       haptic.light();
       router.push('/settings/health');
-    } else if (key === 'relationship') {
-      haptic.light();
-      router.push('/bind_partner');
     } else {
-      haptic.light();
-      setActiveV2Module(key);
+      openCategoryDetail(key);
     }
   };
-
-  const extendedSummaryCards: readonly {
-    key: HealthV2ModuleKey;
-    value: string;
-    unit: string;
-    sub: string;
-    ratio: number;
-    bars: readonly [number, number, number, number, number, number];
-  }[] = [
-    {
-      key: 'activity',
-      value: v2Data.steps.toLocaleString(),
-      unit: '步',
-      sub: `活动 ${v2Data.activeMinutes} 分钟`,
-      ratio: Math.min(1, v2Data.steps / 8000),
-      bars: [22, 34, 28, 38, 26, 32],
-    },
-    {
-      key: 'sleep',
-      value: v2Data.sleepHours > 0 ? String(v2Data.sleepHours) : '--',
-      unit: '小时',
-      sub: v2Data.sleepHours > 0 ? '昨夜睡眠时长' : '点击记录睡眠',
-      ratio: Math.min(1, v2Data.sleepHours / 8),
-      bars: [30, 34, 28, 36, 32, 34],
-    },
-    {
-      key: 'body',
-      value: v2Data.weightKg || '--',
-      unit: 'kg',
-      sub: v2Data.heightCm ? `身高 ${v2Data.heightCm} cm` : '点击记录体重',
-      ratio: v2Data.weightKg ? 0.72 : 0.12,
-      bars: [26, 26, 25, 25, 24, 24],
-    },
-    {
-      key: 'mental',
-      value: v2Data.mood,
-      unit: '',
-      sub: v2Data.moodNote || '点击记录今日心情',
-      ratio: 0.78,
-      bars: [28, 32, 30, 36, 34, 38],
-    },
-    {
-      key: 'habits',
-      value: `${v2Data.habitsDone.length} / 4`,
-      unit: '项',
-      sub: '今日生活习惯打卡',
-      ratio: v2Data.habitsDone.length / 4,
-      bars: [18, 24, 30, 26, 34, 32],
-    },
-    {
-      key: 'medication',
-      value: `${v2Data.medsTaken.length} / 3`,
-      unit: '项',
-      sub: '今日用药管理记录',
-      ratio: v2Data.medsTaken.length / 3,
-      bars: [24, 24, 32, 32, 24, 32],
-    },
-    {
-      key: 'cycle',
-      value: v2Data.cycleStatus,
-      unit: '',
-      sub: v2Data.cycleSymptoms.length > 0 ? v2Data.cycleSymptoms.join('、') : '点击记录周期与症状',
-      ratio: v2Data.cycleStatus === '未记录' ? 0.15 : 0.7,
-      bars: [16, 20, 24, 28, 24, 20],
-    },
-  ];
 
   return (
     <View style={[styles.container, { backgroundColor: palette.pageBg }]}>
@@ -425,9 +455,7 @@ export default function HealthDetailScreen() {
       </View>
 
       <ScrollView
-        ref={scrollRef}
         showsVerticalScrollIndicator={false}
-        scrollEnabled={scrollEnabled}
         contentContainerStyle={{
           paddingBottom: Math.max(insets.bottom + 40, 56),
           paddingHorizontal: horizontalInset,
@@ -488,7 +516,7 @@ export default function HealthDetailScreen() {
                     router.push('/settings/health');
                   }}
                   accessibilityRole="button"
-                  accessibilityLabel="编辑目标"
+                  accessibilityLabel="编辑摘要"
                   style={({ pressed }) => [styles.editLink, pressed && styles.pressed]}
                 >
                   <Text style={[styles.editLinkText, font('500'), { color: palette.accent }]}>
@@ -497,267 +525,67 @@ export default function HealthDetailScreen() {
                 </Pressable>
               </View>
 
-              {/* Figma 125dp 摘要卡片网格（含右侧 7 柱微图） */}
+              {/* Figma 179:440 摘要卡片网格：点击每一项进入对应二级详情页 */}
               <View style={[styles.metricGrid, { gap: geo.cardGap }]}>
-                {/* 饮水卡片 */}
-                <Pressable
-                  onPress={() => jumpToSummarySection('water')}
-                  accessibilityRole="button"
-                  accessibilityLabel={`饮水 ${waterAmount} 毫升，目标 ${safeMaxWater} 毫升`}
-                  style={({ pressed }) => [
-                    styles.metricCard,
-                    { backgroundColor: palette.cardBg, width: metricCardWidth },
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <View style={styles.metricTop}>
-                    <Text style={[healthType.metricLabel, font('500'), { color: palette.water }]}>
-                      饮水
-                    </Text>
-                    <View style={styles.metricTopRight}>
-                      <Text style={[healthType.micro, font('400'), { color: palette.secondaryText }]}>
-                        今天
+                {summaryCards.map((card) => (
+                  <Pressable
+                    key={card.id}
+                    onPress={() => openCategoryDetail(card.category)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${card.title} ${card.value} ${card.unit}`}
+                    style={({ pressed }) => [
+                      styles.metricCard,
+                      { backgroundColor: palette.cardBg, width: metricCardWidth },
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <View style={styles.metricTop}>
+                      <Text style={[healthType.metricLabel, font('500'), { color: card.color }]}>
+                        {card.title}
                       </Text>
-                      <SemanticIcon name="chevronRight" size={11} color={palette.mutedText} />
-                    </View>
-                  </View>
-
-                  <View style={styles.metricBody}>
-                    <View style={styles.metricLeftCol}>
-                      <View style={styles.metricValueRow}>
-                        <Text style={[healthType.metricValue, font('700'), { color: palette.primaryText }]}>
-                          {waterAmount.toLocaleString()}
-                        </Text>
-                        <Text style={[healthType.metricUnit, font('400'), { color: palette.secondaryText }]}>
-                          mL
-                        </Text>
-                      </View>
-                      <Text style={[healthType.micro, font('400'), { color: palette.secondaryText }]}>
-                        目标 {safeMaxWater.toLocaleString()} mL
-                      </Text>
-                    </View>
-                    <SevenDaySparkBars
-                      color={palette.water}
-                      softColor={palette.waterSoft}
-                      todayRatio={waterRatio}
-                      baseHeights={[18, 28, 36, 24, 32, 40]}
-                    />
-                  </View>
-                </Pressable>
-
-                {/* 饮食卡片 */}
-                <Pressable
-                  onPress={() => jumpToSummarySection('meals')}
-                  accessibilityRole="button"
-                  accessibilityLabel={`饮食 ${mealsDoneCount} / ${MEALS.length} 餐`}
-                  style={({ pressed }) => [
-                    styles.metricCard,
-                    { backgroundColor: palette.cardBg, width: metricCardWidth },
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <View style={styles.metricTop}>
-                    <Text style={[healthType.metricLabel, font('500'), { color: palette.diet }]}>
-                      饮食
-                    </Text>
-                    <View style={styles.metricTopRight}>
-                      <Text style={[healthType.micro, font('400'), { color: palette.secondaryText }]}>
-                        今天
-                      </Text>
-                      <SemanticIcon name="chevronRight" size={11} color={palette.mutedText} />
-                    </View>
-                  </View>
-
-                  <View style={styles.metricBody}>
-                    <View style={styles.metricLeftCol}>
-                      <View style={styles.metricValueRow}>
-                        <Text style={[healthType.metricValue, font('700'), { color: palette.primaryText }]}>
-                          {mealsDoneCount} / {MEALS.length}
-                        </Text>
-                        <Text style={[healthType.metricUnit, font('400'), { color: palette.secondaryText }]}>
-                          餐
-                        </Text>
-                      </View>
-                      <Text style={[healthType.micro, font('400'), { color: palette.secondaryText }]}>
-                        今日三餐记录
-                      </Text>
-                    </View>
-                    <SevenDaySparkBars
-                      color={palette.diet}
-                      softColor={palette.dietSoft}
-                      todayRatio={mealsRatio}
-                      baseHeights={[20, 32, 24, 36, 28, 40]}
-                    />
-                  </View>
-                </Pressable>
-
-                {/* 连续打卡卡片 */}
-                <Pressable
-                  onPress={() => jumpToSummarySection('meals')}
-                  accessibilityRole="button"
-                  accessibilityLabel={`连续打卡 ${streakDays || 0} 天`}
-                  style={({ pressed }) => [
-                    styles.metricCard,
-                    { backgroundColor: palette.cardBg, width: metricCardWidth },
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <View style={styles.metricTop}>
-                    <Text style={[healthType.metricLabel, font('500'), { color: palette.streak }]}>
-                      连续打卡
-                    </Text>
-                    <View style={styles.metricTopRight}>
-                      <Text style={[healthType.micro, font('400'), { color: palette.secondaryText }]}>
-                        {todayComplete ? '已达成' : '今天'}
-                      </Text>
-                      <SemanticIcon name="chevronRight" size={11} color={palette.mutedText} />
-                    </View>
-                  </View>
-
-                  <View style={styles.metricBody}>
-                    <View style={styles.metricLeftCol}>
-                      <View style={styles.metricValueRow}>
-                        <Text style={[healthType.metricValue, font('700'), { color: palette.primaryText }]}>
-                          {streakDays || 0}
-                        </Text>
-                        <Text style={[healthType.metricUnit, font('400'), { color: palette.secondaryText }]}>
-                          天
-                        </Text>
-                      </View>
-                      <Text style={[healthType.micro, font('400'), { color: palette.secondaryText }]}>
-                        {todayComplete ? '今日已全部完成' : `今日进度 ${Math.round(todayOverallRatio * 100)}%`}
-                      </Text>
-                    </View>
-                    <SevenDaySparkBars
-                      color={palette.streak}
-                      softColor={palette.streakSoft}
-                      todayRatio={todayOverallRatio}
-                      baseHeights={[16, 26, 20, 34, 24, 36]}
-                    />
-                  </View>
-                </Pressable>
-
-                {/* Figma Health V2.0 其余全部健康模块摘要卡 */}
-                {extendedSummaryCards.map((card) => {
-                  const meta = getHealthV2ModuleMeta(card.key);
-                  return (
-                    <Pressable
-                      key={card.key}
-                      onPress={() => {
-                        haptic.light();
-                        setActiveV2Module(card.key);
-                      }}
-                      accessibilityRole="button"
-                      accessibilityLabel={`${meta.title} ${card.value} ${card.unit}`}
-                      style={({ pressed }) => [
-                        styles.metricCard,
-                        { backgroundColor: palette.cardBg, width: metricCardWidth },
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <View style={styles.metricTop}>
-                        <Text style={[healthType.metricLabel, font('500'), { color: meta.color }]}>
-                          {meta.title}
-                        </Text>
-                        <View style={styles.metricTopRight}>
+                      <View style={styles.metricTopRight}>
+                        {card.topTag ? (
                           <Text style={[healthType.micro, font('400'), { color: palette.secondaryText }]}>
-                            今天
+                            {card.topTag}
                           </Text>
-                          <SemanticIcon name="chevronRight" size={11} color={palette.mutedText} />
-                        </View>
+                        ) : null}
+                        <SemanticIcon name="chevronRight" size={11} color={palette.mutedText} />
                       </View>
+                    </View>
 
-                      <View style={styles.metricBody}>
-                        <View style={styles.metricLeftCol}>
-                          <View style={styles.metricValueRow}>
-                            <Text
-                              numberOfLines={1}
-                              style={[healthType.metricValue, font('700'), { color: palette.primaryText }]}
-                            >
-                              {card.value}
-                            </Text>
-                            {card.unit ? (
-                              <Text style={[healthType.metricUnit, font('400'), { color: palette.secondaryText }]}>
-                                {card.unit}
-                              </Text>
-                            ) : null}
-                          </View>
+                    <View style={styles.metricBody}>
+                      <View style={styles.metricLeftCol}>
+                        <View style={styles.metricValueRow}>
                           <Text
                             numberOfLines={1}
-                            style={[healthType.micro, font('400'), { color: palette.secondaryText }]}
+                            style={[healthType.metricValue, font('700'), { color: palette.primaryText }]}
                           >
-                            {card.sub}
+                            {card.value}
                           </Text>
+                          {card.unit ? (
+                            <Text style={[healthType.metricUnit, font('400'), { color: palette.secondaryText }]}>
+                              {card.unit}
+                            </Text>
+                          ) : null}
                         </View>
+                        <Text
+                          numberOfLines={1}
+                          style={[healthType.micro, font('400'), { color: palette.secondaryText }]}
+                        >
+                          {card.footer}
+                        </Text>
+                      </View>
+                      {card.showBars ? (
                         <SevenDaySparkBars
-                          color={meta.color}
-                          softColor={meta.soft}
+                          color={card.color}
+                          softColor={card.soft}
                           todayRatio={card.ratio}
                           baseHeights={card.bars}
                         />
-                      </View>
-                    </Pressable>
-                  );
-                })}
-              </View>
-
-              {/* 饮食记录交互区 */}
-              <View
-                onLayout={(e) => {
-                  mealsSectionYRef.current = e.nativeEvent.layout.y;
-                }}
-              >
-                <Text
-                  style={[
-                    healthType.sectionTitle,
-                    font('700'),
-                    styles.sectionHeading,
-                    { color: palette.primaryText },
-                  ]}
-                >
-                  饮食记录
-                </Text>
-                <View style={[styles.surfaceCard, { backgroundColor: palette.cardBg }]}>
-                  {MEALS.map((meal, index) => (
-                    <View key={meal}>
-                      <MealListItem
-                        meal={meal}
-                        checked={mealsStatus?.[meal]}
-                        onPress={() => openMeal(meal)}
-                      />
-                      {index < MEALS.length - 1 && (
-                        <View style={[styles.separator, { backgroundColor: palette.separator }]} />
-                      )}
+                      ) : null}
                     </View>
-                  ))}
-                </View>
-              </View>
-
-              {/* 水分补充交互区 */}
-              <View
-                onLayout={(e) => {
-                  waterSectionYRef.current = e.nativeEvent.layout.y;
-                }}
-              >
-                <Text
-                  style={[
-                    healthType.sectionTitle,
-                    font('700'),
-                    styles.sectionHeading,
-                    { color: palette.primaryText },
-                  ]}
-                >
-                  水分补充
-                </Text>
-                <View style={[styles.surfaceCard, { backgroundColor: palette.cardBg }]}>
-                  <WaterProgress
-                    waterAmount={waterAmount}
-                    maxWater={maxWater}
-                    onSetWater={setWaterDirect}
-                    onMaxWaterChange={updateMaxWater}
-                    setScrollEnabled={setScrollEnabled}
-                  />
-                </View>
+                  </Pressable>
+                ))}
               </View>
             </>
           ) : segment === 'sharing' ? (
@@ -827,7 +655,6 @@ export default function HealthDetailScreen() {
                 </View>
               ) : (
                 <>
-                  {/* 与你共享：搭子总览卡（Figma 183:474） */}
                   <Pressable
                     onPress={() => {
                       haptic.light();
@@ -863,7 +690,6 @@ export default function HealthDetailScreen() {
                     </Text>
                   </Pressable>
 
-                  {/* 你共享的数据（Figma 183:474） */}
                   <Text
                     style={[
                       healthType.sectionTitle,
@@ -892,7 +718,7 @@ export default function HealthDetailScreen() {
                     <Pressable
                       onPress={() => {
                         haptic.light();
-                        router.push('/bind_partner');
+                        router.push('/settings/health');
                       }}
                       accessibilityRole="button"
                       accessibilityLabel="管理共享权限"
@@ -904,7 +730,6 @@ export default function HealthDetailScreen() {
                     </Pressable>
                   </View>
 
-                  {/* 共同目标：双人每日饮水对比条（Figma 183:474） */}
                   <Text
                     style={[
                       healthType.sectionTitle,
@@ -987,7 +812,7 @@ export default function HealthDetailScreen() {
                 健康分类
               </Text>
 
-              <View style={styles.browseList}>
+              <View style={[styles.browseCard, { backgroundColor: palette.cardBg }]}>
                 {browseCategories.map((cat, idx) => (
                   <Pressable
                     key={cat.key}
@@ -1023,25 +848,6 @@ export default function HealthDetailScreen() {
           )}
         </View>
       </ScrollView>
-
-      <MealDetailSheet
-        meal={selectedMeal}
-        sessionOwnerKey={currentSessionOwnerKey}
-        selectionId={selectedMealSelectionId}
-        checked={selectedMeal ? mealsStatus?.[selectedMeal] : false}
-        onClose={closeMeal}
-        onConfirm={confirmCheck}
-        onUndo={undoCheck}
-      />
-
-      <HealthV2ModuleModal
-        visible={activeV2Module !== null}
-        moduleKey={activeV2Module}
-        dark={isDark}
-        data={v2Data}
-        onUpdate={updateV2Data}
-        onClose={() => setActiveV2Module(null)}
-      />
     </View>
   );
 }
@@ -1078,43 +884,51 @@ const styles = StyleSheet.create({
   },
   segmentBtnActive: {
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
+    shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.08,
-    shadowRadius: 6,
-    elevation: 2,
+    shadowRadius: 4,
+    elevation: 1,
   },
-  segmentText: { fontSize: 14, lineHeight: 18 },
+  segmentText: {
+    fontSize: 15,
+    lineHeight: 20,
+  },
   contentWrapper: { width: '100%' },
-  titleRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    marginTop: 8,
-    marginBottom: 18,
-  },
-  dateLabel: { marginTop: 4 },
-  editLink: { paddingVertical: 8, paddingHorizontal: 4 },
-  editLinkText: { fontSize: 14 },
   noticeBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    marginBottom: 14,
     paddingHorizontal: 14,
     paddingVertical: 12,
     borderRadius: 16,
     borderWidth: 1,
+    marginTop: 8,
+    marginBottom: 12,
   },
-  noticeText: { flex: 1, fontSize: 13, lineHeight: 18 },
+  noticeText: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    marginTop: 8,
+    marginBottom: 16,
+  },
+  dateLabel: { marginTop: 4 },
+  editLink: { paddingVertical: 6, paddingHorizontal: 4 },
+  editLinkText: { fontSize: 15, lineHeight: 20 },
   metricGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
   },
   metricCard: {
     minHeight: 125,
-    borderRadius: 20,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
+    borderRadius: 22,
+    paddingHorizontal: 18,
+    paddingVertical: 15,
     justifyContent: 'space-between',
   },
   metricTop: {
@@ -1131,78 +945,69 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-end',
     justifyContent: 'space-between',
-    marginTop: 6,
+    marginTop: 10,
     gap: 12,
   },
   metricLeftCol: {
     flex: 1,
-    minWidth: 0,
-    gap: 6,
+    gap: 4,
   },
   metricValueRow: {
     flexDirection: 'row',
     alignItems: 'baseline',
-    gap: 6,
+    gap: 5,
   },
   sparkRow: {
     flexDirection: 'row',
     alignItems: 'flex-end',
     gap: 5,
-    height: 46,
-    paddingBottom: 2,
+    height: 44,
   },
   sparkBar: {
-    width: 8,
+    width: 6,
     borderRadius: 3,
   },
   sectionHeading: {
     marginTop: 24,
-    marginBottom: 10,
-  },
-  sectionHeadingTight: {
-    marginTop: 4,
     marginBottom: 12,
   },
-  surfaceCard: {
-    borderRadius: 20,
-    overflow: 'hidden',
-  },
-  separator: {
-    height: StyleSheet.hairlineWidth,
-    marginLeft: 58,
+  sectionHeadingTight: {
+    marginTop: 6,
+    marginBottom: 12,
   },
   emptyShareCard: {
     borderRadius: 22,
-    paddingVertical: 36,
-    paddingHorizontal: 24,
+    padding: 24,
     alignItems: 'center',
+    gap: 10,
   },
   emptyIconBox: {
-    width: 58,
-    height: 58,
-    borderRadius: 18,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 14,
+    marginBottom: 4,
   },
   emptyShareDesc: {
     textAlign: 'center',
-    lineHeight: 20,
-    marginTop: 8,
+    maxWidth: 280,
   },
   primaryPillBtn: {
-    marginTop: 20,
-    height: 46,
-    borderRadius: 23,
-    paddingHorizontal: 24,
+    marginTop: 8,
+    paddingHorizontal: 22,
+    height: 42,
+    borderRadius: 21,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  primaryPillText: { color: '#ffffff', fontSize: 15 },
+  primaryPillText: {
+    color: '#ffffff',
+    fontSize: 15,
+  },
   shareHeroCard: {
-    borderRadius: 20,
-    paddingHorizontal: 18,
-    paddingVertical: 16,
+    borderRadius: 22,
+    padding: 18,
   },
   shareHeroTop: {
     flexDirection: 'row',
@@ -1210,29 +1015,47 @@ const styles = StyleSheet.create({
     gap: 14,
   },
   partnerAvatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  partnerAvatarText: { fontSize: 17 },
-  shareHeroMeta: { flex: 1, gap: 3 },
-  shareHeroTitle: { fontSize: 17, lineHeight: 22 },
+  partnerAvatarText: {
+    fontSize: 18,
+  },
+  shareHeroMeta: {
+    flex: 1,
+    gap: 3,
+  },
+  shareHeroTitle: {
+    fontSize: 17,
+    lineHeight: 22,
+  },
   shareDivider: {
-    height: StyleSheet.hairlineWidth,
+    height: 1,
     marginVertical: 14,
   },
-  shareCardTitle: { fontSize: 17, lineHeight: 22 },
-  shareCardSub: { marginTop: 4 },
-  manageInlineBtn: { paddingVertical: 2 },
+  shareCardTitle: {
+    fontSize: 17,
+    lineHeight: 22,
+  },
+  shareCardSub: {
+    marginTop: 4,
+  },
+  manageInlineBtn: {
+    paddingVertical: 2,
+  },
   goalCompareRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 10,
     marginTop: 14,
   },
-  goalCompareLabel: { width: 32, fontSize: 13 },
+  goalCompareLabel: {
+    width: 34,
+    fontSize: 14,
+  },
   goalCompareTrack: {
     flex: 1,
     height: 8,
@@ -1243,29 +1066,38 @@ const styles = StyleSheet.create({
     height: '100%',
     borderRadius: 4,
   },
-  goalComparePct: { width: 40, textAlign: 'right', fontSize: 13 },
-  shareFooter: {
-    marginTop: 16,
-    paddingHorizontal: 6,
+  goalComparePct: {
+    width: 42,
+    textAlign: 'right',
+    fontSize: 13,
   },
-  browseList: {
-    marginTop: 4,
+  shareFooter: {
+    textAlign: 'center',
+    marginTop: 18,
+  },
+  browseCard: {
+    borderRadius: 22,
+    paddingHorizontal: 16,
+    overflow: 'hidden',
   },
   browseRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 16,
+    paddingVertical: 15,
     gap: 14,
   },
   browseBar: {
     width: 4,
-    height: 36,
+    height: 28,
     borderRadius: 2,
   },
   browseTextCol: {
     flex: 1,
-    gap: 4,
+    gap: 3,
   },
-  browseTitle: { fontSize: 17, lineHeight: 22 },
-  pressed: { opacity: 0.7 },
+  browseTitle: {
+    fontSize: 16,
+    lineHeight: 21,
+  },
+  pressed: { opacity: 0.68 },
 });

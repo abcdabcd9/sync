@@ -44,20 +44,24 @@ test('p2ui health: formatHealthDateLabel formats month, day, and Chinese weekday
   assert.equal(formatHealthDateLabel(sample), '12月5日 星期六');
 });
 
-test('p2ui health: Health screen preserves FINAL-2 date anomaly notice, 3-segment Figma parity, and MealDetailSheet isolation', () => {
-  const src = read('src/app/health/index.tsx');
-  assert.match(src, /dateAnomalyNotice/);
-  assert.match(src, /clearDateAnomalyNotice/);
-  assert.match(src, /sessionOwnerKey=\{currentSessionOwnerKey\}/);
-  assert.match(src, /selectionId=\{selectedMealSelectionId\}/);
-  assert.match(src, /SevenDaySparkBars/);
-  assert.match(src, /key: 'summary'/);
-  assert.match(src, /key: 'sharing'/);
-  assert.match(src, /key: 'browse'/);
-  assert.match(src, /每日饮水目标/);
-  assert.match(src, /健康分类/);
-  assert.match(src, /WaterProgress/);
-  assert.match(src, /MealListItem/);
+test('p2ui health: Health screen preserves FINAL-2 date anomaly notice, 3-segment Figma parity, and second-level detail routing', () => {
+  const indexSrc = read('src/app/health/index.tsx');
+  assert.match(indexSrc, /dateAnomalyNotice/);
+  assert.match(indexSrc, /clearDateAnomalyNotice/);
+  assert.match(indexSrc, /SevenDaySparkBars/);
+  assert.match(indexSrc, /key: 'summary'/);
+  assert.match(indexSrc, /key: 'sharing'/);
+  assert.match(indexSrc, /key: 'browse'/);
+  assert.match(indexSrc, /每日饮水目标/);
+  assert.match(indexSrc, /健康分类/);
+  assert.match(indexSrc, /\/health\/\[category\]/);
+
+  const detailSrc = read('src/app/health/[category].tsx');
+  assert.match(detailSrc, /sessionOwnerKey=\{currentSessionOwnerKey\}/);
+  assert.match(detailSrc, /selectionId=\{selectedMealSelectionId\}/);
+  assert.match(detailSrc, /WaterProgress/);
+  assert.match(detailSrc, /MealDetailSheet/);
+  assert.match(detailSrc, /FigmaDetailBarChart/);
 });
 
 test('p2ui polish: Auth screen preserves password strength check, error sanitization, and account memory', () => {
@@ -72,6 +76,7 @@ test('p2ui health & polish: all files obey cross-platform hygiene rules', () => 
   const files = [
     'src/components/health/healthDesign.ts',
     'src/app/health/index.tsx',
+    'src/app/health/[category].tsx',
     'src/components/MealListItem.tsx',
     'src/components/WaterProgress.tsx',
     'src/app/auth.tsx',
