@@ -10,6 +10,7 @@ import { BrowserSessionProvider } from '../context/BrowserSessionContext';
 import { AuthProvider, useAuth } from '../hooks/useAuth';
 import { ThemeProvider, useAppTheme } from '../context/ThemeContext';
 import FloatingPlayer from '../components/FloatingPlayer';
+import { claimCinemaOrientation } from '../components/cinema/cinemaOrientation';
 import { usePushNotifications } from '../hooks/usePushNotifications';
 import { isSupabaseConfigured, supabaseConfigErrors } from '../services/supabase';
 
@@ -72,6 +73,9 @@ function RootNavigation() {
   const segments = useSegments();
 
   usePushNotifications();
+
+  // 全局基线放开横竖屏自适应（ALL_BUT_UPSIDE_DOWN），避免离开影院后全软件被强制锁死竖屏
+  useEffect(() => claimCinemaOrientation('adaptive'), []);
 
   const currentRoute = segments[0];
   const isPublicRoute = PUBLIC_ROUTES.has(currentRoute);

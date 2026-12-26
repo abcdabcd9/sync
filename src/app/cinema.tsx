@@ -623,8 +623,28 @@ export default function CinemaScreen() {
     (async () => { await Brightness.requestPermissionsAsync(); })();
   }, [routeRoomId, roomId, cinemaRoomId, setCinemaRoomId, currentOwnerKey]);
 
+  const wasImmersiveRef = useRef(false);
   useFocusEffect(useCallback(() => {
-    return claimCinemaOrientation(isImmersive ? 'landscape' : 'portrait');
+    if (isImmersive) {
+      wasImmersiveRef.current = true;
+      return claimCinemaOrientation('landscape');
+    }
+    const { width, height } = Dimensions.get('window');
+    const isTablet = Math.min(width, height) >= 600;
+    if (!isTablet && wasImmersiveRef.current) {
+      wasImmersiveRef.current = false;
+      // 手机端退出全屏时先顺滑回正竖屏，350ms 后释放为自由横竖屏，既不歪着也不再强制锁死竖屏
+      let release: (() => void) | null = claimCinemaOrientation('portrait');
+      const timer = setTimeout(() => {
+        release?.();
+        release = claimCinemaOrientation('adaptive');
+      }, 350);
+      return () => {
+        clearTimeout(timer);
+        release?.();
+      };
+    }
+    return claimCinemaOrientation('adaptive');
   }, [isImmersive]));
 
   useEffect(() => {

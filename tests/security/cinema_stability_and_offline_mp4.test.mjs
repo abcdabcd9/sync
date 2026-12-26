@@ -270,7 +270,7 @@ test('source contracts: stability upgrades, pre-sniffing, offline MP4 download &
   assert.ok(useCinemaSrc.includes('p.bufferOptions ='), 'bufferOptions must be configured');
   assert.ok(useCinemaSrc.includes("p.audioMixingMode = 'mixWithOthers'"), 'audioMixingMode must align');
   assert.ok(useCinemaSrc.includes('p.maxResolution = null'), 'maxResolution must remain uncapped for HD');
-  assert.ok(useCinemaSrc.includes('preferredForwardBufferDuration: 20'), 'iOS 20s ABR-friendly forward buffer expected');
+  assert.ok(useCinemaSrc.includes('preferredForwardBufferDuration: 0'), 'iOS automatic forward buffer expected for fast HD ABR upgrade');
   assert.ok(useCinemaSrc.includes('preferredForwardBufferDuration: 15'), 'Android 15s ABR-friendly forward buffer expected');
   assert.ok(useCinemaSrc.includes('registerPreSniffedEpisode'), 'pre-sniff cache must be exposed');
   assert.ok(useCinemaSrc.includes('retryPlayback'), 'manual retry must be exposed');

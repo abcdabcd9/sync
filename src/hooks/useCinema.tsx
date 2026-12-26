@@ -180,14 +180,15 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     // 解除分辨率上限，允许自适应流优先选择最高清晰度（1080p / 原画）
     p.maxResolution = null;
     // 跨平台前向缓冲配置（兼顾抗抖动、高清 ABR 升档、切集自动起播与快进续播）：
-    // - iOS：20s 前向缓冲 + waitsToMinimizeStalling: true（Apple HLS 必须开启，否则切集/快进遇
-    //   空缓冲会直接停在暂停态，且 ABR 会被迫降级到最低清档位导致画质发糊）
+    // - iOS：preferredForwardBufferDuration: 0（苹果官方自动默认，与原版高清行为一致，避免在小窗
+    //   预存 20s 低清分段导致进全屏后持续发糊）+ waitsToMinimizeStalling: true（保障 HLS ABR
+    //   迅速升至最高原画清晰度，且切集/快进自动起播不掉停）
     // - Android：15s 目标缓冲（expo-video 会同时把 minBufferUs 与 maxBufferUs 设为该值；
     //   若设成 45s，ExoPlayer ABR 在攒满 45s 前会长期锁定在低清档位导致画面发糊，15s 与默认
     //   minBuffer 对齐，既防转圈又能快速升至原画）
     p.bufferOptions = Platform.OS === 'ios'
       ? {
-          preferredForwardBufferDuration: 20,
+          preferredForwardBufferDuration: 0,
           waitsToMinimizeStalling: true,
         }
       : {

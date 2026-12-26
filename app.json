@@ -3,7 +3,7 @@
     "name": "Sync",
     "slug": "my-app",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "userInterfaceStyle": "automatic",
     "icon": "./assets/icon-white.png",
     "scheme": "mycoupleapp",
