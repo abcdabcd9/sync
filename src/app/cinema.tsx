@@ -102,6 +102,10 @@ interface RememberedCinemaRoom { ownerKey: string | null; roomId: string | null 
 type GestureMode = 'none' | 'horizontal' | 'brightness' | 'volume';
 
 let lastCinemaRoom: RememberedCinemaRoom = { ownerKey: null, roomId: null };
+// 模块级记录已消费的选集/切集请求 nonce：避免影院页最小化卸载后，
+// 从悬浮窗重新进入时把上一次已完成的切集请求再次消费（导致重新嗅探并把暂停中的视频自动播放）。
+let lastConsumedSwitchNonce: number | null = null;
+let lastConsumedListNonce: number | null = null;
 
 // 🆔 CLIENT-03：房间号解析（纯函数，便于单测）。
 //   优先级：
@@ -395,9 +399,11 @@ export default function CinemaScreen() {
   //    正好对应「画面卡住但没坏」的场景 —— 用它驱动屏幕正中央的「正在加载中」提示，
   //    避免用户以为软件卡死。
   //    只在 status 实际变化时更新页面，避免重复原生事件重渲染。
-  const wasPlayingRef = useRef(false);
-  // 仅当用户主动点击暂停时置 true；切集/换源/播放时清零，防止连续快进或切集在缓冲期间误判为「用户暂停」
-  const userPausedRef = useRef(false);
+  const wasPlayingRef = useRef(Boolean(player?.playing));
+  // 仅当用户主动点击暂停时置 true（从悬浮窗暂停后重进影院时，依据当前已暂停状态初始化为 true）；
+  // 真正切集/换源/播放时清零，防止连续快进或切集在缓冲期间误判为「用户暂停」
+  const userPausedRef = useRef(Boolean(currentUrl && player && !player.playing));
+  const prevUrlRef = useRef<string | null>(currentUrl);
   const isScrubbing = useRef(false);
   const [snifferUrl, setSnifferUrl] = useState<string | null>(null);
   const snifferUrlRef = useRef<string | null>(null);
@@ -441,6 +447,14 @@ export default function CinemaScreen() {
       if (nextPlaying) {
         wasPlayingRef.current = true;
         userPausedRef.current = false;
+      } else if (
+        !isScrubbing.current &&
+        lastStatusRef.current !== 'loading' &&
+        !(IS_IOS && isIOSRateTransitionActive(player))
+      ) {
+        // 外部入口（如悬浮窗暂停、系统控制中心）暂停播放时同步标记，防止后续缓冲就绪自动起播
+        wasPlayingRef.current = false;
+        userPausedRef.current = true;
       }
     });
     return () => {
@@ -794,8 +808,11 @@ export default function CinemaScreen() {
     }
   }, [player]);
 
-  // 换源 / 切集时重置已渲染时间/时长基准，并解除手动暂停标记确保新集自动起播
+  // 仅在真正换源 / 切集（currentUrl 变化）时重置已渲染时间/时长基准，并解除手动暂停标记确保新集自动起播；
+  // 从悬浮窗返回重新挂载影院页时 currentUrl 未变，必须保留用户之前的暂停状态，不得自动起播。
   useEffect(() => {
+    if (prevUrlRef.current === currentUrl) return;
+    prevUrlRef.current = currentUrl;
     lastRenderedTimeRef.current = -1;
     lastRenderedDurationRef.current = 0;
     bufferedRef.current = 0;
@@ -2051,41 +2068,42 @@ export default function CinemaScreen() {
   //       → 15 秒兜底嗅探命中旧 m3u8 → 自动播放旧视频。
   //       这里加两道闸：① 无当前播放源（currentUrl 为空）时一律忽略；
   //                    ② 用 nonce 记录已消费的请求，同一请求绝不重复消费。
-  const consumedSwitchNonceRef = useRef<number | null>(null);
   useEffect(() => {
     if (!episodeSwitchRequest || !episodeSwitchRequest.url) return;
     // ① 没有正在播放的视频 → 说明影院已被关闭，残留请求必须丢弃
     if (!currentUrl) return;
-    // ② 同一 nonce 只消费一次（防止重渲染 / 重新挂载重复触发）
-    if (consumedSwitchNonceRef.current === episodeSwitchRequest.nonce) return;
-    consumedSwitchNonceRef.current = episodeSwitchRequest.nonce;
+    // ② 同一 nonce 全局只消费一次（防止从悬浮窗重新挂载时重复嗅探导致暂停中的视频自动起播）
+    if (lastConsumedSwitchNonce === episodeSwitchRequest.nonce) return;
+    lastConsumedSwitchNonce = episodeSwitchRequest.nonce;
+    const switchUrl = episodeSwitchRequest.url;
     snifferModeRef.current = 'switch';
-    setSnifferMode('switch');
-    snifferUrlRef.current = episodeSwitchRequest.url;
-    setSnifferUrl(episodeSwitchRequest.url);
+    snifferUrlRef.current = switchUrl;
     // 切集后重置 2X 锁定，避免新集仍以 2 倍速播放
     if (speedPressTimer.current) clearTimeout(speedPressTimer.current);
     speedPressTimer.current = null;
     speedLongPressRef.current = false;
     speedLockedRef.current = false;
     selectedRateRef.current = 1;
-    setSelectedRate(1);
-    setSpeedLocked(false);
     // 同时把播放速率复位（新源默认 1.0x），避免继承上一集的 2x
     if (player) {
       if (IS_IOS) { cancelIOSRateTransition(player, true); requestIOSRate(player, 1); }
       else if (player.playbackRate !== 1.0) setNativePlaybackRate(player, 1.0);
     }
+    queueMicrotask(() => {
+      setSnifferMode('switch');
+      setSnifferUrl(switchUrl);
+      setSelectedRate(1);
+      setSpeedLocked(false);
+    });
   }, [episodeSwitchRequest, player, currentUrl]);
 
   // 监听首次抓取请求 → 优先轻量 HTTP 拉取选集（不挂载隐藏 WebView 与播放流竞争带宽），
   // 仅当纯 HTTP 返回空（如站点需 JS 挑战）时再降级挂载 HiddenSnifferWebView。
-  const consumedListNonceRef = useRef<number | null>(null);
   useEffect(() => {
     if (!episodeListRequest || !episodeListRequest.url) return undefined;
     if (!currentUrl) return undefined;
-    if (consumedListNonceRef.current === episodeListRequest.nonce) return undefined;
-    consumedListNonceRef.current = episodeListRequest.nonce;
+    if (lastConsumedListNonce === episodeListRequest.nonce) return undefined;
+    lastConsumedListNonce = episodeListRequest.nonce;
     const reqUrl = episodeListRequest.url;
     let cancelled = false;
     void fetchEpisodeListFast(reqUrl).then((fastEpisodes) => {

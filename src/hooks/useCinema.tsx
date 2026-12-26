@@ -223,6 +223,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   const isHandlingRemote = useRef(false);
   const silenceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastPlayingState = useRef(false);
+  const manualPauseRef = useRef(false);
   const lastVideoTime = useRef<number | null>(null);
   const lastGoodTimeRef = useRef(0);
   const lastForceSyncTime = useRef(0);
@@ -265,6 +266,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       if (silenceTimer.current) clearTimeout(silenceTimer.current);
       silenceTimer.current = null;
       isHandlingRemote.current = false;
+      manualPauseRef.current = false;
       stallStateRef.current.stuckSince = null;
       stallStateRef.current.nudged = false;
     }
@@ -409,6 +411,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
           return;
         }
         lastPlayingState.current = currentPlaying;
+        if (currentPlaying) manualPauseRef.current = false;
         setIsPlaying(currentPlaying);
         if (!isLocalMediaRef.current) {
           emitCommandRef.current(currentPlaying ? 'PLAY' : 'PAUSE', currentVideoTime, currentUrl);
@@ -564,7 +567,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
           backgroundSnapshotRef.current = {
             url: currentUrlRef.current,
             time: isFinite(curTime) ? curTime : 0,
-            wasPlaying: player.playing || lastPlayingState.current,
+            wasPlaying: manualPauseRef.current ? false : (player.playing || lastPlayingState.current),
             at: Date.now(),
           };
         }
@@ -743,6 +746,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     }
     setIsMinimized(false);
     setIsSwitchingEpisode(false);
+    setEpisodeSwitchRequest(null);
     if (sameSource) {
       if (pageUrl && !localFlag) setEpisodePageUrl(pageUrl);
       setMediaPageUrl(resolvedPage);
@@ -926,8 +930,14 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     if (!player) return;
     if (player.playing || (Platform.OS === 'ios' && isIOSRateTransitionActive(player))) {
           if (Platform.OS === 'ios') cancelIOSRateTransition(player);
+          manualPauseRef.current = true;
+          stallStateRef.current.stuckSince = null;
+          stallStateRef.current.nudged = false;
           player.pause(); setIsPlaying(false);
-        } else { player.play(); setIsPlaying(true); }
+        } else {
+          manualPauseRef.current = false;
+          player.play(); setIsPlaying(true);
+        }
   }, [player]);
 
   // 📺 写入选集列表（隐藏 WebView 抓取完成后调用）
