@@ -1,6 +1,6 @@
 import type { FriendSettingsParams } from '../../types/navigation';
 import React, { useState } from 'react';
-import { Alert, Pressable, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
 import * as Clipboard from 'expo-clipboard';
@@ -12,6 +12,7 @@ import { useChatPrefs } from '../../hooks/chat/useChatPrefs';
 import { useFriendActions } from '../../hooks/chat/useFriendActions';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors, chatType } from '../../components/chat/chatDesign';
+import FigmaSwitch from '../../components/ui/FigmaSwitch';
 import SemanticIcon from '../../components/ui/SemanticIcon';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 
@@ -271,14 +272,15 @@ export default function FriendSettingsScreen() {
               星标好友会排在通讯录最前
             </Text>
           </View>
-          <Switch
+          <FigmaSwitch
             value={prefs.isStarred(id)}
             onValueChange={() => {
               haptic.light();
               prefs.toggleStar(id);
             }}
-            trackColor={{ false: palette.divider, true: palette.success }}
-            thumbColor="#ffffff"
+            activeColor={palette.success}
+            inactiveColor={isDark ? '#3a3b40' : '#e4e4e9'}
+            accessibilityLabel="设为星标好友"
           />
         </View>
       </View>

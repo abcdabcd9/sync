@@ -7,7 +7,6 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   TouchableOpacity,
@@ -19,6 +18,7 @@ import { useHealthData } from '../../hooks/useHealthData';
 import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
+import FigmaSwitch from '../../components/ui/FigmaSwitch';
 import SemanticIcon from '../../components/ui/SemanticIcon';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import { profileColors, profileType } from '../../components/profile/profileDesign';
@@ -371,7 +371,7 @@ export default function HealthSettingsScreen() {
                         {m.desc}
                       </Text>
                     </View>
-                    <Switch
+                    <FigmaSwitch
                       value={Boolean(prefs.summaryItems[m.key])}
                       onValueChange={(v) => {
                         haptic.selection();
@@ -380,8 +380,9 @@ export default function HealthSettingsScreen() {
                           summaryItems: { ...prev.summaryItems, [m.key]: v },
                         }));
                       }}
-                      trackColor={{ false: palette.separator, true: palette.success }}
-                      thumbColor="#ffffff"
+                      activeColor={palette.success}
+                      inactiveColor={isDark ? '#3a3b40' : '#e4e4e9'}
+                      accessibilityLabel={m.label}
                     />
                   </View>
                 ))}
@@ -513,7 +514,7 @@ export default function HealthSettingsScreen() {
                         {item.desc}
                       </Text>
                     </View>
-                    <Switch
+                    <FigmaSwitch
                       value={Boolean(prefs.reminders[item.key])}
                       onValueChange={(v) => {
                         haptic.selection();
@@ -522,8 +523,9 @@ export default function HealthSettingsScreen() {
                           reminders: { ...prev.reminders, [item.key]: v },
                         }));
                       }}
-                      trackColor={{ false: palette.separator, true: palette.success }}
-                      thumbColor="#ffffff"
+                      activeColor={palette.success}
+                      inactiveColor={isDark ? '#3a3b40' : '#e4e4e9'}
+                      accessibilityLabel={item.label}
                     />
                   </View>
                 ))}
@@ -602,7 +604,7 @@ export default function HealthSettingsScreen() {
                         允许健康搭子查看你的{m.label}状态
                       </Text>
                     </View>
-                    <Switch
+                    <FigmaSwitch
                       value={Boolean(prefs.sharingPerms[m.key])}
                       onValueChange={(v) => {
                         haptic.selection();
@@ -611,8 +613,9 @@ export default function HealthSettingsScreen() {
                           sharingPerms: { ...prev.sharingPerms, [m.key]: v },
                         }));
                       }}
-                      trackColor={{ false: palette.separator, true: palette.success }}
-                      thumbColor="#ffffff"
+                      activeColor={palette.success}
+                      inactiveColor={isDark ? '#3a3b40' : '#e4e4e9'}
+                      accessibilityLabel={m.label}
                     />
                   </View>
                 ))}

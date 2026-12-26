@@ -1,7 +1,7 @@
 import type { ChatSettingsParams } from '../../types/navigation';
 import type { ProfilesRow } from '../../types/database';
 import React, { useEffect, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
@@ -15,6 +15,7 @@ import { CHAT_BACKGROUNDS, labelOf } from '../../constants/settings';
 import ChatAvatar from '../../components/chat/ChatAvatar';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors, chatType } from '../../components/chat/chatDesign';
+import FigmaSwitch from '../../components/ui/FigmaSwitch';
 import SemanticIcon from '../../components/ui/SemanticIcon';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 
@@ -168,28 +169,34 @@ export default function ChatSettingsScreen() {
       </Text>
       <View style={[styles.groupCard, { backgroundColor: palette.cardBg }]}>
         <View style={[styles.row, { borderBottomColor: palette.rowSeparator }]}>
-          <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>置顶聊天</Text>
-          <Switch
+          <Text style={[chatType.rowTitle, font('400'), styles.rowLabel, { color: palette.primaryText }]}>
+            置顶聊天
+          </Text>
+          <FigmaSwitch
             value={prefs.isPinned(targetId)}
             onValueChange={() => {
               haptic.light();
               prefs.togglePin(targetId);
             }}
-            trackColor={{ false: palette.divider, true: palette.success }}
-            thumbColor="#ffffff"
+            activeColor={palette.success}
+            inactiveColor={isDark ? '#3a3b40' : '#e4e4e9'}
+            accessibilityLabel="置顶聊天"
           />
         </View>
 
         <View style={[styles.row, { borderBottomColor: palette.rowSeparator }]}>
-          <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>消息免打扰</Text>
-          <Switch
+          <Text style={[chatType.rowTitle, font('400'), styles.rowLabel, { color: palette.primaryText }]}>
+            消息免打扰
+          </Text>
+          <FigmaSwitch
             value={prefs.isMuted(targetId)}
             onValueChange={() => {
               haptic.light();
               prefs.toggleMute(targetId);
             }}
-            trackColor={{ false: palette.divider, true: palette.success }}
-            thumbColor="#ffffff"
+            activeColor={palette.success}
+            inactiveColor={isDark ? '#3a3b40' : '#e4e4e9'}
+            accessibilityLabel="消息免打扰"
           />
         </View>
 
@@ -349,7 +356,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 12,
+    borderBottomWidth: 1,
+  },
+  rowLabel: {
+    flex: 1,
   },
   rowLast: {
     height: 56,

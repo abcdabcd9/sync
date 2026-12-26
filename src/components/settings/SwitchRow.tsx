@@ -1,7 +1,8 @@
 import React from 'react';
-import { StyleSheet, Switch, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
+import FigmaSwitch from '../ui/FigmaSwitch';
 import { useSharedTypography } from '../ui/sharedTypography';
 import { profileColors, profileType } from '../profile/profileDesign';
 
@@ -56,13 +57,12 @@ export default function SwitchRow({
             </Text>
           ) : null}
         </View>
-        <Switch
+        <FigmaSwitch
           value={Boolean(value)}
           onValueChange={handleChange}
           disabled={disabled}
-          trackColor={{ false: palette.separator, true: palette.success }}
-          ios_backgroundColor={palette.separator}
-          thumbColor="#ffffff"
+          activeColor={palette.success}
+          inactiveColor={isDark ? '#3a3b40' : '#e4e4e9'}
           accessibilityLabel={title}
         />
       </View>
