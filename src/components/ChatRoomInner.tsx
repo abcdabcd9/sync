@@ -146,7 +146,6 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   // ===== 本地 UI 状态 =====
   const { player: cinemaPlayer } = useCinema()!; // The chat room mounts inside CinemaProvider.
   const wasCinemaPlayingRef = useRef(false);
-  const [isTransitioning, setIsTransitioning] = useState(true);
   const [previewState, setPreviewState] = useState<{ visible: boolean; index: number; mediaList: LocalChatMessage[] }>({ visible: false, index: 0, mediaList: [] });
   const [actionMessage, setActionMessage] = useState<ChatActionMessage | null>(null);
   const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
@@ -164,11 +163,6 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   useEffect(() => () => {
     try { globalAudioPlayer?.pause(); globalAudioPlayer?.replace(null); } catch {}
   }, [globalAudioPlayer]);
-
-  useEffect(() => {
-    const timer = setTimeout(() => setIsTransitioning(false), 300);
-    return () => clearTimeout(timer);
-  }, [targetId]);
 
   // ===== 文本发送 / 搭子邀请 =====
   const handleSendText = useCallback(async (text: string) => {
@@ -676,7 +670,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
 
   return (
     <View style={[styles.container, { backgroundColor: effectiveBg }]}>
-      {(isTransitioning || loading || isOwnerMismatch) ? (
+      {(loading || isOwnerMismatch) ? (
         <View style={styles.loadingContainer}><ActivityIndicator size="small" color={chatTheme.secondaryText} /></View>
       ) : (
         <View style={[styles.chatArea, { backgroundColor: effectiveBg }]}>

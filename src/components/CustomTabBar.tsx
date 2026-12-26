@@ -21,11 +21,19 @@ import { supabase } from '../services/supabase';
 
 type ExpoTabBarProps = Parameters<NonNullable<ComponentProps<typeof Tabs>['tabBar']>>[0];
 type CustomTabBarProps = Pick<ExpoTabBarProps, 'state' | 'descriptors'> & {
+  emitter?: ExpoTabBarProps['emitter'];
+  navigateToTab?: ExpoTabBarProps['navigateToTab'];
   // Older navigation callers supply this emitter. Expo Router also supports the route fallback below.
   navigation?: Pick<ExpoTabBarProps['emitter'], 'emit'>;
 };
 
-export default function CustomTabBar({ state, descriptors, navigation }: CustomTabBarProps) {
+export default function CustomTabBar({
+  state,
+  descriptors,
+  emitter,
+  navigateToTab,
+  navigation,
+}: CustomTabBarProps) {
   const { isDark, colors: palette } = useAppTheme();
   // ⚠️ useState 惰性初始化：useRef(...).current 在渲染期读取 ref，违反 react-hooks/refs
   const [slideAnim] = useState(() => new Animated.Value(0));
@@ -124,9 +132,14 @@ export default function CustomTabBar({ state, descriptors, navigation }: CustomT
     const isFocused = currentRouteName === route.name;
     const onPress = () => {
       haptic.light();
-      const event = navigation?.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
+      const event = (emitter ?? navigation)?.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
       if (!isFocused && (!event || !event.defaultPrevented)) {
-        router.navigate(route.name === 'index' ? '/' : `/${route.name}`);
+        // 优先走 Expo Router 底层直达 Tab 切换（0ms 跳过 URL 解析与全栈匹配），旧调用方再降级 router.navigate
+        if (typeof navigateToTab === 'function') {
+          navigateToTab(route.key);
+        } else {
+          router.navigate(route.name === 'index' ? '/' : `/${route.name}`);
+        }
       }
     };
     let iconName: ComponentProps<typeof Ionicons>['name'];

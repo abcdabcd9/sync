@@ -1,13 +1,15 @@
-import React, { type ComponentRef, type RefObject } from 'react';
+import React, { useEffect, useRef, useState, type ComponentRef, type RefObject } from 'react';
 import {
+  Animated,
   Platform,
   StyleSheet,
   Text,
   View,
   useWindowDimensions,
+  type LayoutChangeEvent,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import GlassSurface from '../ui/GlassSurface';
+import GlassSurface, { useReduceMotionPreference } from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
 import SpringGlassPressable from '../ui/SpringGlassPressable';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
@@ -34,6 +36,8 @@ export interface CinemaHomeDockProps {
 
 /**
  * 影院主页导航胶囊 Dock（Figma `12:79` / `21:624` 手机底部浮层 + `28:148` / `28:258` iPad 顶部居中浮层）。
+ * - 选中态使用原生线程高刚度弹簧滑动胶囊（120fps 跟手切换），消除硬闪与滞涩感；
+ * - 点击无压暗迟滞，配合常驻保活 Tab 实现微信级瞬时切换。
  */
 export default function CinemaHomeDock({
   dark,
@@ -44,8 +48,78 @@ export default function CinemaHomeDock({
   const palette = dark ? cinemaHomeColors.dark : cinemaHomeColors.light;
   const type = useSharedTypography();
   const insets = useSafeAreaInsets();
+  const reduceMotion = useReduceMotionPreference();
   const { width, height } = useWindowDimensions();
   const tablet = getDeviceLayout(width, height) !== 'compact';
+
+  const selectedIndex = Math.max(
+    0,
+    items.findIndex((it) => it.selected),
+  );
+  const [phoneInnerWidth, setPhoneInnerWidth] = useState(0);
+  const [tabletSlotLayouts, setTabletSlotLayouts] = useState<
+    Record<number, { x: number; width: number }>
+  >({});
+
+  const [phonePillX] = useState(() => new Animated.Value(0));
+  const [tabletPillX] = useState(() => new Animated.Value(0));
+  const [tabletPillW] = useState(() => new Animated.Value(0));
+  const hasSnappedPhoneRef = useRef(false);
+  const hasSnappedTabletRef = useRef(false);
+
+  const phoneSlotWidth =
+    !tablet && phoneInnerWidth > 0 && items.length > 0 ? phoneInnerWidth / items.length : 0;
+
+  useEffect(() => {
+    if (tablet || phoneSlotWidth <= 0) return;
+    const targetX = selectedIndex * phoneSlotWidth;
+    if (!hasSnappedPhoneRef.current || reduceMotion) {
+      hasSnappedPhoneRef.current = true;
+      phonePillX.setValue(targetX);
+      return;
+    }
+    Animated.spring(phonePillX, {
+      toValue: targetX,
+      damping: 22,
+      stiffness: 380,
+      mass: 0.68,
+      useNativeDriver: true,
+    }).start();
+  }, [tablet, phoneSlotWidth, selectedIndex, reduceMotion, phonePillX]);
+
+  const activeTabletSlot = tablet ? tabletSlotLayouts[selectedIndex] : undefined;
+  useEffect(() => {
+    if (!tablet || !activeTabletSlot) return;
+    if (!hasSnappedTabletRef.current || reduceMotion) {
+      hasSnappedTabletRef.current = true;
+      tabletPillX.setValue(activeTabletSlot.x);
+      tabletPillW.setValue(activeTabletSlot.width);
+      return;
+    }
+    Animated.parallel([
+      Animated.spring(tabletPillX, {
+        toValue: activeTabletSlot.x,
+        damping: 22,
+        stiffness: 380,
+        mass: 0.68,
+        useNativeDriver: false,
+      }),
+      Animated.spring(tabletPillW, {
+        toValue: activeTabletSlot.width,
+        damping: 22,
+        stiffness: 380,
+        mass: 0.68,
+        useNativeDriver: false,
+      }),
+    ]).start();
+  }, [tablet, activeTabletSlot, reduceMotion, tabletPillX, tabletPillW]);
+
+  const handlePhonePillLayout = (e: LayoutChangeEvent) => {
+    const inner = Math.max(0, e.nativeEvent.layout.width - 8);
+    if (Math.abs(inner - phoneInnerWidth) > 0.5) {
+      setPhoneInnerWidth(inner);
+    }
+  };
 
   if (tablet) {
     const topOffset = Math.max(insets.top + 8, 28);
@@ -55,35 +129,68 @@ export default function CinemaHomeDock({
         style={[styles.tabletHost, { top: topOffset }]}
         testID="cinema-home-dock-tablet"
       >
-        <GlassSurface dark={dark} radius={26} interactive={false} blurTarget={blurTarget} style={styles.tabletPill}>
-          {items.map((item) => {
+        <GlassSurface
+          dark={dark}
+          radius={26}
+          interactive={false}
+          blurTarget={blurTarget}
+          style={styles.tabletPill}
+        >
+          {activeTabletSlot ? (
+            <Animated.View
+              pointerEvents="none"
+              style={[
+                styles.tabletSlidingPill,
+                {
+                  backgroundColor: palette.dockSelectedPill,
+                  left: tabletPillX,
+                  width: tabletPillW,
+                },
+              ]}
+            />
+          ) : null}
+          {items.map((item, idx) => {
             const color = item.selected ? palette.dockSelectedText : palette.dockText;
             const badgeCount = item.unread && item.unread > 0 ? item.unread : 0;
             return (
-              <SpringGlassPressable
+              <View
                 key={item.key}
-                onPress={item.onPress}
-                onLongPress={item.onOpenSpace}
-                scaleTo={0.9}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: item.selected }}
-                accessibilityHint={item.onOpenSpace ? '长按打开空间' : undefined}
-                contentStyle={[
-                  styles.tabletItem,
-                  item.selected && { backgroundColor: palette.dockSelectedPill },
-                ]}
+                onLayout={(e) => {
+                  const { x, width: slotW } = e.nativeEvent.layout;
+                  setTabletSlotLayouts((prev) => {
+                    const cur = prev[idx];
+                    if (cur && Math.abs(cur.x - x) < 0.5 && Math.abs(cur.width - slotW) < 0.5) {
+                      return prev;
+                    }
+                    return { ...prev, [idx]: { x, width: slotW } };
+                  });
+                }}
               >
-                <Text style={[styles.tabletLabel, type(item.selected ? '600' : '500'), { color }]}>
-                  {item.label}
-                </Text>
-                {badgeCount > 0 && (
-                  <View style={[styles.tabletBadge, { backgroundColor: palette.dockBadge }]}>
-                    <Text style={[styles.badgeText, type('700')]}>
-                      {badgeCount > 99 ? '99+' : badgeCount}
-                    </Text>
-                  </View>
-                )}
-              </SpringGlassPressable>
+                <SpringGlassPressable
+                  onPress={item.onPress}
+                  onLongPress={item.onOpenSpace}
+                  scaleTo={0.93}
+                  activeOpacity={1}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: item.selected }}
+                  accessibilityHint={item.onOpenSpace ? '长按打开空间' : undefined}
+                  contentStyle={[
+                    styles.tabletItem,
+                    !activeTabletSlot && item.selected && { backgroundColor: palette.dockSelectedPill },
+                  ]}
+                >
+                  <Text style={[styles.tabletLabel, type(item.selected ? '600' : '500'), { color }]}>
+                    {item.label}
+                  </Text>
+                  {badgeCount > 0 && (
+                    <View style={[styles.tabletBadge, { backgroundColor: palette.dockBadge }]}>
+                      <Text style={[styles.badgeText, type('700')]}>
+                        {badgeCount > 99 ? '99+' : badgeCount}
+                      </Text>
+                    </View>
+                  )}
+                </SpringGlassPressable>
+              </View>
             );
           })}
         </GlassSurface>
@@ -98,41 +205,63 @@ export default function CinemaHomeDock({
       style={[styles.phoneHost, { bottom: bottomOffset }]}
       testID="cinema-home-dock-phone"
     >
-      <GlassSurface dark={dark} radius={32} interactive={false} blurTarget={blurTarget} style={styles.phonePill}>
-        {items.map((item) => {
-          const color = item.selected ? palette.dockSelectedText : palette.dockText;
-          const badgeCount = item.unread && item.unread > 0 ? item.unread : 0;
-          return (
-            <SpringGlassPressable
-              key={item.key}
-              onPress={item.onPress}
-              onLongPress={item.onOpenSpace}
-              scaleTo={0.88}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: item.selected }}
-              accessibilityHint={item.onOpenSpace ? '长按打开空间' : undefined}
-              style={styles.phoneItemFlex}
-              contentStyle={[
-                styles.phoneItem,
-                item.selected && { backgroundColor: palette.dockSelectedPill },
+      <GlassSurface
+        dark={dark}
+        radius={32}
+        interactive={false}
+        blurTarget={blurTarget}
+        style={styles.phonePill}
+      >
+        <View style={styles.phoneInnerRow} onLayout={handlePhonePillLayout}>
+          {phoneSlotWidth > 0 ? (
+            <Animated.View
+              pointerEvents="none"
+              style={[
+                styles.phoneSlidingPill,
+                {
+                  width: phoneSlotWidth,
+                  backgroundColor: palette.dockSelectedPill,
+                  transform: [{ translateX: phonePillX }],
+                },
               ]}
-            >
-              <View style={styles.iconBox}>
-                <SemanticIcon name={item.icon} size={22} color={color} weight="600" />
-                {badgeCount > 0 && (
-                  <View style={[styles.phoneBadge, { backgroundColor: palette.dockBadge }]}>
-                    <Text style={[styles.badgeText, type('700')]}>
-                      {badgeCount > 99 ? '99+' : badgeCount}
-                    </Text>
-                  </View>
-                )}
-              </View>
-              <Text style={[styles.phoneLabel, type(item.selected ? '600' : '500'), { color }]}>
-                {item.label}
-              </Text>
-            </SpringGlassPressable>
-          );
-        })}
+            />
+          ) : null}
+          {items.map((item) => {
+            const color = item.selected ? palette.dockSelectedText : palette.dockText;
+            const badgeCount = item.unread && item.unread > 0 ? item.unread : 0;
+            return (
+              <SpringGlassPressable
+                key={item.key}
+                onPress={item.onPress}
+                onLongPress={item.onOpenSpace}
+                scaleTo={0.92}
+                activeOpacity={1}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: item.selected }}
+                accessibilityHint={item.onOpenSpace ? '长按打开空间' : undefined}
+                style={styles.phoneItemFlex}
+                contentStyle={[
+                  styles.phoneItem,
+                  phoneSlotWidth <= 0 && item.selected && { backgroundColor: palette.dockSelectedPill },
+                ]}
+              >
+                <View style={styles.iconBox}>
+                  <SemanticIcon name={item.icon} size={22} color={color} weight="600" />
+                  {badgeCount > 0 && (
+                    <View style={[styles.phoneBadge, { backgroundColor: palette.dockBadge }]}>
+                      <Text style={[styles.badgeText, type('700')]}>
+                        {badgeCount > 99 ? '99+' : badgeCount}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+                <Text style={[styles.phoneLabel, type(item.selected ? '600' : '500'), { color }]}>
+                  {item.label}
+                </Text>
+              </SpringGlassPressable>
+            );
+          })}
+        </View>
       </GlassSurface>
     </View>
   );
@@ -148,6 +277,7 @@ const styles = StyleSheet.create({
     zIndex: 50,
   },
   tabletPill: {
+    position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
     padding: 5,
@@ -157,6 +287,12 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.12,
     shadowRadius: 20,
     elevation: 6,
+  },
+  tabletSlidingPill: {
+    position: 'absolute',
+    top: 5,
+    bottom: 5,
+    borderRadius: 19,
   },
   tabletItem: {
     position: 'relative',
@@ -190,14 +326,25 @@ const styles = StyleSheet.create({
   },
   phonePill: {
     height: 64,
-    flexDirection: 'row',
-    alignItems: 'center',
     padding: 4,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 10 },
     shadowOpacity: 0.14,
     shadowRadius: 24,
     elevation: 8,
+  },
+  phoneInnerRow: {
+    flex: 1,
+    position: 'relative',
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  phoneSlidingPill: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 0,
+    borderRadius: 28,
   },
   phoneItem: {
     flex: 1,

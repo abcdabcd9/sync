@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
@@ -77,22 +77,41 @@ export default function ProfileScreen() {
   }, [user?.id, ownerKey]);
 
   const userId = user?.id ?? null;
+  const lastCloudRefreshAtRef = useRef(0);
 
   useFocusEffect(
     useCallback(() => {
-      refresh();
-      refreshFriendsCount();
-      if (userId) {
-        AsyncStorage.getItem(`@profile_avatar_${userId}`)
-          .then((uri) => setLocalAvatarUri(uri || null))
-          .catch(() => {});
-        AsyncStorage.getItem(`@profile_cover_${userId}`)
-          .then((uri) => setLocalCoverUri(uri || null))
-          .catch(() => {});
-      } else {
-        setLocalAvatarUri(null);
-        setLocalCoverUri(null);
-      }
+      // 将聚焦后的本地读取与云端计数延后一帧执行，并对云端拉取做 15s 节流，
+      // 保证切入「我的」Tab 首帧 0ms 瞬时响应，不再被网络/存储并发重渲染拖慢一拍。
+      let cancelled = false;
+      const frame = requestAnimationFrame(() => {
+        if (cancelled) return;
+        const now = Date.now();
+        if (now - lastCloudRefreshAtRef.current > 15000) {
+          lastCloudRefreshAtRef.current = now;
+          refresh();
+          refreshFriendsCount();
+        }
+        if (userId) {
+          AsyncStorage.getItem(`@profile_avatar_${userId}`)
+            .then((uri) => {
+              if (!cancelled) setLocalAvatarUri(uri || null);
+            })
+            .catch(() => {});
+          AsyncStorage.getItem(`@profile_cover_${userId}`)
+            .then((uri) => {
+              if (!cancelled) setLocalCoverUri(uri || null);
+            })
+            .catch(() => {});
+        } else {
+          setLocalAvatarUri(null);
+          setLocalCoverUri(null);
+        }
+      });
+      return () => {
+        cancelled = true;
+        cancelAnimationFrame(frame);
+      };
     }, [refresh, refreshFriendsCount, userId]),
   );
 

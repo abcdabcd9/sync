@@ -2,7 +2,7 @@
 import type { AuthContextValue } from '../types/auth';
 import type { ThemeColors } from '../types/settings';
 import React, { useEffect } from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text, StyleSheet, Platform } from 'react-native';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { HealthProvider, useHealthData } from '../hooks/useHealthData';
 import { CinemaProvider } from '../hooks/useCinema';
@@ -116,8 +116,19 @@ function RootNavigation() {
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
-      <Stack screenOptions={{ headerShown: false, gestureEnabled: true, gestureDirection: 'horizontal', contentStyle: { backgroundColor: 'transparent' } }}>
-        <Stack.Screen name="(tabs)" options={{ animation: 'fade' }} />
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          gestureEnabled: true,
+          gestureDirection: 'horizontal',
+          // iOS 保留原生系统推拉与跟手右滑，Android 使用 ios_from_right 干脆左右推拉，
+          // 搭配不透明页面底色，彻底消除淡入淡出造成的「减弱动态效果」错觉。
+          animation: Platform.OS === 'android' ? 'ios_from_right' : 'default',
+          animationDuration: 220,
+          contentStyle: { backgroundColor: palette.background },
+        }}
+      >
+        <Stack.Screen name="(tabs)" options={{ animation: 'none' }} />
         <Stack.Screen name="auth" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
         {/* settings 及其子路由（settings/notifications 等）统一走 Stack 默认动画，保证一级/二级跳转观感一致 */}
         <Stack.Screen name="settings" />

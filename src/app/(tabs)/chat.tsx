@@ -4,7 +4,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
-  Animated,
   Modal,
   Pressable,
   ScrollView,
@@ -87,20 +86,6 @@ export default function ChatMainScreen() {
     chat: FriendProfile | null;
   }>({ visible: false, top: 0, left: 0, chat: null });
   const [plusMenuVisible, setPlusMenuVisible] = useState(false);
-
-  const [listSlideAnim] = useState(() => new Animated.Value(36));
-  const hasPlayedEntryAnimRef = useRef(false);
-
-  useEffect(() => {
-    if (hasPlayedEntryAnimRef.current) return;
-    hasPlayedEntryAnimRef.current = true;
-    Animated.spring(listSlideAnim, {
-      toValue: 0,
-      friction: 8,
-      tension: 65,
-      useNativeDriver: true,
-    }).start();
-  }, [listSlideAnim]);
 
   const hiddenBaselineRef = useRef<Record<string, number>>({});
   const markHiddenBaseline = useCallback(
@@ -278,7 +263,7 @@ export default function ChatMainScreen() {
           <ActivityIndicator color={palette.secondaryText} />
         </View>
       ) : (
-        <Animated.View style={[styles.flex, { transform: [{ translateY: listSlideAnim }] }]}>
+        <View style={styles.flex}>
           <ScrollView
             showsVerticalScrollIndicator={false}
             contentContainerStyle={{ paddingTop: topPad, paddingBottom: bottomPad }}
@@ -323,7 +308,7 @@ export default function ChatMainScreen() {
               })
             )}
           </ScrollView>
-        </Animated.View>
+        </View>
       )}
 
       {/* 右上悬浮 Liquid Glass「+」圆钮：上滑会话列表时内容自然穿透到玻璃按钮后方 */}

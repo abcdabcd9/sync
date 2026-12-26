@@ -71,9 +71,9 @@ export default function SpringGlassPressable({
     if (reduceMotion) return;
     Animated.spring(scaleAnim, {
       toValue: scaleTo,
-      damping: 16,
-      stiffness: 280,
-      mass: 0.78,
+      damping: 22,
+      stiffness: 460,
+      mass: 0.6,
       useNativeDriver: true,
     }).start();
   };
@@ -82,9 +82,9 @@ export default function SpringGlassPressable({
     if (reduceMotion) return;
     Animated.spring(scaleAnim, {
       toValue: 1,
-      damping: 13,
-      stiffness: 240,
-      mass: 0.8,
+      damping: 16,
+      stiffness: 360,
+      mass: 0.65,
       useNativeDriver: true,
     }).start();
   };
