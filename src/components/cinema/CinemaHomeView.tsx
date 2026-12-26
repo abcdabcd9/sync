@@ -12,6 +12,7 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { WatchRecord } from '../../hooks/browser/watchHistoryLogic';
+import { buildPosterImageHeaders } from '../../services/cinema/webPosterResolver';
 import { haptic } from '../../constants/haptics';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
 import GlassSurface from '../ui/GlassSurface';
@@ -121,7 +122,10 @@ export default function CinemaHomeView({
   const heroRemotePoster = featured ? (featured.posterUrl || posters?.[featured.id] || '') : '';
   const heroSource =
     heroRemotePoster && !failedPosterUrls[heroRemotePoster]
-      ? { uri: heroRemotePoster }
+      ? {
+          uri: heroRemotePoster,
+          headers: buildPosterImageHeaders(featured?.episodePageUrl || featured?.pageUrl),
+        }
       : cinemaHomePlaceholderAssets.hero;
 
   const heroCard = (
@@ -357,7 +361,10 @@ export default function CinemaHomeView({
               const remotePoster = item.posterUrl || posters?.[item.id] || '';
               const thumbSource =
                 remotePoster && !failedPosterUrls[remotePoster]
-                  ? { uri: remotePoster }
+                  ? {
+                      uri: remotePoster,
+                      headers: buildPosterImageHeaders(item.episodePageUrl || item.pageUrl),
+                    }
                   : fallbackThumb;
               const ratio = progressRatio(item);
               return (
