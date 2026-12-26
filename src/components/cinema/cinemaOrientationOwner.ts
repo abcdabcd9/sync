@@ -1,4 +1,4 @@
-type CinemaOrientation = 'adaptive' | 'portrait' | 'landscape';
+export type CinemaOrientation = 'adaptive' | 'portrait' | 'landscape' | 'locked';
 
 /** A focused route owns its requested orientation until it releases its lease. */
 export function createCinemaOrientationOwner(lock: (orientation: CinemaOrientation) => Promise<void>) {

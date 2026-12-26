@@ -632,10 +632,11 @@ export default function CinemaScreen() {
   }, [routeRoomId, roomId, cinemaRoomId, setCinemaRoomId, currentOwnerKey]);
 
   const wasImmersiveRef = useRef(false);
+  const effectiveScreenLocked = isImmersive && isScreenLocked;
   useFocusEffect(useCallback(() => {
     if (isImmersive) {
       wasImmersiveRef.current = true;
-      return claimCinemaOrientation('landscape');
+      return claimCinemaOrientation(effectiveScreenLocked ? 'locked' : 'landscape');
     }
     const { width, height } = Dimensions.get('window');
     const isTablet = Math.min(width, height) >= 600;
@@ -653,7 +654,7 @@ export default function CinemaScreen() {
       };
     }
     return claimCinemaOrientation('adaptive');
-  }, [isImmersive]));
+  }, [isImmersive, effectiveScreenLocked]));
 
   useEffect(() => {
     if (IS_ANDROID && isImmersive) StatusBar.setHidden(true, 'fade');

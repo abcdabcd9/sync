@@ -77,6 +77,47 @@ test('a refused lock does not loop and does not block the next focused route', a
   f.calls[2].complete();
 });
 
+test('fullscreen screen lock pins current orientation and restores landscape on unlock without portrait flash', async () => {
+  const f = orientationFixture();
+  const leaveRoot = f.claim('adaptive');
+  await setImmediate();
+  f.calls[0].complete();
+
+  let leaveFullscreen = f.claim('landscape');
+  await setImmediate();
+  assert.equal(f.calls[1].mode, 'landscape');
+  f.calls[1].complete();
+
+  // Lock screen inside fullscreen: release landscape + claim locked in the same turn
+  leaveFullscreen();
+  leaveFullscreen = f.claim('locked');
+  await setImmediate();
+  assert.equal(f.calls[2].mode, 'locked');
+  f.calls[2].complete();
+
+  // Unlock screen inside fullscreen: coalesce straight back to landscape
+  leaveFullscreen();
+  leaveFullscreen = f.claim('landscape');
+  await setImmediate();
+  assert.equal(f.calls[3].mode, 'landscape');
+  f.calls[3].complete();
+
+  // Re-lock and unmount: automatically restores root adaptive lease
+  leaveFullscreen();
+  leaveFullscreen = f.claim('locked');
+  await setImmediate();
+  assert.equal(f.calls[4].mode, 'locked');
+  f.calls[4].complete();
+
+  leaveFullscreen();
+  await setImmediate();
+  assert.equal(f.calls[5].mode, 'adaptive');
+  f.calls[5].complete();
+  leaveRoot();
+  await setImmediate();
+  f.calls[6].complete();
+});
+
 const glassCode = ts.transpileModule(readFileSync('src/components/ui/GlassSurface.tsx','utf8'), {
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
