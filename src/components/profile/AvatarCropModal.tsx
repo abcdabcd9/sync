@@ -306,10 +306,9 @@ export default function AvatarCropModal({
                 key={columns}
                 numColumns={columns}
                 keyExtractor={(item) => item.id}
-                initialNumToRender={16}
-                maxToRenderPerBatch={12}
-                windowSize={5}
-                removeClippedSubviews={Platform.OS === 'android'}
+                initialNumToRender={12}
+                maxToRenderPerBatch={8}
+                windowSize={3}
                 columnWrapperStyle={{ gap: tileGap }}
                 contentContainerStyle={{ gap: tileGap, paddingBottom: Math.max(insets.bottom + 16, 24) }}
                 renderItem={({ item }) => {

@@ -147,24 +147,23 @@ function createSheetDragBundle(
       const cur = bridge.currentY;
       const vy = gs.vy;
 
-      // 快速下滑或拖过半屏下方关闭线 → 直接关闭
-      if (vy > 1.1 || cur > bridge.collapsedY + 95) {
+      // 完全展开态：绝不再退回半展开，下拉直接退出相册（iOS / Android 统一）
+      if (bridge.expanded) {
+        if (vy > 0.35 || cur > bridge.expandedY + 95) {
+          bridge.snapTo('closed');
+        } else {
+          bridge.snapTo('expanded');
+        }
+        return;
+      }
+
+      // 半展开态：上滑展开全屏，下滑直接退出相册
+      if (vy > 0.4 || cur > bridge.collapsedY + 80) {
         bridge.snapTo('closed');
         return;
       }
-      // 向上轻滑或过中线 → 展开全屏
       if (vy < -0.32 || cur < midY) {
         bridge.snapTo('expanded');
-        return;
-      }
-      // 展开态向下滑 → 平滑收回半屏
-      if (bridge.expanded) {
-        bridge.snapTo('collapsed');
-        return;
-      }
-      // 半屏态明确下滑 → 关闭；否则平滑回弹半屏
-      if (vy > 0.42 && gs.dy > 28) {
-        bridge.snapTo('closed');
         return;
       }
       bridge.snapTo('collapsed');
@@ -660,6 +659,9 @@ export default function ChatMediaPickerSheet({
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const [previewZoomed, setPreviewZoomed] = useState(false);
   const [previewChromeVisible, setPreviewChromeVisible] = useState(true);
+  const [previewAnim] = useState(() => new Animated.Value(0));
+  const [previewChromeOpacity] = useState(() => new Animated.Value(1));
+  const previewClosingRef = useRef(false);
   const [permissionDenied, setPermissionDenied] = useState(false);
   const [resolving, setResolving] = useState(false);
 
@@ -856,12 +858,19 @@ export default function ChatMediaPickerSheet({
         const list = page.assets || [];
         endCursorRef.current = page.endCursor;
         hasNextPageRef.current = Boolean(page.hasNextPage);
+        const prevList = cachedAssetsByKind[mediaTypes]?.assets;
+        const isIdentical =
+          Boolean(prevList) &&
+          prevList!.length === list.length &&
+          prevList!.slice(0, 12).every((a, i) => a.id === list[i]?.id);
         cachedAssetsByKind[mediaTypes] = {
           assets: list,
           endCursor: page.endCursor,
           hasNextPage: Boolean(page.hasNextPage),
         };
-        setAssets(list);
+        if (!isIdentical) {
+          setAssets(list);
+        }
         setLoading(false);
       } catch {
         if (loadGenRef.current !== gen) return;
@@ -880,8 +889,19 @@ export default function ChatMediaPickerSheet({
 
     const gen = loadGenRef.current + 1;
     loadGenRef.current = gen;
-    void fetchFirstPage(gen);
 
+    // 已有缓存照片时，等 260ms 进场弹簧动画完成后再静默刷新相册，避免打开瞬间桥接阻塞导致卡顿
+    if (cached && cached.assets.length > 0) {
+      const refreshTimer = setTimeout(() => {
+        if (loadGenRef.current === gen) void fetchFirstPage(gen);
+      }, 260);
+      return () => {
+        clearTimeout(refreshTimer);
+        loadGenRef.current += 1;
+      };
+    }
+
+    void fetchFirstPage(gen);
     return () => {
       loadGenRef.current += 1;
     };
@@ -926,8 +946,9 @@ export default function ChatMediaPickerSheet({
       const y = e.nativeEvent.contentOffset.y;
       if (!dragCtrl.isExpanded() && y > 28) {
         animateSnap('expanded');
-      } else if (dragCtrl.isExpanded() && y < -42) {
-        animateSnap('collapsed');
+      } else if (dragCtrl.isExpanded() && y < -52) {
+        // 完全展开态下到顶继续下拉 → 直接平滑退出相册（不再回到半展开）
+        animateSnap('closed');
       }
     },
     [dragCtrl, animateSnap],
@@ -946,16 +967,56 @@ export default function ChatMediaPickerSheet({
     [isSingle, effectiveMax],
   );
 
-  const openPreviewAt = useCallback((index: number) => {
+  const openPreviewAt = useCallback(
+    (index: number) => {
+      haptic.light();
+      previewClosingRef.current = false;
+      setPreviewZoomed(false);
+      setPreviewChromeVisible(true);
+      previewChromeOpacity.setValue(1);
+      previewAnim.stopAnimation();
+      previewAnim.setValue(0);
+      setPreviewIndex(index);
+      Animated.timing(previewAnim, {
+        toValue: 1,
+        duration: 210,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start();
+    },
+    [previewAnim, previewChromeOpacity],
+  );
+
+  const closePreview = useCallback(() => {
+    if (previewClosingRef.current) return;
+    previewClosingRef.current = true;
     haptic.light();
-    setPreviewZoomed(false);
-    setPreviewChromeVisible(true);
-    setPreviewIndex(index);
-  }, []);
+    previewAnim.stopAnimation();
+    Animated.timing(previewAnim, {
+      toValue: 0,
+      duration: 175,
+      easing: Easing.in(Easing.cubic),
+      useNativeDriver: true,
+    }).start(() => {
+      previewClosingRef.current = false;
+      setPreviewZoomed(false);
+      setPreviewIndex(null);
+    });
+  }, [previewAnim]);
 
   const togglePreviewChrome = useCallback(() => {
-    setPreviewChromeVisible((prev) => !prev);
-  }, []);
+    setPreviewChromeVisible((prev) => {
+      const next = !prev;
+      previewChromeOpacity.stopAnimation();
+      Animated.timing(previewChromeOpacity, {
+        toValue: next ? 1 : 0,
+        duration: 160,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start();
+      return next;
+    });
+  }, [previewChromeOpacity]);
 
   const selectedBadgeMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -979,13 +1040,15 @@ export default function ChatMediaPickerSheet({
     [tileSize, selectedBadgeMap, isSingle, palette.accent, openPreviewAt, toggleSelect],
   );
 
+  // 注意：React Native 多列 FlatList（numColumns > 1）的 getItemLayout 接收的是「行索引」，
+  //       必须按 rowHeight * rowIndex 计算，不能再除以 columns（否则相邻 4 行 offset 相同导致乱序闪烁）
   const getGridItemLayout = useCallback(
     (_: ArrayLike<MediaLibrary.Asset> | null | undefined, index: number) => ({
       length: rowHeight,
-      offset: rowHeight * Math.floor(index / columns),
+      offset: rowHeight * index,
       index,
     }),
-    [rowHeight, columns],
+    [rowHeight],
   );
 
   const renderPreviewItem = useCallback(
@@ -1096,13 +1159,13 @@ export default function ChatMediaPickerSheet({
           },
         ]}
       >
-        {/* 可拖动抓手 + 顶部标题栏：120fps 跟手展开 / 收回 / 关闭，全程零重渲染 */}
+        {/* 可拖动抓手 + 顶部标题栏：半屏上滑展开全屏，全屏后下拉或点击直接退出相册 */}
         <View {...dragCtrl.panHandlers} style={styles.dragZone}>
           <Pressable
-            onPress={() => animateSnap(dragCtrl.isExpanded() ? 'collapsed' : 'expanded')}
+            onPress={() => animateSnap(dragCtrl.isExpanded() ? 'closed' : 'expanded')}
             style={styles.grabberWrap}
             accessibilityRole="button"
-            accessibilityLabel="切换相册展开高度"
+            accessibilityLabel="展开或关闭相册"
           >
             <View style={[styles.grabber, { backgroundColor: palette.mutedText }]} />
           </Pressable>
@@ -1118,7 +1181,7 @@ export default function ChatMediaPickerSheet({
             </Pressable>
 
             <Pressable
-              onPress={() => animateSnap(dragCtrl.isExpanded() ? 'collapsed' : 'expanded')}
+              onPress={() => animateSnap(dragCtrl.isExpanded() ? 'closed' : 'expanded')}
               style={styles.titleBtn}
             >
               <Text style={[styles.titleText, font('600'), { color: palette.primaryText }]}>
@@ -1213,10 +1276,9 @@ export default function ChatMediaPickerSheet({
               keyExtractor={(item) => item.id}
               renderItem={renderGridItem}
               getItemLayout={getGridItemLayout}
-              initialNumToRender={20}
-              maxToRenderPerBatch={12}
-              windowSize={5}
-              removeClippedSubviews={Platform.OS === 'android'}
+              initialNumToRender={12}
+              maxToRenderPerBatch={8}
+              windowSize={3}
               onScroll={handleGridScroll}
               scrollEventThrottle={16}
               columnWrapperStyle={{ gap: tileGap }}
@@ -1289,8 +1351,21 @@ export default function ChatMediaPickerSheet({
             ? `${confirmLabel} (${selectedIds.length})`
             : confirmLabel;
 
+        const previewScale = previewAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: [0.92, 1],
+        });
+
         return (
-          <View style={styles.previewOverlay}>
+          <Animated.View
+            style={[
+              styles.previewOverlay,
+              {
+                opacity: previewAnim,
+                transform: [{ scale: previewScale }],
+              },
+            ]}
+          >
             <FlatList
               data={assets}
               horizontal
@@ -1313,119 +1388,119 @@ export default function ChatMediaPickerSheet({
               }}
             />
 
-            {previewChromeVisible ? (
-              <>
+            <Animated.View
+              pointerEvents={previewChromeVisible ? 'auto' : 'none'}
+              style={[
+                styles.previewTopBar,
+                {
+                  paddingTop: Math.max(insets.top + 8, 18),
+                  opacity: previewChromeOpacity,
+                },
+              ]}
+            >
+              <Pressable
+                onPress={closePreview}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="返回相册网格"
+                style={({ pressed }) => [styles.previewBackBtn, pressed && styles.pressed]}
+              >
+                <Ionicons name="chevron-back" size={24} color="#ffffff" />
+              </Pressable>
+
+              <Text style={[styles.previewCounter, font('500')]}>
+                {previewIndex + 1} / {assets.length}
+              </Text>
+
+              <Pressable
+                onPress={() => toggleSelect(currentPreviewAsset.id)}
+                hitSlop={10}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: previewSelected }}
+                accessibilityLabel={previewSelected ? '取消选择当前项' : '选择当前项'}
+                style={styles.previewSelectBtn}
+              >
                 <View
                   style={[
-                    styles.previewTopBar,
-                    { paddingTop: Math.max(insets.top + 8, 18) },
+                    styles.previewBadge,
+                    previewSelected
+                      ? { backgroundColor: palette.accent, borderColor: '#ffffff' }
+                      : styles.badgeUnselected,
                   ]}
                 >
-                  <Pressable
-                    onPress={() => {
-                      haptic.light();
-                      setPreviewZoomed(false);
-                      setPreviewIndex(null);
-                    }}
-                    hitSlop={10}
-                    accessibilityRole="button"
-                    accessibilityLabel="返回相册网格"
-                    style={({ pressed }) => [styles.previewBackBtn, pressed && styles.pressed]}
-                  >
-                    <Ionicons name="chevron-back" size={24} color="#ffffff" />
-                  </Pressable>
-
-                  <Text style={[styles.previewCounter, font('500')]}>
-                    {previewIndex + 1} / {assets.length}
-                  </Text>
-
-                  <Pressable
-                    onPress={() => toggleSelect(currentPreviewAsset.id)}
-                    hitSlop={10}
-                    accessibilityRole="checkbox"
-                    accessibilityState={{ checked: previewSelected }}
-                    accessibilityLabel={previewSelected ? '取消选择当前项' : '选择当前项'}
-                    style={styles.previewSelectBtn}
-                  >
-                    <View
-                      style={[
-                        styles.previewBadge,
-                        previewSelected
-                          ? { backgroundColor: palette.accent, borderColor: '#ffffff' }
-                          : styles.badgeUnselected,
-                      ]}
-                    >
-                      {previewSelected ? (
-                        isSingle ? (
-                          <Ionicons name="checkmark" size={16} color="#ffffff" />
-                        ) : (
-                          <Text style={[styles.previewBadgeText, font('700')]}>
-                            {previewBadgeNum}
-                          </Text>
-                        )
-                      ) : null}
-                    </View>
-                  </Pressable>
-                </View>
-
-                <View
-                  style={[
-                    styles.previewBottomBar,
-                    { paddingBottom: Math.max(insets.bottom + 10, 18) },
-                  ]}
-                >
-                  {originalToggleVisible ? (
-                    <Pressable
-                      onPress={() => {
-                        haptic.selection();
-                        setUseOriginal((prev) => !prev);
-                      }}
-                      accessibilityRole="checkbox"
-                      accessibilityState={{ checked: useOriginal }}
-                      accessibilityLabel="发送原图"
-                      style={({ pressed }) => [styles.originalToggle, pressed && styles.pressed]}
-                    >
-                      <View
-                        style={[
-                          styles.originalCheck,
-                          useOriginal
-                            ? { backgroundColor: palette.accent, borderColor: palette.accent }
-                            : { borderColor: 'rgba(255,255,255,0.75)' },
-                        ]}
-                      >
-                        {useOriginal ? <Ionicons name="checkmark" size={12} color="#ffffff" /> : null}
-                      </View>
-                      <Text
-                        style={[
-                          styles.originalLabel,
-                          font(useOriginal ? '600' : '500'),
-                          { color: useOriginal ? '#409cff' : '#ffffff' },
-                        ]}
-                      >
-                        原图
+                  {previewSelected ? (
+                    isSingle ? (
+                      <Ionicons name="checkmark" size={16} color="#ffffff" />
+                    ) : (
+                      <Text style={[styles.previewBadgeText, font('700')]}>
+                        {previewBadgeNum}
                       </Text>
-                    </Pressable>
-                  ) : (
-                    <View />
-                  )}
+                    )
+                  ) : null}
+                </View>
+              </Pressable>
+            </Animated.View>
 
-                  <Pressable
-                    disabled={resolving}
-                    onPress={() => void handleConfirmIds(previewSendIds)}
-                    style={({ pressed }) => [
-                      styles.sendPill,
-                      { backgroundColor: palette.accent },
-                      pressed && styles.pressed,
+            <Animated.View
+              pointerEvents={previewChromeVisible ? 'auto' : 'none'}
+              style={[
+                styles.previewBottomBar,
+                {
+                  paddingBottom: Math.max(insets.bottom + 10, 18),
+                  opacity: previewChromeOpacity,
+                },
+              ]}
+            >
+              {originalToggleVisible ? (
+                <Pressable
+                  onPress={() => {
+                    haptic.selection();
+                    setUseOriginal((prev) => !prev);
+                  }}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: useOriginal }}
+                  accessibilityLabel="发送原图"
+                  style={({ pressed }) => [styles.originalToggle, pressed && styles.pressed]}
+                >
+                  <View
+                    style={[
+                      styles.originalCheck,
+                      useOriginal
+                        ? { backgroundColor: palette.accent, borderColor: palette.accent }
+                        : { borderColor: 'rgba(255,255,255,0.75)' },
                     ]}
                   >
-                    <Text style={[styles.sendText, font('600'), { color: '#ffffff' }]}>
-                      {previewBtnText}
-                    </Text>
-                  </Pressable>
-                </View>
-              </>
-            ) : null}
-          </View>
+                    {useOriginal ? <Ionicons name="checkmark" size={12} color="#ffffff" /> : null}
+                  </View>
+                  <Text
+                    style={[
+                      styles.originalLabel,
+                      font(useOriginal ? '600' : '500'),
+                      { color: useOriginal ? '#409cff' : '#ffffff' },
+                    ]}
+                  >
+                    原图
+                  </Text>
+                </Pressable>
+              ) : (
+                <View />
+              )}
+
+              <Pressable
+                disabled={resolving}
+                onPress={() => void handleConfirmIds(previewSendIds)}
+                style={({ pressed }) => [
+                  styles.sendPill,
+                  { backgroundColor: palette.accent },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={[styles.sendText, font('600'), { color: '#ffffff' }]}>
+                  {previewBtnText}
+                </Text>
+              </Pressable>
+            </Animated.View>
+          </Animated.View>
         );
       })() : null}
     </View>
@@ -1441,8 +1516,7 @@ export default function ChatMediaPickerSheet({
       statusBarTranslucent
       onRequestClose={() => {
         if (previewIndex !== null) {
-          setPreviewZoomed(false);
-          setPreviewIndex(null);
+          closePreview();
           return;
         }
         animateSnap('closed');
