@@ -147,9 +147,10 @@ function createSheetDragBundle(
       const cur = bridge.currentY;
       const vy = gs.vy;
 
-      // 完全展开态：绝不再退回半展开，下拉直接退出相册（iOS / Android 统一）
+      // 完全展开态：不退回半展开；仅当用户明显大幅下拉顶部栏（> 24% 屏高或明确高速下滑）才退出相册，避免误触
       if (bridge.expanded) {
-        if (vy > 0.35 || cur > bridge.expandedY + 95) {
+        const closeDistance = Math.max(165, bridge.screenHeight * 0.24);
+        if (cur > bridge.expandedY + closeDistance || (vy > 0.95 && gs.dy > 85)) {
           bridge.snapTo('closed');
         } else {
           bridge.snapTo('expanded');
@@ -157,8 +158,8 @@ function createSheetDragBundle(
         return;
       }
 
-      // 半展开态：上滑展开全屏，下滑直接退出相册
-      if (vy > 0.4 || cur > bridge.collapsedY + 80) {
+      // 半展开态：上滑展开全屏，明显下滑才退出相册
+      if (cur > bridge.collapsedY + 115 || (vy > 0.85 && gs.dy > 60)) {
         bridge.snapTo('closed');
         return;
       }
@@ -840,7 +841,7 @@ export default function ChatMediaPickerSheet({
 
         const loadOnce = () =>
           MediaLibrary.getAssetsAsync({
-            first: 80,
+            first: 36,
             mediaType: resolveMediaTypes(mediaTypes),
             sortBy: [[MediaLibrary.SortBy.creationTime, false]],
           });
@@ -890,19 +891,12 @@ export default function ChatMediaPickerSheet({
     const gen = loadGenRef.current + 1;
     loadGenRef.current = gen;
 
-    // 已有缓存照片时，等 260ms 进场弹簧动画完成后再静默刷新相册，避免打开瞬间桥接阻塞导致卡顿
-    if (cached && cached.assets.length > 0) {
-      const refreshTimer = setTimeout(() => {
-        if (loadGenRef.current === gen) void fetchFirstPage(gen);
-      }, 260);
-      return () => {
-        clearTimeout(refreshTimer);
-        loadGenRef.current += 1;
-      };
-    }
-
-    void fetchFirstPage(gen);
+    // 无论首次打开还是缓存打开，都先让 230ms 进场弹簧动画满帧跑完，再发起原生相册读取，彻底消除首次点击卡顿
+    const refreshTimer = setTimeout(() => {
+      if (loadGenRef.current === gen) void fetchFirstPage(gen);
+    }, 230);
     return () => {
+      clearTimeout(refreshTimer);
       loadGenRef.current += 1;
     };
   }, [visible, mediaTypes, fetchFirstPage]);
@@ -944,11 +938,9 @@ export default function ChatMediaPickerSheet({
   const handleGridScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
       const y = e.nativeEvent.contentOffset.y;
+      // 仅在半展开态向上浏览网格时自动展开全屏；展开后列表回弹绝不误触关闭
       if (!dragCtrl.isExpanded() && y > 28) {
         animateSnap('expanded');
-      } else if (dragCtrl.isExpanded() && y < -52) {
-        // 完全展开态下到顶继续下拉 → 直接平滑退出相册（不再回到半展开）
-        animateSnap('closed');
       }
     },
     [dragCtrl, animateSnap],
@@ -1159,13 +1151,15 @@ export default function ChatMediaPickerSheet({
           },
         ]}
       >
-        {/* 可拖动抓手 + 顶部标题栏：半屏上滑展开全屏，全屏后下拉或点击直接退出相册 */}
+        {/* 可拖动抓手 + 顶部标题栏：半屏上滑展开全屏，全屏后需大幅下拉顶部栏或点取消才退出 */}
         <View {...dragCtrl.panHandlers} style={styles.dragZone}>
           <Pressable
-            onPress={() => animateSnap(dragCtrl.isExpanded() ? 'closed' : 'expanded')}
+            onPress={() => {
+              if (!dragCtrl.isExpanded()) animateSnap('expanded');
+            }}
             style={styles.grabberWrap}
             accessibilityRole="button"
-            accessibilityLabel="展开或关闭相册"
+            accessibilityLabel="展开相册"
           >
             <View style={[styles.grabber, { backgroundColor: palette.mutedText }]} />
           </Pressable>
@@ -1181,7 +1175,9 @@ export default function ChatMediaPickerSheet({
             </Pressable>
 
             <Pressable
-              onPress={() => animateSnap(dragCtrl.isExpanded() ? 'closed' : 'expanded')}
+              onPress={() => {
+                if (!dragCtrl.isExpanded()) animateSnap('expanded');
+              }}
               style={styles.titleBtn}
             >
               <Text style={[styles.titleText, font('600'), { color: palette.primaryText }]}>
