@@ -268,7 +268,6 @@ export default function CinemaHomeView({
         {
           height: geometry.actionCardHeight,
           backgroundColor: palette.cardBg,
-          borderColor: palette.cardBorder,
         },
       ]}
     >
@@ -651,15 +650,9 @@ const styles = StyleSheet.create({
   },
   actionCard: {
     borderRadius: 22,
-    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 18,
     paddingVertical: 16,
     justifyContent: 'space-between',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.04,
-    shadowRadius: 12,
-    elevation: 1,
   },
   actionIconWrap: {
     width: 32,
@@ -716,7 +709,6 @@ const styles = StyleSheet.create({
   },
   stateBox: {
     borderRadius: 18,
-    borderWidth: StyleSheet.hairlineWidth,
     paddingVertical: 24,
     paddingHorizontal: 18,
     alignItems: 'center',

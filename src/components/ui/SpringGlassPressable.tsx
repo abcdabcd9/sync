@@ -1,6 +1,7 @@
 import React, { useState, type ReactNode } from 'react';
 import {
   Animated,
+  Platform,
   Pressable,
   type AccessibilityActionEvent,
   type AccessibilityActionInfo,
@@ -112,7 +113,11 @@ export default function SpringGlassPressable({
       accessibilityActions={accessibilityActions}
       onAccessibilityAction={onAccessibilityAction}
       style={({ pressed }) => [
-        disabled ? { opacity: 0.42 } : pressed && activeOpacity < 1 ? { opacity: activeOpacity } : undefined,
+        disabled
+          ? { opacity: 0.42 }
+          : pressed && activeOpacity < 1 && Platform.OS !== 'android'
+            ? { opacity: activeOpacity }
+            : undefined,
         style,
       ]}
     >
