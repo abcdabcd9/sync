@@ -17,11 +17,13 @@ import {
   type NativeSyntheticEvent,
 } from 'react-native';
 import { Image } from 'expo-image';
+import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
 import { Ionicons } from '@expo/vector-icons';
 import * as MediaLibrary from 'expo-media-library/legacy';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
+import { setPlayerCurrentTime } from '../../hooks/cinema/nativePlayerProps';
 import GlassSurface from '../ui/GlassSurface';
 import { SkeletonCrossfade } from '../ui/Skeleton';
 import { MediaGridSkeleton } from '../ui/SkeletonPresets';
@@ -494,11 +496,259 @@ function createAndroidZoomBundle(
   };
 }
 
+function setVideoPlayerMuted(player: VideoPlayer, muted: boolean) {
+  player.muted = muted;
+}
+
+// ── 3a. 全屏视频真机预览播放器（仅当前页为视频时按需挂载，支持播放/暂停/拖动进度条/静音） ──
+interface PickerVideoPreviewPlayerProps {
+  asset: MediaLibrary.Asset;
+  width: number;
+  height: number;
+  bottomOffset: number;
+  chromeVisible: boolean;
+  onScrubbingChange: (scrubbing: boolean) => void;
+  onSingleTap: () => void;
+}
+
+const PickerVideoPreviewPlayer = memo(function PickerVideoPreviewPlayer({
+  asset,
+  width,
+  height,
+  bottomOffset,
+  chromeVisible,
+  onScrubbingChange,
+  onSingleTap,
+}: PickerVideoPreviewPlayerProps) {
+  const [playableUri, setPlayableUri] = useState<string | null>(
+    /^file:|^content:|^https?:/i.test(asset.uri) ? asset.uri : null,
+  );
+  const [playing, setPlaying] = useState(true);
+  const [muted, setMuted] = useState(false);
+  const [position, setPosition] = useState(0);
+  const [duration, setDuration] = useState(() => Math.max(0, asset.duration || 0));
+  const [videoReady, setVideoReady] = useState(false);
+
+  const trackWidthRef = useRef(1);
+  const trackPageXRef = useRef(0);
+  const trackRef = useRef<ComponentRef<typeof View>>(null);
+  const scrubbingRef = useRef(false);
+  const scrubWasPlayingRef = useRef(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      let resolved = asset.uri;
+      try {
+        const info = await MediaLibrary.getAssetInfoAsync(asset);
+        if (info?.localUri) resolved = info.localUri;
+      } catch {}
+      if (!cancelled) setPlayableUri(resolved);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [asset]);
+
+  const player = useVideoPlayer(playableUri, (p) => {
+    p.loop = true;
+    p.muted = false;
+    p.play();
+  });
+
+  useEffect(() => {
+    if (!player || !playableUri) return undefined;
+    const statusSub = player.addListener('statusChange', (ev) => {
+      if (ev.status === 'readyToPlay') {
+        setVideoReady(true);
+        const dur = Number(player.duration);
+        if (Number.isFinite(dur) && dur > 0) setDuration(dur);
+      }
+    });
+    const playSub = player.addListener('playingChange', (ev) => {
+      setPlaying(ev.isPlaying);
+    });
+    const timer = setInterval(() => {
+      if (scrubbingRef.current) return;
+      const cur = Number(player.currentTime);
+      const dur = Number(player.duration);
+      if (Number.isFinite(cur) && cur >= 0) setPosition(cur);
+      if (Number.isFinite(dur) && dur > 0) setDuration(dur);
+    }, 200);
+
+    return () => {
+      statusSub.remove();
+      playSub.remove();
+      clearInterval(timer);
+      try {
+        player.pause();
+      } catch {}
+    };
+  }, [player, playableUri]);
+
+  const togglePlay = useCallback(() => {
+    haptic.light();
+    if (!player) return;
+    if (player.playing) {
+      player.pause();
+      setPlaying(false);
+    } else {
+      player.play();
+      setPlaying(true);
+    }
+  }, [player]);
+
+  const toggleMute = useCallback(() => {
+    haptic.selection();
+    setMuted((prev) => {
+      const next = !prev;
+      if (player) setVideoPlayerMuted(player, next);
+      return next;
+    });
+  }, [player]);
+
+  const seekToPageX = useCallback(
+    (pageX: number, commit: boolean) => {
+      const w = Math.max(1, trackWidthRef.current);
+      const ratio = Math.max(0, Math.min(1, (pageX - trackPageXRef.current) / w));
+      const target = ratio * Math.max(0, duration);
+      setPosition(target);
+      if (player && Number.isFinite(target)) {
+        try {
+          setPlayerCurrentTime(player, target);
+          if (commit && scrubWasPlayingRef.current) {
+            player.play();
+            setPlaying(true);
+          }
+        } catch {}
+      }
+    },
+    [duration, player],
+  );
+
+  const progress = duration > 0 ? Math.max(0, Math.min(1, position / duration)) : 0;
+
+  return (
+    <View style={{ width, height, backgroundColor: '#000000' }}>
+      {/* 首帧解码完成前先展示本地缩略图，零黑屏闪烁 */}
+      {!videoReady ? (
+        <Image
+          source={{ uri: asset.uri }}
+          recyclingKey={`preview_vid_poster_${asset.id}`}
+          cachePolicy="memory-disk"
+          contentFit="contain"
+          transition={0}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : null}
+
+      {playableUri ? (
+        <VideoView
+          player={player}
+          style={StyleSheet.absoluteFill}
+          contentFit="contain"
+          nativeControls={false}
+        />
+      ) : null}
+
+      {/* 点击画面切换顶底栏；暂停态中央显示播放圆钮 */}
+      <Pressable onPress={onSingleTap} style={StyleSheet.absoluteFill}>
+        {!playing ? (
+          <View style={styles.videoCenterOverlay} pointerEvents="box-none">
+            <Pressable
+              onPress={togglePlay}
+              accessibilityRole="button"
+              accessibilityLabel="播放视频"
+              style={({ pressed }) => [styles.videoCenterPlayBtn, pressed && styles.pressed]}
+            >
+              <Ionicons name="play" size={30} color="#ffffff" style={{ marginLeft: 3 }} />
+            </Pressable>
+          </View>
+        ) : null}
+      </Pressable>
+
+      {/* 视频预览进度控制条（悬浮于底部「原图 / 发送」栏上方） */}
+      {chromeVisible ? (
+        <View style={[styles.videoPreviewBar, { bottom: bottomOffset }]}>
+          <Pressable
+            onPress={togglePlay}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={playing ? '暂停视频' : '播放视频'}
+            style={styles.videoControlIconBtn}
+          >
+            <Ionicons name={playing ? 'pause' : 'play'} size={18} color="#ffffff" />
+          </Pressable>
+
+          <Text style={styles.videoTimeLabel}>{formatVideoDuration(position)}</Text>
+
+          <View
+            ref={trackRef}
+            style={styles.videoTrackHit}
+            onLayout={(e) => {
+              trackWidthRef.current = Math.max(1, e.nativeEvent.layout.width);
+              trackRef.current?.measureInWindow((x) => {
+                if (Number.isFinite(x)) trackPageXRef.current = x;
+              });
+            }}
+            onStartShouldSetResponder={() => true}
+            onMoveShouldSetResponder={() => true}
+            onResponderGrant={(e) => {
+              scrubbingRef.current = true;
+              scrubWasPlayingRef.current = Boolean(player?.playing);
+              try {
+                player?.pause();
+              } catch {}
+              onScrubbingChange(true);
+              const pageX = e.nativeEvent.pageX;
+              trackRef.current?.measureInWindow((x) => {
+                if (Number.isFinite(x)) trackPageXRef.current = x;
+                seekToPageX(pageX, false);
+              });
+            }}
+            onResponderMove={(e) => {
+              seekToPageX(e.nativeEvent.pageX, false);
+            }}
+            onResponderRelease={(e) => {
+              seekToPageX(e.nativeEvent.pageX, true);
+              scrubbingRef.current = false;
+              onScrubbingChange(false);
+            }}
+            onResponderTerminate={() => {
+              scrubbingRef.current = false;
+              onScrubbingChange(false);
+            }}
+          >
+            <View style={styles.videoTrackBg}>
+              <View style={[styles.videoTrackFill, { width: `${progress * 100}%` }]} />
+            </View>
+            <View style={[styles.videoTrackThumb, { left: `${progress * 100}%` }]} />
+          </View>
+
+          <Text style={styles.videoTimeLabel}>{formatVideoDuration(duration)}</Text>
+
+          <Pressable
+            onPress={toggleMute}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={muted ? '取消静音' : '静音'}
+            style={styles.videoControlIconBtn}
+          >
+            <Ionicons name={muted ? 'volume-mute' : 'volume-high'} size={18} color="#ffffff" />
+          </Pressable>
+        </View>
+      ) : null}
+    </View>
+  );
+});
+
 interface PickerPreviewPageProps {
   asset: MediaLibrary.Asset;
   width: number;
   height: number;
+  bottomOffset: number;
   isActive: boolean;
+  chromeVisible: boolean;
   onZoomChange: (zoomed: boolean) => void;
   onSingleTap: () => void;
 }
@@ -507,7 +757,9 @@ const PickerPreviewPage = memo(function PickerPreviewPage({
   asset,
   width,
   height,
+  bottomOffset,
   isActive,
+  chromeVisible,
   onZoomChange,
   onSingleTap,
 }: PickerPreviewPageProps) {
@@ -585,6 +837,39 @@ const PickerPreviewPage = memo(function PickerPreviewPage({
 
   const isVideo = asset.mediaType === 'video';
 
+  if (isVideo) {
+    if (isActive) {
+      return (
+        <PickerVideoPreviewPlayer
+          asset={asset}
+          width={width}
+          height={height}
+          bottomOffset={bottomOffset}
+          chromeVisible={chromeVisible}
+          onScrubbingChange={onZoomChange}
+          onSingleTap={onSingleTap}
+        />
+      );
+    }
+    return (
+      <View style={{ width, height, backgroundColor: '#000000' }}>
+        <Image
+          source={{ uri: asset.uri }}
+          recyclingKey={`preview_${asset.id}`}
+          cachePolicy="memory-disk"
+          contentFit="contain"
+          transition={0}
+          style={{ width, height }}
+        />
+        <View style={styles.videoCenterOverlay} pointerEvents="none">
+          <View style={styles.videoCenterPlayBtn}>
+            <Ionicons name="play" size={30} color="#ffffff" style={{ marginLeft: 3 }} />
+          </View>
+        </View>
+      </View>
+    );
+  }
+
   if (Platform.OS === 'ios') {
     return (
       <View style={{ width, height, backgroundColor: '#000000' }}>
@@ -617,14 +902,6 @@ const PickerPreviewPage = memo(function PickerPreviewPage({
             />
           </Pressable>
         </ScrollView>
-        {isVideo ? (
-          <View style={styles.previewVideoBadge} pointerEvents="none">
-            <Ionicons name="videocam" size={15} color="#ffffff" />
-            <Text style={styles.previewVideoBadgeText}>
-              视频 {formatVideoDuration(asset.duration)}
-            </Text>
-          </View>
-        ) : null}
       </View>
     );
   }
@@ -652,14 +929,6 @@ const PickerPreviewPage = memo(function PickerPreviewPage({
           />
         </Animated.View>
       </Pressable>
-      {isVideo ? (
-        <View style={styles.previewVideoBadge} pointerEvents="none">
-          <Ionicons name="videocam" size={15} color="#ffffff" />
-          <Text style={styles.previewVideoBadgeText}>
-            视频 {formatVideoDuration(asset.duration)}
-          </Text>
-        </View>
-      ) : null}
     </View>
   );
 });
@@ -1121,18 +1390,22 @@ export default function ChatMediaPickerSheet({
     [rowHeight],
   );
 
+  const videoPreviewBottomOffset = Math.max(insets.bottom + 72, 82);
+
   const renderPreviewItem = useCallback(
     ({ item, index }: { item: MediaLibrary.Asset; index: number }) => (
       <PickerPreviewPage
         asset={item}
         width={width}
         height={height}
+        bottomOffset={videoPreviewBottomOffset}
         isActive={previewIndex === index}
+        chromeVisible={previewChromeVisible}
         onZoomChange={setPreviewZoomed}
         onSingleTap={togglePreviewChrome}
       />
     ),
-    [width, height, previewIndex, togglePreviewChrome],
+    [width, height, videoPreviewBottomOffset, previewIndex, previewChromeVisible, togglePreviewChrome],
   );
 
   const getPreviewItemLayout = useCallback(
@@ -1813,23 +2086,71 @@ const styles = StyleSheet.create({
     color: '#ffffff',
     fontSize: 13,
   },
-  previewVideoBadge: {
+  videoCenterOverlay: {
+    ...StyleSheet.absoluteFill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  videoCenterPlayBtn: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: 'rgba(28,28,32,0.68)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.28)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  videoPreviewBar: {
     position: 'absolute',
-    alignSelf: 'center',
-    bottom: 92,
+    left: 16,
+    right: 16,
+    height: 44,
+    borderRadius: 22,
+    paddingHorizontal: 12,
+    backgroundColor: 'rgba(24,24,28,0.74)',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: 'rgba(0,0,0,0.62)',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 16,
+    gap: 10,
   },
-  previewVideoBadgeText: {
-    color: '#ffffff',
-    fontSize: 13,
+  videoControlIconBtn: {
+    width: 28,
+    height: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  videoTimeLabel: {
+    color: 'rgba(255,255,255,0.9)',
+    fontSize: 12,
     fontWeight: '500',
     fontVariant: ['tabular-nums'],
+    minWidth: 34,
+    textAlign: 'center',
+  },
+  videoTrackHit: {
+    flex: 1,
+    height: 28,
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  videoTrackBg: {
+    height: 3.5,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.28)',
+    overflow: 'hidden',
+  },
+  videoTrackFill: {
+    height: '100%',
+    backgroundColor: '#ffffff',
+    borderRadius: 2,
+  },
+  videoTrackThumb: {
+    position: 'absolute',
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: '#ffffff',
+    marginLeft: -6,
   },
   previewBottomBar: {
     position: 'absolute',
