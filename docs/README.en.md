@@ -2,6 +2,8 @@
 
 This directory holds all public documentation for the Sync project. Code lives in [`../src/`](../src/), database migrations in [`../supabase/migrations/`](../supabase/migrations/).
 
+> **Status note (2026-12-27)**: The project is now at **`v2.0.2`** (**100% TypeScript**, with `P0`, `P1`, and `P2.UI` sealed). See the root [`../README.en.md`](../README.en.md) for the current overview. Earlier files such as `ROADMAP_2027_SUMMER.en.md`, `BASELINE.md`, and `CODEBASE_MAP.en.md` are historical snapshots and have not yet been fully rewritten for `v2.0.2`.
+
 [中文版](README.md) · English (this page)
 
 ## Directory layout
@@ -25,7 +27,7 @@ This directory holds all public documentation for the Sync project. Code lives i
 | Document | Purpose |
 | --- | --- |
 | [`development/DEV_LOG.md`](development/DEV_LOG.md) | Development log: what was done in each phase, what broke, and how it was fixed, in chronological order. Start here when asking "why is this change like this?" |
-| [`development/TFG_DATA.md`](development/TFG_DATA.md) | Project data summary for the thesis / defense (scale, tech stack, effort statistics) |
+| [`development/TFG_DATA.md`](development/TFG_DATA.md) | Historical project data summary (scale, tech stack, effort statistics) |
 | [`development/ROADMAP_2027_SUMMER.md`](development/ROADMAP_2027_SUMMER.md) · [中文](development/ROADMAP_2027_SUMMER.md) · [EN](development/ROADMAP_2027_SUMMER.en.md) | 2027 summer execution manual: the order of the six phases, effort estimates, risk points, fallback plans, daily workflow, and acceptance criteria. **Read only this file when work resumes** |
 
 ## 3. Operations manuals (`operations/`, follow them step by step)

@@ -2,6 +2,8 @@
 
 这个目录放 Sync 项目的全部公开文档。代码在 [`../src/`](../src/)，数据库迁移在 [`../supabase/migrations/`](../supabase/migrations/)。
 
+> **状态提示（2026-12-27）**：项目已推进至 **`v2.0.2`**（**100% TypeScript**、`P0`/`P1`/`P2.UI` 已封板），最新总览请以根目录 [`../README.md`](../README.md) 为准。下方标注的 `ROADMAP_2027_SUMMER.md`、`BASELINE.md`、`CODEBASE_MAP.md` 等为早期历史快照，尚未按 `v2.0.2` 全量重写。
+
 [English](README.en.md) · 中文（当前页）
 
 ## 目录结构
@@ -9,7 +11,7 @@
 | 目录 | 放什么 |
 | --- | --- |
 | [`architecture/`](architecture/) | 当前代码的架构说明与架构图（描述现状，不是目标态） |
-| [`development/`](development/) | 开发日志、路线图、论文/答辩数据 |
+| [`development/`](development/) | 开发日志与路线图（历史快照） |
 | [`operations/`](operations/) | 运维手册：数据库重置、线上结构快照 |
 | [`reference/`](reference/) | 基线、回归清单等参考材料 |
 
@@ -25,7 +27,7 @@
 | 文档 | 用途 |
 | --- | --- |
 | [`development/DEV_LOG.md`](development/DEV_LOG.md) | 开发日志：按时间记录每个阶段做了什么、踩了什么坑、怎么修的。排查「这个改动为什么是这样」时先翻这里 |
-| [`development/TFG_DATA.md`](development/TFG_DATA.md) | 论文/答辩用的项目数据汇总（规模、技术栈、工作量统计） |
+| [`development/TFG_DATA.md`](development/TFG_DATA.md) | 历史项目数据汇总（规模、技术栈、工作量统计） |
 | [`development/ROADMAP_2027_SUMMER.md`](development/ROADMAP_2027_SUMMER.md) · [中文](development/ROADMAP_2027_SUMMER.md) · [EN](development/ROADMAP_2027_SUMMER.en.md) | 2027 暑假执行手册：六个阶段的顺序、工期、风险点、降级方案、每日流程、验收标准。**开工时只看这一份** |
 
 ## 三、运维手册（`operations/`，照着做就行）

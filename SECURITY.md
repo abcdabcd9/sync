@@ -19,11 +19,10 @@ This project is under active development. Security fixes are applied to the late
 
 **Please do not open a public issue for security problems.**
 
-Report privately via one of these channels:
+Report privately via:
 
 1. **GitHub Private Vulnerability Reporting** (preferred)
    Go to the repository's **Security** tab → **Report a vulnerability**.
-2. **Email** — [tangchengzhi641@gmail.com](mailto:tangchengzhi641@gmail.com) or [tangchengzhi171@gmail.com](mailto:tangchengzhi171@gmail.com)
 
 Please include:
 
@@ -86,11 +85,10 @@ This repository ships **source code only** — no prebuilt binaries. If you depl
 
 **请不要为安全问题开公开 Issue。**
 
-请通过以下任一渠道私下报告：
+请通过以下渠道私下报告：
 
 1. **GitHub 私密漏洞报告**（推荐）
    进入仓库的 **Security** 标签页 → **Report a vulnerability**。
-2. **邮件** —— [tangchengzhi641@gmail.com](mailto:tangchengzhi641@gmail.com) 或 [tangchengzhi171@gmail.com](mailto:tangchengzhi171@gmail.com)
 
 报告请包含：
 
