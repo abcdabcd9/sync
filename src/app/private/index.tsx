@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
+  Animated,
   KeyboardAvoidingView,
   Modal,
+  PanResponder,
   Platform,
   Pressable,
   ScrollView,
@@ -61,8 +63,168 @@ function copyIntoPrivateVault(uri: string, uid: string): string {
   }
 }
 
+const SWIPE_ACTION_WIDTH = 96;
+
+interface SwipeNoteBridge {
+  isSwipedOpen: boolean;
+  onSwipeOpen: (id: string | null) => void;
+  id: string;
+}
+
+function updateSwipeNoteBridge(bridge: SwipeNoteBridge, next: SwipeNoteBridge) {
+  bridge.isSwipedOpen = next.isSwipedOpen;
+  bridge.onSwipeOpen = next.onSwipeOpen;
+  bridge.id = next.id;
+}
+
+function SwipeablePrivateNoteRow({
+  note,
+  isFirst,
+  isDark,
+  isSwipedOpen,
+  onSwipeOpen,
+  onPress,
+  onDelete,
+}: {
+  note: PrivateNote;
+  isFirst: boolean;
+  isDark: boolean;
+  isSwipedOpen: boolean;
+  onSwipeOpen: (id: string | null) => void;
+  onPress: () => void;
+  onDelete: () => void;
+}) {
+  const palette = isDark ? profileColors.dark : profileColors.light;
+  const font = useSharedTypography();
+  const [translateX] = useState(() => new Animated.Value(0));
+
+  useEffect(() => {
+    Animated.spring(translateX, {
+      toValue: isSwipedOpen ? -SWIPE_ACTION_WIDTH : 0,
+      useNativeDriver: true,
+      damping: 20,
+      stiffness: 240,
+    }).start();
+  }, [isSwipedOpen, translateX]);
+
+  const [bridge] = useState<SwipeNoteBridge>(() => ({
+    isSwipedOpen,
+    onSwipeOpen,
+    id: note.id,
+  }));
+  useEffect(() => {
+    updateSwipeNoteBridge(bridge, {
+      isSwipedOpen,
+      onSwipeOpen,
+      id: note.id,
+    });
+  });
+
+  const [panResponder] = useState(() =>
+    PanResponder.create({
+      onMoveShouldSetPanResponder: (_, gs) =>
+        Math.abs(gs.dx) > 10 && Math.abs(gs.dx) > Math.abs(gs.dy) * 1.4,
+      onPanResponderMove: (_, gs) => {
+        const base = bridge.isSwipedOpen ? -SWIPE_ACTION_WIDTH : 0;
+        const next = Math.max(-SWIPE_ACTION_WIDTH - 12, Math.min(0, base + gs.dx));
+        translateX.setValue(next);
+      },
+      onPanResponderRelease: (_, gs) => {
+        const base = bridge.isSwipedOpen ? -SWIPE_ACTION_WIDTH : 0;
+        const endX = base + gs.dx;
+        if (endX < -SWIPE_ACTION_WIDTH * 0.42 || gs.vx < -0.35) {
+          haptic.light();
+          bridge.onSwipeOpen(bridge.id);
+        } else {
+          bridge.onSwipeOpen(null);
+          Animated.spring(translateX, {
+            toValue: 0,
+            useNativeDriver: true,
+            damping: 20,
+            stiffness: 240,
+          }).start();
+        }
+      },
+      onPanResponderTerminate: () => {
+        bridge.onSwipeOpen(null);
+      },
+    }),
+  );
+
+  return (
+    <View
+      style={[
+        styles.swipeRowWrap,
+        !isFirst && {
+          borderTopWidth: StyleSheet.hairlineWidth,
+          borderTopColor: palette.separator,
+        },
+      ]}
+    >
+      <View style={styles.swipeActionSlot}>
+        <Pressable
+          onPress={() => {
+            onSwipeOpen(null);
+            onDelete();
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="删除笔记"
+          style={({ pressed }) => [
+            styles.swipeDeleteBtn,
+            { backgroundColor: isDark ? '#FF453A' : '#FF3B30' },
+            pressed && styles.pressed,
+          ]}
+        >
+          <Text style={[styles.swipeDeleteText, font('500')]}>删除</Text>
+        </Pressable>
+      </View>
+
+      <Animated.View
+        {...panResponder.panHandlers}
+        style={[
+          styles.swipeForeground,
+          { backgroundColor: palette.pageBg, transform: [{ translateX }] },
+        ]}
+      >
+        <Pressable
+          onPress={() => {
+            if (isSwipedOpen) {
+              onSwipeOpen(null);
+              return;
+            }
+            onPress();
+          }}
+          onLongPress={onDelete}
+          delayLongPress={320}
+          style={({ pressed }) => [styles.noteRowInner, pressed && styles.pressed]}
+        >
+          <View style={styles.noteHeader}>
+            <Text
+              numberOfLines={1}
+              style={[profileType.rowTitle, font('500'), styles.noteTitle, { color: palette.primaryText }]}
+            >
+              {note.title}
+            </Text>
+            <Text style={[profileType.caption, font('400'), { color: palette.mutedText }]}>
+              {formatDate(note.updatedAt)}
+            </Text>
+          </View>
+          {note.body ? (
+            <Text
+              numberOfLines={2}
+              style={[profileType.caption, font('400'), styles.notePreview, { color: palette.secondaryText }]}
+            >
+              {note.body}
+            </Text>
+          ) : null}
+        </Pressable>
+      </Animated.View>
+    </View>
+  );
+}
+
 /**
- * 私密空间（完整实现：本机隔离的私密笔记与私密相册，绝不上传云端）。
+ * 私密空间（对齐 Figma `09 · 私密空间`：开放画布无卡片、左滑 r12 红块删除、编辑页无删除键）。
  */
 export default function PrivateSpaceScreen() {
   const { isDark } = useAppTheme();
@@ -74,6 +236,7 @@ export default function PrivateSpaceScreen() {
   const storageKey = `@sync_private_vault_v1_${user?.id || 'guest'}`;
   const [tab, setTab] = useState<'notes' | 'photos'>('notes');
   const [vault, setVault] = useState<PrivateVaultData>({ notes: [], photos: [] });
+  const [swipedNoteId, setSwipedNoteId] = useState<string | null>(null);
 
   const [editingNote, setEditingNote] = useState<PrivateNote | null>(null);
   const [noteModalOpen, setNoteModalOpen] = useState(false);
@@ -265,82 +428,59 @@ export default function PrivateSpaceScreen() {
 
       {tab === 'notes' ? (
         vault.notes.length === 0 ? (
-          <View style={[styles.emptyCard, { backgroundColor: palette.cardBg }]}>
-            <View style={[styles.iconBox, { backgroundColor: palette.accentSoft }]}>
-              <SemanticIcon name="lock" size={26} color={palette.accent} />
-            </View>
-            <Text style={[profileType.tileTitle, font('600'), styles.title, { color: palette.primaryText }]}>
-              暂无私密笔记
+          <View style={styles.emptyOpenWrap}>
+            <SemanticIcon name="lock" size={38} color={palette.mutedText} />
+            <Text style={[profileType.tileTitle, font('500'), styles.title, { color: palette.primaryText }]}>
+              还没有私密笔记
             </Text>
             <Text style={[profileType.caption, font('400'), styles.desc, { color: palette.secondaryText }]}>
-              写下只属于你自己的想法与备忘，内容严格留在当前设备本地。
+              写在这里的内容仅保存在当前设备，不会上传云端
             </Text>
             <Pressable
               onPress={openNewNote}
               style={({ pressed }) => [
                 styles.emptyBtn,
-                { backgroundColor: palette.accent },
+                { backgroundColor: '#007AFF' },
                 pressed && styles.pressed,
               ]}
             >
-              <Text style={[styles.emptyBtnText, font('600')]}>新建笔记</Text>
+              <Text style={[styles.emptyBtnText, font('500')]}>写第一条笔记</Text>
             </Pressable>
           </View>
         ) : (
-          <View style={styles.noteList}>
-            {vault.notes.map((note) => (
-              <Pressable
+          <View style={styles.noteListOpen}>
+            {vault.notes.map((note, index) => (
+              <SwipeablePrivateNoteRow
                 key={note.id}
+                note={note}
+                isFirst={index === 0}
+                isDark={isDark}
+                isSwipedOpen={swipedNoteId === note.id}
+                onSwipeOpen={setSwipedNoteId}
                 onPress={() => openEditNote(note)}
-                style={({ pressed }) => [
-                  styles.noteCard,
-                  { backgroundColor: palette.cardBg },
-                  pressed && styles.pressed,
-                ]}
-              >
-                <View style={styles.noteHeader}>
-                  <Text
-                    numberOfLines={1}
-                    style={[profileType.rowTitle, font('600'), styles.noteTitle, { color: palette.primaryText }]}
-                  >
-                    {note.title}
-                  </Text>
-                  <Text style={[profileType.caption, font('400'), { color: palette.mutedText }]}>
-                    {formatDate(note.updatedAt)}
-                  </Text>
-                </View>
-                {note.body ? (
-                  <Text
-                    numberOfLines={3}
-                    style={[profileType.caption, font('400'), styles.notePreview, { color: palette.secondaryText }]}
-                  >
-                    {note.body}
-                  </Text>
-                ) : null}
-              </Pressable>
+                onDelete={() => handleDeleteNote(note.id)}
+              />
             ))}
           </View>
         )
       ) : vault.photos.length === 0 ? (
-        <View style={[styles.emptyCard, { backgroundColor: palette.cardBg }]}>
-          <View style={[styles.iconBox, { backgroundColor: palette.accentSoft }]}>
-            <SemanticIcon name="photo" size={26} color={palette.accent} />
-          </View>
-          <Text style={[profileType.tileTitle, font('600'), styles.title, { color: palette.primaryText }]}>
+        <View style={styles.emptyOpenWrap}>
+          <SemanticIcon name="photo" size={38} color={palette.mutedText} />
+          <Text style={[profileType.tileTitle, font('500'), styles.title, { color: palette.primaryText }]}>
             暂无私密照片
           </Text>
           <Text style={[profileType.caption, font('400'), styles.desc, { color: palette.secondaryText }]}>
-            从相册导入的照片仅存于本机应用沙盒，不上传任何服务器。
+            从相册导入的照片仅存于本机应用沙盒，不上传任何服务器
           </Text>
           <Pressable
             onPress={handleImportPhotos}
             style={({ pressed }) => [
               styles.emptyBtn,
-              { backgroundColor: palette.accent },
+              { backgroundColor: '#007AFF' },
               pressed && styles.pressed,
             ]}
           >
-            <Text style={[styles.emptyBtnText, font('600')]}>导入照片</Text>
+            <Text style={[styles.emptyBtnText, font('500')]}>导入照片</Text>
           </Pressable>
         </View>
       ) : (
@@ -374,22 +514,30 @@ export default function PrivateSpaceScreen() {
           <View
             style={[
               styles.editorBar,
-              { paddingTop: Math.max(insets.top + 8, 16), borderBottomColor: palette.separator },
+              { paddingTop: Math.max(insets.top + 8, 16) },
             ]}
           >
-            <Pressable onPress={() => setNoteModalOpen(false)} style={styles.editorSide}>
-              <Text style={[styles.editorCancel, font('400'), { color: palette.primaryText }]}>
-                取消
-              </Text>
+            <Pressable
+              onPress={() => setNoteModalOpen(false)}
+              accessibilityRole="button"
+              accessibilityLabel="关闭"
+              style={({ pressed }) => [pressed && styles.pressed]}
+            >
+              <GlassSurface dark={isDark} radius={22} style={styles.editorCloseGlass}>
+                <SemanticIcon name="close" size={18} color={palette.primaryText} />
+              </GlassSurface>
             </Pressable>
-            <Text style={[styles.editorTitle, font('600'), { color: palette.primaryText }]}>
-              {editingNote ? '编辑笔记' : '新建私密笔记'}
-            </Text>
             <Pressable
               onPress={handleSaveNote}
-              style={[styles.editorSaveBtn, { backgroundColor: palette.accent }]}
+              accessibilityRole="button"
+              accessibilityLabel="保存笔记"
+              style={({ pressed }) => [pressed && styles.pressed]}
             >
-              <Text style={[styles.editorSaveText, font('600')]}>保存</Text>
+              <GlassSurface dark={isDark} radius={22} style={styles.editorSaveGlass}>
+                <Text style={[styles.editorSaveText, font('600'), { color: palette.accent }]}>
+                  保存
+                </Text>
+              </GlassSurface>
             </Pressable>
           </View>
           <ScrollView contentContainerStyle={styles.editorBody} keyboardShouldPersistTaps="handled">
@@ -410,16 +558,6 @@ export default function PrivateSpaceScreen() {
               value={noteBody}
               onChangeText={setNoteBody}
             />
-            {editingNote && (
-              <Pressable
-                onPress={() => handleDeleteNote(editingNote.id)}
-                style={[styles.deleteNoteBtn, { backgroundColor: palette.cardBg }]}
-              >
-                <Text style={[styles.deleteNoteText, font('500'), { color: palette.danger }]}>
-                  删除这条笔记
-                </Text>
-              </Pressable>
-            )}
           </ScrollView>
         </KeyboardAvoidingView>
       </Modal>
@@ -491,31 +629,52 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   segmentText: { fontSize: 14 },
-  emptyCard: {
-    borderRadius: 20,
+  emptyOpenWrap: {
     alignItems: 'center',
-    paddingVertical: 44,
+    paddingVertical: 68,
     paddingHorizontal: 24,
   },
-  iconBox: {
-    width: 60,
-    height: 60,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 16,
-  },
-  title: { marginBottom: 8 },
-  desc: { textAlign: 'center', lineHeight: 20, marginBottom: 22 },
+  title: { marginTop: 14, marginBottom: 8 },
+  desc: { textAlign: 'center', lineHeight: 20, marginBottom: 24 },
   emptyBtn: {
-    height: 44,
-    paddingHorizontal: 24,
-    borderRadius: 22,
+    height: 48,
+    paddingHorizontal: 28,
+    borderRadius: 24,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  emptyBtnText: { color: '#ffffff', fontSize: 15 },
-  noteList: { gap: 12 },
+  emptyBtnText: { color: '#ffffff', fontSize: 16 },
+  noteListOpen: {},
+  swipeRowWrap: {
+    position: 'relative',
+    overflow: 'hidden',
+    justifyContent: 'center',
+  },
+  swipeActionSlot: {
+    position: 'absolute',
+    right: 0,
+    top: 4,
+    bottom: 4,
+    width: 92,
+    justifyContent: 'center',
+  },
+  swipeDeleteBtn: {
+    flex: 1,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  swipeDeleteText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+  },
+  swipeForeground: {
+    width: '100%',
+  },
+  noteRowInner: {
+    paddingVertical: 14,
+    gap: 6,
+  },
   noteCard: {
     borderRadius: 18,
     padding: 16,
@@ -546,21 +705,23 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
+    paddingHorizontal: 20,
     paddingBottom: 12,
-    borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  editorSide: { minWidth: 56, paddingVertical: 6 },
-  editorCancel: { fontSize: 16 },
-  editorTitle: { fontSize: 17 },
-  editorSaveBtn: {
-    height: 34,
-    paddingHorizontal: 16,
-    borderRadius: 17,
+  editorCloseGlass: {
+    width: 44,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  editorSaveText: { color: '#ffffff', fontSize: 14 },
+  editorSaveGlass: {
+    height: 44,
+    minWidth: 76,
+    paddingHorizontal: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  editorSaveText: { fontSize: 15 },
   editorBody: { padding: 20, gap: 14 },
   titleInput: { fontSize: 22, lineHeight: 28 },
   bodyInput: { minHeight: 240, fontSize: 16, lineHeight: 24 },

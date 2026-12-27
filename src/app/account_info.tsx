@@ -32,6 +32,7 @@ import {
 import SettingsPage, { Group, useSettingsSplit } from '../components/settings/SettingsPage';
 import SemanticIcon from '../components/ui/SemanticIcon';
 import AppleSpringModal from '../components/ui/AppleSpringModal';
+import ActionSheetModal from '../components/ui/ActionSheetModal';
 import { SkeletonCrossfade } from '../components/ui/Skeleton';
 import { AccountInfoSkeleton } from '../components/ui/SkeletonPresets';
 import AvatarCropModal from '../components/profile/AvatarCropModal';
@@ -735,87 +736,48 @@ export default function AccountInfoScreen() {
         </View>
       ) : null}
 
-      {/* Figma P2.4 `395:717` 更换头像底部弹性 Liquid Glass 卡片 */}
-      <AppleSpringModal
+      {/* 更换头像底部 Action Sheet（对齐 Figma 16.1 558:865 / 558:1032） */}
+      <ActionSheetModal
         visible={avatarSheetVisible}
-        variant="sheet"
+        title="更换头像"
         onClose={() => setAvatarSheetVisible(false)}
-      >
-        <GlassSurface dark={isDark} radius={26} style={styles.avatarSheetCard}>
-          <Text style={[styles.avatarSheetTitle, font('700'), { color: palette.primaryText }]}>
-            更换头像
-          </Text>
-          <Text style={[styles.avatarSheetSub, font('400'), { color: palette.secondaryText }]}>
-            从相册选择新的头像。
-          </Text>
-          <View style={styles.avatarSheetActions}>
-            <Pressable
-              onPress={() => setAvatarSheetVisible(false)}
-              style={({ pressed }) => [styles.avatarSheetBtn, pressed && styles.pressed]}
-            >
-              <Text style={[styles.avatarSheetBtnText, font('500'), { color: palette.primaryText }]}>
-                取消
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={handlePickAvatar}
-              style={({ pressed }) => [styles.avatarSheetBtn, pressed && styles.pressed]}
-            >
-              <Text style={[styles.avatarSheetBtnText, font('600'), { color: palette.accent }]}>
-                选择照片
-              </Text>
-            </Pressable>
-          </View>
-        </GlassSurface>
-      </AppleSpringModal>
+        actions={[
+          {
+            label: '从相册选择照片',
+            tone: 'accent',
+            onPress: () => {
+              void handlePickAvatar();
+            },
+          },
+        ]}
+      />
 
-      {/* 更换主页背景底部弹性 Liquid Glass 卡片 */}
-      <AppleSpringModal
+      {/* 更换主页背景底部 Action Sheet */}
+      <ActionSheetModal
         visible={coverSheetVisible}
-        variant="sheet"
+        title="更换主页与朋友圈封面"
         onClose={() => setCoverSheetVisible(false)}
-      >
-        <GlassSurface dark={isDark} radius={26} style={styles.avatarSheetCard}>
-          <Text style={[styles.avatarSheetTitle, font('700'), { color: palette.primaryText }]}>
-            更换主页背景
-          </Text>
-          <Text style={[styles.avatarSheetSub, font('400'), { color: palette.secondaryText }]}>
-            从相册选择图片作为个人主页头部背景。
-          </Text>
-          <View style={styles.avatarSheetActions}>
-            <Pressable
-              onPress={() => setCoverSheetVisible(false)}
-              style={({ pressed }) => [styles.avatarSheetBtn, pressed && styles.pressed]}
-            >
-              <Text style={[styles.avatarSheetBtnText, font('500'), { color: palette.primaryText }]}>
-                取消
-              </Text>
-            </Pressable>
-            {localCoverUri ? (
-              <Pressable
-                onPress={() => {
-                  void handleResetCover();
-                }}
-                style={({ pressed }) => [styles.avatarSheetBtn, pressed && styles.pressed]}
-              >
-                <Text style={[styles.avatarSheetBtnText, font('500'), { color: palette.danger }]}>
-                  恢复默认
-                </Text>
-              </Pressable>
-            ) : null}
-            <Pressable
-              onPress={() => {
-                void handlePickCover();
-              }}
-              style={({ pressed }) => [styles.avatarSheetBtn, pressed && styles.pressed]}
-            >
-              <Text style={[styles.avatarSheetBtnText, font('600'), { color: palette.accent }]}>
-                选择照片
-              </Text>
-            </Pressable>
-          </View>
-        </GlassSurface>
-      </AppleSpringModal>
+        actions={[
+          {
+            label: '从相册选择照片',
+            tone: 'accent',
+            onPress: () => {
+              void handlePickCover();
+            },
+          },
+          ...(localCoverUri
+            ? [
+                {
+                  label: '恢复默认风景封面',
+                  tone: 'destructive' as const,
+                  onPress: () => {
+                    void handleResetCover();
+                  },
+                },
+              ]
+            : []),
+        ]}
+      />
 
       <AppleSpringModal
         visible={activeModal !== null}

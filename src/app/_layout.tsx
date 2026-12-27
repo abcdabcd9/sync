@@ -2,7 +2,8 @@
 import type { AuthContextValue } from '../types/auth';
 import type { ThemeColors } from '../types/settings';
 import React, { useEffect } from 'react';
-import { View, Text, StyleSheet, Platform } from 'react-native';
+import { View, Text, StyleSheet, Platform, Pressable } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { HealthProvider, useHealthData } from '../hooks/useHealthData';
 import { CinemaProvider } from '../hooks/useCinema';
@@ -79,17 +80,21 @@ function RootNavigation() {
 
   const currentRoute = segments[0];
   const isPublicRoute = PUBLIC_ROUTES.has(currentRoute);
+  const isPrivacyPolicyRoute =
+    currentRoute === 'settings' && (segments as string[])[1] === 'privacy-policy';
 
   // 🛡️ P0.3 iOS-02 修复：路由决策统一由纯函数 computeAuthRedirect 给出。
   //    关键点：未登录（!user）时**不再**受 isInitialized 阻塞，直接跳 /auth，
   //    从而打破「白屏占位」与「跳转守卫」共用 isInitialized 造成的死锁。
-  const redirectTarget = computeAuthRedirect({
-    user,
-    isAuthLoading,
-    authError,
-    isInitialized,
-    isPublicRoute,
-  });
+  const redirectTarget = isPrivacyPolicyRoute
+    ? null
+    : computeAuthRedirect({
+        user,
+        isAuthLoading,
+        authError,
+        isInitialized,
+        isPublicRoute,
+      });
 
   useEffect(() => {
     // 仅在确有跳转目标时执行；此时下方渲染分支保证 Stack（导航器）已挂载，
@@ -172,35 +177,58 @@ function AuthStorageErrorView({ code, onRetry, palette }: AuthStorageErrorViewPr
       setRetrying(false);
     }
   };
+  const bg = palette?.background ?? '#202124';
+  const titleColor = palette?.textPrimary ?? '#F5F5F7';
+  const bodyColor = palette?.textSecondary ?? '#A6A6AE';
+  const isLight = bg.toLowerCase() === '#f2f2f7' || bg.toLowerCase() === '#ffffff';
+  const codePillBg = isLight ? 'rgba(60, 60, 67, 0.08)' : 'rgba(255, 255, 255, 0.08)';
+
   return (
-    <View style={[styles.configErrorContainer, { backgroundColor: palette?.background ?? '#000000' }]}>
-      <Text style={styles.configErrorTitle}>无法安全读取登录状态</Text>
-      <Text style={styles.configErrorText}>
-        设备的安全存储（钥匙串 / Keystore）暂时不可用，为避免以明文保存登录凭证，应用已暂停登录状态的使用。请重试；若持续失败，请重启设备后再试。
+    <View style={[styles.configErrorContainer, { backgroundColor: bg }]}>
+      <View style={[styles.errorIconCircle, { backgroundColor: 'rgba(255, 59, 48, 0.14)' }]}>
+        <Ionicons name="shield-outline" size={30} color={isLight ? '#FF3B30' : '#FF453A'} />
+      </View>
+      <Text style={[styles.configErrorTitle, { color: titleColor }]}>无法安全读取登录状态</Text>
+      <Text style={[styles.configErrorText, { color: bodyColor }]}>
+        设备的安全存储（钥匙串 / Keystore）暂时不可用。为避免以明文保存登录凭证，应用已暂停登录状态的使用。请重试；若持续失败，请重启设备后再试。
       </Text>
-      {code ? <Text style={styles.configErrorCode}>错误码：{code}</Text> : null}
-      <Text
-        style={styles.retryButton}
+      {code ? (
+        <View style={[styles.errorCodePill, { backgroundColor: codePillBg }]}>
+          <Text style={[styles.configErrorCode, { color: bodyColor }]}>错误码：{code}</Text>
+        </View>
+      ) : null}
+      <Pressable
         onPress={retrying ? undefined : handleRetry}
+        disabled={retrying}
         accessibilityRole="button"
+        accessibilityLabel={retrying ? '正在重试' : '重试'}
+        style={({ pressed }) => [
+          styles.retryButtonPill,
+          { opacity: retrying ? 0.6 : pressed && Platform.OS === 'ios' ? 0.84 : 1 },
+        ]}
       >
-        {retrying ? '正在重试…' : '重试'}
-      </Text>
+        <Text style={styles.retryButtonText}>{retrying ? '正在重试…' : '重试'}</Text>
+      </Pressable>
     </View>
   );
 }
 
 function ConfigErrorView() {
   return (
-    <View style={styles.configErrorContainer}>
-      <Text style={styles.configErrorTitle}>应用配置异常</Text>
-      <Text style={styles.configErrorText}>
-        应用配置异常，暂时无法连接服务。请检查应用配置后重新启动。
+    <View style={[styles.configErrorContainer, { backgroundColor: '#202124' }]}>
+      <View style={[styles.errorIconCircle, { backgroundColor: 'rgba(255, 149, 0, 0.16)' }]}>
+        <Ionicons name="warning-outline" size={30} color="#FF9F0A" />
+      </View>
+      <Text style={[styles.configErrorTitle, { color: '#F5F5F7' }]}>应用配置异常</Text>
+      <Text style={[styles.configErrorText, { color: '#A6A6AE' }]}>
+        应用配置异常，暂时无法连接服务。请检查环境变量配置后重新启动应用。
       </Text>
       {supabaseConfigErrors.length > 0 ? (
-        <Text style={styles.configErrorCode}>
-          错误码：{supabaseConfigErrors.join(', ')}
-        </Text>
+        <View style={[styles.errorCodePill, { backgroundColor: 'rgba(255, 255, 255, 0.08)' }]}>
+          <Text style={[styles.configErrorCode, { color: '#A6A6AE' }]}>
+            错误码：{supabaseConfigErrors.join(', ')}
+          </Text>
+        </View>
       ) : null}
     </View>
   );
@@ -234,36 +262,51 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 32,
-    backgroundColor: '#000000',
+  },
+  errorIconCircle: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 20,
   },
   configErrorTitle: {
-    color: '#FFFFFF',
-    fontSize: 18,
-    fontWeight: '600',
+    fontSize: 20,
+    fontWeight: '700',
     marginBottom: 12,
-  },
-  configErrorText: {
-    color: '#CCCCCC',
-    fontSize: 14,
-    lineHeight: 20,
     textAlign: 'center',
   },
-  configErrorCode: {
-    color: '#888888',
-    fontSize: 12,
-    marginTop: 16,
+  configErrorText: {
+    fontSize: 14,
+    lineHeight: 21,
+    textAlign: 'center',
+    maxWidth: 360,
   },
-  retryButton: {
+  errorCodePill: {
+    marginTop: 18,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 12,
+  },
+  configErrorCode: {
+    fontSize: 12,
+    fontVariant: ['tabular-nums'],
+  },
+  retryButtonPill: {
+    marginTop: 28,
+    height: 48,
+    minWidth: 160,
+    paddingHorizontal: 36,
+    borderRadius: 24,
+    backgroundColor: '#007AFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  retryButtonText: {
     color: '#FFFFFF',
     fontSize: 15,
     fontWeight: '600',
-    marginTop: 24,
-    paddingVertical: 10,
-    paddingHorizontal: 28,
-    borderRadius: 10,
-    overflow: 'hidden',
-    backgroundColor: '#2F6FED',
-    textAlign: 'center',
   },
 });
 // --- END OF FILE src/app/_layout.tsx ---

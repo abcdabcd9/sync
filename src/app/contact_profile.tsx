@@ -9,7 +9,7 @@ import { haptic } from '../constants/haptics';
 import ChatAvatar from '../components/chat/ChatAvatar';
 import ChatSubPageFrame from '../components/chat/ChatSubPageFrame';
 import ChatCallOverlay, { type CallKind } from '../components/chat/ChatCallOverlay';
-import AppleSpringModal from '../components/ui/AppleSpringModal';
+import ActionSheetModal from '../components/ui/ActionSheetModal';
 import { chatColors, chatType } from '../components/chat/chatDesign';
 import GlassSurface from '../components/ui/GlassSurface';
 import SemanticIcon from '../components/ui/SemanticIcon';
@@ -219,46 +219,15 @@ export default function ContactProfileScreen() {
           <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
         </Pressable>
       </View>
-      <AppleSpringModal
+      <ActionSheetModal
         visible={callPickerVisible}
-        variant="sheet"
+        title={`呼叫「${displayName}」`}
         onClose={() => setCallPickerVisible(false)}
-      >
-        <GlassSurface dark={isDark} radius={24} style={styles.sheetCard}>
-          <Pressable
-            onPress={() => launchCall('audio')}
-            style={({ pressed }) => [
-              styles.sheetRow,
-              { borderBottomWidth: 1, borderBottomColor: palette.divider },
-              pressed && styles.pressed,
-            ]}
-          >
-            <Text style={[styles.sheetRowText, font('500'), { color: palette.accent }]}>
-              语音通话
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={() => launchCall('video')}
-            style={({ pressed }) => [
-              styles.sheetRow,
-              { borderBottomWidth: 1, borderBottomColor: palette.divider },
-              pressed && styles.pressed,
-            ]}
-          >
-            <Text style={[styles.sheetRowText, font('500'), { color: palette.accent }]}>
-              视频通话
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={() => setCallPickerVisible(false)}
-            style={({ pressed }) => [styles.sheetRow, pressed && styles.pressed]}
-          >
-            <Text style={[styles.sheetRowText, font('500'), { color: palette.secondaryText }]}>
-              取消
-            </Text>
-          </Pressable>
-        </GlassSurface>
-      </AppleSpringModal>
+        actions={[
+          { label: '语音通话', tone: 'accent', onPress: () => launchCall('audio') },
+          { label: '视频通话', tone: 'accent', onPress: () => launchCall('video') },
+        ]}
+      />
 
       <ChatCallOverlay
         visible={callState.visible}

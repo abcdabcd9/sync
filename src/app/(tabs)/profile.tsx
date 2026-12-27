@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Platform, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { File, Paths } from 'expo-file-system';
 import { useFocusEffect, useRouter } from 'expo-router';
@@ -15,10 +15,7 @@ import { haptic } from '../../constants/haptics';
 import { supabase } from '../../services/supabase';
 import ProfileMainView from '../../components/profile/ProfileMainView';
 import ChatMediaPickerSheet, { type PickedMediaAsset } from '../../components/chat/ChatMediaPickerSheet';
-import AppleSpringModal from '../../components/ui/AppleSpringModal';
-import GlassSurface from '../../components/ui/GlassSurface';
-import { useSharedTypography } from '../../components/ui/sharedTypography';
-import { profileColors } from '../../components/profile/profileDesign';
+import ActionSheetModal from '../../components/ui/ActionSheetModal';
 
 /**
  * 「我的」主页（Figma `08 · 个人中心` — `385:19076` / `416:5802` / `427:3921` / `427:4099`）：
@@ -28,8 +25,6 @@ import { profileColors } from '../../components/profile/profileDesign';
  */
 export default function ProfileScreen() {
   const { isDark } = useAppTheme();
-  const palette = isDark ? profileColors.dark : profileColors.light;
-  const font = useSharedTypography();
   const router = useRouter();
   const { user } = useAuth()!;
   const { ownerKey } = useOwnerKey();
@@ -255,6 +250,10 @@ export default function ProfileScreen() {
           haptic.light();
           router.push('/moments');
         }}
+        onOpenPrivate={() => {
+          haptic.light();
+          router.push('/private');
+        }}
         onOpenHealth={() => {
           haptic.light();
           router.push('/health');
@@ -262,58 +261,37 @@ export default function ProfileScreen() {
         onOpenSettings={handleOpenSettings}
       />
 
-      <AppleSpringModal
+      <ActionSheetModal
         visible={coverSheetOpen}
-        variant="sheet"
+        title="更换主页与朋友圈封面"
         onClose={() => setCoverSheetOpen(false)}
-      >
-        <GlassSurface dark={isDark} radius={26} style={styles.coverSheetCard}>
-          <Text style={[styles.coverSheetTitle, font('700'), { color: palette.primaryText }]}>
-            更换主页背景
-          </Text>
-          <Text style={[styles.coverSheetSub, font('400'), { color: palette.secondaryText }]}>
-            从相册选择一张图片作为个人主页顶部背景。
-          </Text>
-          <View style={styles.coverSheetActions}>
-            <Pressable
-              onPress={() => setCoverSheetOpen(false)}
-              style={({ pressed }) => [styles.coverSheetBtn, pressed && styles.pressed]}
-            >
-              <Text style={[styles.coverSheetBtnText, font('500'), { color: palette.primaryText }]}>
-                取消
-              </Text>
-            </Pressable>
-            {localCoverUri ? (
-              <Pressable
-                onPress={() => {
-                  setCoverSheetOpen(false);
-                  if (userId) {
-                    setLocalCoverUri(null);
-                    AsyncStorage.removeItem(`@profile_cover_${userId}`).catch(() => {});
-                    haptic.light();
-                  }
-                }}
-                style={({ pressed }) => [styles.coverSheetBtn, pressed && styles.pressed]}
-              >
-                <Text style={[styles.coverSheetBtnText, font('500'), { color: palette.danger }]}>
-                  恢复默认
-                </Text>
-              </Pressable>
-            ) : null}
-            <Pressable
-              onPress={() => {
-                setCoverSheetOpen(false);
-                handlePickCoverImage();
-              }}
-              style={({ pressed }) => [styles.coverSheetBtn, pressed && styles.pressed]}
-            >
-              <Text style={[styles.coverSheetBtnText, font('600'), { color: palette.accent }]}>
-                选择照片
-              </Text>
-            </Pressable>
-          </View>
-        </GlassSurface>
-      </AppleSpringModal>
+        actions={[
+          {
+            label: '从相册选择照片',
+            tone: 'accent',
+            onPress: () => {
+              setCoverSheetOpen(false);
+              handlePickCoverImage();
+            },
+          },
+          ...(localCoverUri
+            ? [
+                {
+                  label: '恢复默认风景封面',
+                  tone: 'destructive' as const,
+                  onPress: () => {
+                    setCoverSheetOpen(false);
+                    if (userId) {
+                      setLocalCoverUri(null);
+                      AsyncStorage.removeItem(`@profile_cover_${userId}`).catch(() => {});
+                      haptic.light();
+                    }
+                  },
+                },
+              ]
+            : []),
+        ]}
+      />
 
       {/* 自制相册选择器：更换个人主页背景 */}
       <ChatMediaPickerSheet
@@ -330,27 +308,3 @@ export default function ProfileScreen() {
     </>
   );
 }
-
-const styles = StyleSheet.create({
-  coverSheetCard: {
-    paddingHorizontal: 22,
-    paddingTop: 22,
-    paddingBottom: 18,
-  },
-  coverSheetTitle: { fontSize: 18, textAlign: 'center', marginBottom: 6 },
-  coverSheetSub: { fontSize: 14, textAlign: 'center', marginBottom: 20, lineHeight: 20 },
-  coverSheetActions: {
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    gap: 12,
-  },
-  coverSheetBtn: {
-    flex: 1,
-    height: 44,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  coverSheetBtnText: { fontSize: 16 },
-  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
-});

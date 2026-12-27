@@ -164,7 +164,8 @@ function FloatingPlayerContent({
   const { width: winWidth, height: winHeight } = useWindowDimensions();
 
   const cardWidth = Math.min(362, Math.max(240, winWidth - 32));
-  const dockOffset = winWidth / 2 - 24;
+  // 贴边半隐藏胶囊宽 68px，中心距边缘 10px → 屏内露出精确 44px（与原长度一致）、24px 贴边隐藏
+  const dockOffset = winWidth / 2 - 10;
   const safeTop = Math.max(insets.top, Platform.OS === 'ios' ? 44 : 24);
   const safeBottom = Math.max(insets.bottom, Platform.OS === 'ios' ? 34 : 24);
   const dynamicBottom = safeBottom + 64 + 16;
@@ -381,7 +382,7 @@ function FloatingPlayerContent({
 
   if (!rendered) return null;
 
-  const accentColor = isDark ? '#409cff' : '#007aff';
+  const accentColor = isDark ? '#0a84ff' : '#007aff';
 
   const slideOffset = visibilityAnim.interpolate({ inputRange: [0, 1], outputRange: [28, 0] });
   const mainOpacity = dockAnim.interpolate({ inputRange: [0, 1], outputRange: [1, 0] });
@@ -521,7 +522,7 @@ function FloatingPlayerContent({
         </Pressable>
       </Animated.View>
 
-      {/* 贴边收起胶囊 */}
+      {/* 贴边收起半隐藏玻璃胶囊 + 蓝色音浪 */}
       <Animated.View
         pointerEvents={dockSide === 'none' ? 'none' : 'box-none'}
         style={[
@@ -539,12 +540,21 @@ function FloatingPlayerContent({
           accessibilityLabel="展开悬浮播放器"
           style={styles.dockHitArea}
         >
-          <GlassSurface dark={isDark} radius={22} interactive={false} style={styles.dockPill}>
-            <SemanticIcon
-              name={dockSide === 'left' ? 'chevronRight' : 'chevronBack'}
-              size={20}
-              color={palette.primaryText}
-            />
+          <GlassSurface
+            dark={isDark}
+            radius={26}
+            interactive={false}
+            style={[
+              styles.dockPill,
+              dockSide === 'left' ? styles.dockPillLeft : styles.dockPillRight,
+            ]}
+          >
+            <View style={styles.waveBars}>
+              <View style={[styles.waveBar, { height: 7, backgroundColor: accentColor }]} />
+              <View style={[styles.waveBar, { height: 15, backgroundColor: accentColor }]} />
+              <View style={[styles.waveBar, { height: 11, backgroundColor: accentColor }]} />
+              <View style={[styles.waveBar, { height: 6, backgroundColor: accentColor }]} />
+            </View>
           </GlassSurface>
         </Pressable>
       </Animated.View>
@@ -620,18 +630,33 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   dockHitArea: {
-    padding: 8,
+    paddingVertical: 8,
   },
   dockPill: {
-    width: 44,
+    width: 68,
     height: 52,
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.18,
-    shadowRadius: 14,
-    elevation: 8,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.1,
+    shadowRadius: 10,
+    elevation: 6,
+  },
+  dockPillLeft: {
+    paddingLeft: 24,
+  },
+  dockPillRight: {
+    paddingRight: 24,
+  },
+  waveBars: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+  },
+  waveBar: {
+    width: 2.5,
+    borderRadius: 1.25,
   },
   pressed: Platform.OS === 'ios' ? { opacity: 0.65 } : {},
 });

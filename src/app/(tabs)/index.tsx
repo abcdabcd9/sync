@@ -130,7 +130,7 @@ export default function HomeScreen() {
         onPressPartner={handlePressPartner}
         onPressCinema={() => {
           haptic.light();
-          router.navigate('/cinema-home');
+          router.push('/cinema');
         }}
         onPressChat={() => {
           haptic.light();
@@ -140,9 +140,9 @@ export default function HomeScreen() {
           haptic.light();
           router.push('/health');
         }}
-        onPressBrowser={() => {
+        onPressMoments={() => {
           haptic.light();
-          router.push('/browser');
+          router.push('/moments');
         }}
         onPressRecentActivity={() => {
           haptic.light();

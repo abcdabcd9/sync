@@ -62,7 +62,13 @@ export default function ChatSettingsScreen() {
   const displayName = profile?.nickname || profile?.username || targetName || '好友';
   const displayId = profile?.sync_id || profile?.username || '';
   const currentBgKey = prefs.getBackground(targetId);
-  const currentBg = labelOf(CHAT_BACKGROUNDS, currentBgKey, '跟随主题');
+  const currentBg = currentBgKey.startsWith('photo:')
+    ? '自定义照片'
+    : currentBgKey === 'mist'
+      ? '雾蓝'
+      : currentBgKey === 'warm'
+        ? '暖米'
+        : labelOf(CHAT_BACKGROUNDS, currentBgKey, '跟随主题');
   const isBoundPartner = Boolean(targetId && health?.partnerId === targetId);
 
   const handleOpenFriendSettings = () => {

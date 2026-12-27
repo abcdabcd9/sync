@@ -34,7 +34,7 @@ export interface SyncHomeViewProps {
   onPressCinema: () => void;
   onPressChat: () => void;
   onPressHealth: () => void;
-  onPressBrowser: () => void;
+  onPressMoments: () => void;
   onPressRecentActivity: () => void;
 }
 
@@ -67,7 +67,7 @@ export default function SyncHomeView({
   onPressCinema,
   onPressChat,
   onPressHealth,
-  onPressBrowser,
+  onPressMoments,
   onPressRecentActivity,
 }: SyncHomeViewProps) {
   const palette = dark ? syncHomeColors.dark : syncHomeColors.light;
@@ -101,19 +101,19 @@ export default function SyncHomeView({
     },
     {
       id: 'health',
-      title: '健康中心',
+      title: '健康',
       description: healthSummaryText,
       actionLabel: '查看健康',
       accentColor: palette.accentHealth,
       onPress: onPressHealth,
     },
     {
-      id: 'browser',
-      title: '内置浏览器',
-      description: '查找与浏览内容',
-      actionLabel: '打开浏览器',
+      id: 'moments',
+      title: '动态',
+      description: '记录与分享此刻',
+      actionLabel: '查看动态',
       accentColor: palette.accentBrowser,
-      onPress: onPressBrowser,
+      onPress: onPressMoments,
     },
   ];
 

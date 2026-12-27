@@ -45,6 +45,7 @@ export interface ProfileMainViewProps {
   onOpenFavorites: () => void;
   onOpenPartnerSpace: () => void;
   onOpenMoments: () => void;
+  onOpenPrivate?: () => void;
   onOpenHealth: () => void;
   onOpenSettings: () => void;
 }
@@ -77,6 +78,7 @@ export default function ProfileMainView({
   onOpenFavorites,
   onOpenPartnerSpace,
   onOpenMoments,
+  onOpenPrivate,
   onOpenHealth,
   onOpenSettings,
 }: ProfileMainViewProps) {
@@ -379,6 +381,27 @@ export default function ProfileMainView({
             查看每日健康打卡
           </Text>
         </SpringGlassPressable>
+
+        {onOpenPrivate ? (
+          <SpringGlassPressable
+            onPress={onOpenPrivate}
+            scaleTo={0.95}
+            accessibilityRole="button"
+            accessibilityLabel="私密空间，本机私密笔记与相册"
+            style={styles.tileWrap}
+            contentStyle={[styles.tileCardFull, { backgroundColor: palette.cardBg }]}
+          >
+            <Text numberOfLines={1} style={[profileType.tileTitle, font('500'), { color: palette.primaryText }]}>
+              私密空间
+            </Text>
+            <Text
+              numberOfLines={1}
+              style={[profileType.tileSubtitle, font('400'), styles.tileSub, { color: palette.secondaryText }]}
+            >
+              仅本机私密笔记与相册
+            </Text>
+          </SpringGlassPressable>
+        ) : null}
       </View>
 
       {/* 账户与应用 2 列 */}
@@ -434,7 +457,7 @@ export default function ProfileMainView({
 
       <View style={styles.brandFooter}>
         <Text style={[profileType.caption, font('400'), { color: palette.secondaryText }]}>
-          Sync App v2.0.1
+          Sync App v2.0.2
         </Text>
       </View>
     </View>

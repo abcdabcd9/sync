@@ -1,5 +1,5 @@
 import type { AuthErrorLike } from '../types/auth';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -7,6 +7,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -16,15 +17,22 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { LinearGradient } from 'expo-linear-gradient';
+import { Image } from 'expo-image';
 import * as Haptics from 'expo-haptics';
 
 import { useAppTheme } from '../context/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import { useAccountSwitcher } from '../hooks/useAccountSwitcher';
+import { readProfileCache } from '../hooks/profile/useProfileCache';
+import { supabase } from '../services/supabase';
 import GlassSurface from '../components/ui/GlassSurface';
 import SemanticIcon from '../components/ui/SemanticIcon';
+import ActionSheetModal from '../components/ui/ActionSheetModal';
 import { useSharedTypography } from '../components/ui/sharedTypography';
-import { profileColors, profileType } from '../components/profile/profileDesign';
+import { chatColors } from '../components/chat/chatDesign';
+
+type AuthStep = 'welcome' | 'login' | 'relogin' | 'register';
 
 // 🔒 安全审计 #12：将 Supabase 原始错误映射为友好文案，避免泄露表名/约束名/SQL 细节
 const mapAuthError = (error: AuthErrorLike | null, isLoginMode: boolean) => {
@@ -52,27 +60,68 @@ const mapAuthError = (error: AuthErrorLike | null, isLoginMode: boolean) => {
   return isLoginMode ? '登录失败，请检查账号密码' : '注册失败，请稍后重试';
 };
 
+/**
+ * 登录与注册页（对齐 Figma `01–05` 微信结构 5 态定稿）：
+ * 1. 初始欢迎态（深邃夜空蓝色星球，无多余图标文字 + 底部双全弹丸按钮）
+ * 2. 邮箱登录态（经典下划线表单 + 全弹丸主钮）
+ * 3. 已有账号手动退出态（展示实时账号头像 + 密码输入 + 全弹丸登录）
+ * 4. 注册状态（邮箱 + 密码 + 协议确认 + 全弹丸继续）
+ * 5. 更多弹层（统一 ActionSheetModal）
+ */
 export default function AuthScreen() {
   const { isDark } = useAppTheme();
-  const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const router = useRouter();
   const { signIn, signUp } = useAuth()!;
-  const { rememberAccount } = useAccountSwitcher();
+  const { accounts, rememberAccount } = useAccountSwitcher();
 
   const params = useLocalSearchParams();
   const presetEmail =
     typeof params.email === 'string' && params.email.includes('@') ? params.email : '';
 
-  const [isLoginMode, setIsLoginMode] = useState(true);
+  const lastAccount = accounts[0] ?? null;
+
+  const [stepOverride, setStep] = useState<AuthStep | null>(() =>
+    presetEmail ? 'login' : null
+  );
+  const step: AuthStep = stepOverride ?? (lastAccount ? 'relogin' : 'welcome');
+  const [cachedAvatarUrl, setCachedAvatarUrl] = useState<string | null>(null);
+
   const [email, setEmail] = useState(presetEmail);
   const [password, setPassword] = useState('');
+  const [agreed, setAgreed] = useState(true);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [moreOpen, setMoreOpen] = useState(false);
 
   const [shakeAnim] = useState(() => new Animated.Value(0));
+
+  // 加载上次记住账号的实时缓存头像
+  useEffect(() => {
+    if (!lastAccount?.id) return;
+    let cancelled = false;
+    readProfileCache(lastAccount.id)
+      .then((rec) => {
+        if (!cancelled && rec?.avatar_url) {
+          setCachedAvatarUrl(rec.avatar_url);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [lastAccount?.id]);
+
+  const pageBg = isDark ? '#202124' : '#F2F2F7';
+  const primaryText = isDark ? '#F5F5F7' : '#17171A';
+  const secondaryText = isDark ? '#A6A6AE' : '#6B6B73';
+  const mutedText = isDark ? '#787880' : '#8E8E93';
+  const hairline = isDark ? '#323338' : '#DCDCE2';
+  const accent = isDark ? '#0A84FF' : '#007AFF';
+  const danger = isDark ? '#FF453A' : '#FF3B30';
+  const success = isDark ? '#30D158' : '#34C759';
 
   const triggerErrorShake = (msg: string) => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
@@ -95,19 +144,21 @@ export default function AuthScreen() {
     return null;
   };
 
-  const toggleMode = () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setIsLoginMode((prev) => !prev);
-    setErrorMsg('');
-  };
+  const isRegister = step === 'register';
+  const isLoginLike = step === 'login' || step === 'relogin';
 
-  const handleAuth = async () => {
-    if (!email.includes('@')) {
+  const handleSubmit = async () => {
+    const targetEmail = email.trim();
+    if (!targetEmail.includes('@')) {
       triggerErrorShake('请输入有效的邮箱地址');
       return;
     }
 
-    if (!isLoginMode) {
+    if (isRegister) {
+      if (!agreed) {
+        triggerErrorShake('请先阅读并同意隐私政策与服务协议');
+        return;
+      }
       const pwdError = validatePassword(password);
       if (pwdError) {
         triggerErrorShake(pwdError);
@@ -123,12 +174,12 @@ export default function AuthScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
     try {
-      const { data, error } = isLoginMode
-        ? await signIn(email, password)
-        : await signUp(email, password);
+      const { data, error } = isLoginLike
+        ? await signIn(targetEmail, password)
+        : await signUp(targetEmail, password);
 
       if (error) {
-        triggerErrorShake(mapAuthError(error, isLoginMode));
+        triggerErrorShake(mapAuthError(error, isLoginLike));
       } else if (!data?.user?.id) {
         triggerErrorShake('服务器未返回有效用户信息，请重试');
       } else {
@@ -137,18 +188,20 @@ export default function AuthScreen() {
         if (data?.session) {
           await rememberAccount({
             id: data.user.id,
-            email: data.user.email || email,
+            email: data.user.email || targetEmail,
             nickname: (data.user.user_metadata?.nickname as string) || '',
             syncId: (data.user.user_metadata?.sync_id as string) || '',
           });
         }
 
-        if (!isLoginMode && !data?.session) {
+        if (isRegister && !data?.session) {
           Alert.alert('注册成功', '请前往邮箱点击验证链接激活账号。');
-          toggleMode();
+          setStep('login');
+          setPassword('');
+        } else if (router.canGoBack()) {
+          router.back();
         } else {
-          if (router.canGoBack()) router.back();
-          else router.replace('/');
+          router.replace('/');
         }
       }
     } catch {
@@ -158,200 +211,676 @@ export default function AuthScreen() {
     }
   };
 
-  const horizontalInset = Math.max(20, insets.left + 12, insets.right + 12);
-  const headerTop = Math.max(insets.top + 8, 16);
-  const canDismiss = router.canGoBack();
+  const handleOtpLogin = async () => {
+    const targetEmail = email.trim();
+    if (!targetEmail.includes('@')) {
+      triggerErrorShake('请先填写完整邮箱地址，再发送登录验证码');
+      return;
+    }
+    if (!supabase) {
+      triggerErrorShake('登录服务暂不可用');
+      return;
+    }
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const { error } = await supabase.auth.signInWithOtp({ email: targetEmail });
+      if (error) {
+        triggerErrorShake(mapAuthError({ code: error.code ?? '', message: error.message }, true));
+      } else {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        Alert.alert('登录验证邮件已发送', `已向 ${targetEmail} 发送登录验证邮件，请查收邮箱完成登录。`);
+      }
+    } catch {
+      triggerErrorShake('发送失败，请稍后重试');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResetPassword = async () => {
+    const targetEmail = email.trim();
+    if (!targetEmail.includes('@')) {
+      triggerErrorShake('请先填写完整邮箱地址，再发送密码重置邮件');
+      return;
+    }
+    if (!supabase) {
+      triggerErrorShake('服务暂不可用');
+      return;
+    }
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(targetEmail);
+      if (error) {
+        triggerErrorShake(mapAuthError({ code: error.code ?? '', message: error.message }, true));
+      } else {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        Alert.alert('重置邮件已发送', `已向 ${targetEmail} 发送找回密码邮件，请查收邮箱重设密码。`);
+      }
+    } catch {
+      triggerErrorShake('发送失败，请稍后重试');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleClose = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    if (step === 'login' || step === 'register') {
+      setErrorMsg('');
+      setPassword('');
+      setStep(lastAccount ? 'relogin' : 'welcome');
+      return;
+    }
+    if (router.canGoBack()) router.back();
+  };
+
+  const headerTop = Math.max(insets.top + 10, 20);
+  const canShowClose = step === 'login' || step === 'register' || router.canGoBack();
+
+  // === 01 · 初始欢迎态：星空地球无字无图标 + 底部双全弹丸按钮 ===
+  if (step === 'welcome') {
+    const sphereSize = Math.min(width * 0.72, 320);
+    return (
+      <View style={styles.welcomeRoot}>
+        <StatusBar style="light" />
+        <LinearGradient
+          colors={['#060B16', '#0B162C', '#070E1D']}
+          locations={[0, 0.48, 1]}
+          style={StyleSheet.absoluteFill}
+        />
+
+        {/* Smooth atmospheric sphere */}
+        <View style={styles.sphereStage}>
+          <View
+            style={[
+              styles.sphereGlow,
+              {
+                width: sphereSize * 1.18,
+                height: sphereSize * 1.18,
+                borderRadius: sphereSize * 0.59,
+              },
+            ]}
+          />
+          <LinearGradient
+            colors={['#4F84C4', '#1B3F72', '#091529']}
+            start={{ x: 0.2, y: 0.12 }}
+            end={{ x: 0.85, y: 0.88 }}
+            style={[
+              styles.sphereCore,
+              {
+                width: sphereSize,
+                height: sphereSize,
+                borderRadius: sphereSize / 2,
+              },
+            ]}
+          />
+        </View>
+
+        <View
+          style={[
+            styles.welcomeFooter,
+            { paddingBottom: Math.max(insets.bottom + 24, 36) },
+          ]}
+        >
+          <Pressable
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              setErrorMsg('');
+              setStep('login');
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="登录"
+            style={({ pressed }) => [
+              styles.welcomeBtnPrimary,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={[styles.welcomeBtnPrimaryText, font('600')]}>登录</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              setErrorMsg('');
+              setStep('register');
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="注册"
+            style={({ pressed }) => [
+              styles.welcomeBtnSecondary,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={[styles.welcomeBtnSecondaryText, font('600')]}>注册</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
+
+  const reloginName =
+    lastAccount?.nickname?.trim() || lastAccount?.emailMasked || 'Sync 用户';
+  const reloginDisplay = lastAccount?.emailMasked || lastAccount?.nickname || '上次登录的账号';
+  const avatarTone = (isDark ? chatColors.dark : chatColors.light).swatches[0] ?? {
+    bg: isDark ? '#34475e' : '#e1e9f5',
+    text: isDark ? '#b2c9ea' : '#365e91',
+  };
 
   return (
-    <View style={[styles.container, { backgroundColor: palette.pageBg }]}>
+    <View style={[styles.container, { backgroundColor: pageBg }]}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
 
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        style={[styles.content, { paddingHorizontal: horizontalInset, paddingTop: headerTop + 44 }]}
-      >
-        <Animated.View
-          style={[
-            styles.formCard,
-            width >= 600 && styles.formCardTablet,
-            { transform: [{ translateX: shakeAnim }] },
-          ]}
-        >
-          <View style={styles.headerBox}>
-            <View style={[styles.brandBadge, { backgroundColor: palette.avatarBg }]}>
-              <Text style={[styles.brandLetter, font('700'), { color: palette.avatarText }]}>
-                S
-              </Text>
-            </View>
-            <Text style={[profileType.subPageTitle, font('700'), styles.title, { color: palette.primaryText }]}>
-              {isLoginMode ? '连接 Sync' : '创建账号'}
-            </Text>
-            <Text style={[profileType.body, font('400'), { color: palette.secondaryText }]}>
-              {isLoginMode ? '使用云端账号同步健康、影院与聊天' : '输入邮箱与密码完成注册'}
-            </Text>
-          </View>
-
-          <View style={[styles.inputGroupCard, { backgroundColor: palette.cardBg }]}>
-            <View style={[styles.inputRow, { borderBottomColor: palette.separator }]}>
-              <TextInput
-                style={[styles.input, font('400'), { color: palette.primaryText }]}
-                placeholder="邮箱地址"
-                placeholderTextColor={palette.mutedText}
-                keyboardType="email-address"
-                autoCapitalize="none"
-                autoCorrect={false}
-                value={email}
-                onChangeText={setEmail}
-              />
-            </View>
-
-            <View style={styles.inputRowLast}>
-              <TextInput
-                style={[styles.input, font('400'), { color: palette.primaryText }]}
-                placeholder={isLoginMode ? '密码' : '密码（至少 8 位，含字母与数字）'}
-                placeholderTextColor={palette.mutedText}
-                secureTextEntry
-                value={password}
-                onChangeText={setPassword}
-                returnKeyType="done"
-                onSubmitEditing={handleAuth}
-              />
-            </View>
-          </View>
-
-          {!isLoginMode && password.length > 0 && (
-            <Text
-              style={[
-                styles.hintText,
-                font('500'),
-                { color: validatePassword(password) ? palette.danger : palette.success },
-              ]}
-            >
-              {validatePassword(password) || '密码强度符合要求'}
-            </Text>
-          )}
-
-          {errorMsg ? (
-            <Text style={[styles.errorText, font('500'), { color: palette.danger }]}>
-              {errorMsg}
-            </Text>
-          ) : null}
-
+      {canShowClose ? (
+        <View style={[styles.topBar, { top: headerTop }]}>
           <Pressable
-            style={({ pressed }) => [
-              styles.mainBtn,
-              { backgroundColor: palette.accent, opacity: loading ? 0.65 : pressed && Platform.OS === 'ios' ? 0.85 : 1 },
-            ]}
-            onPress={handleAuth}
-            disabled={loading}
-            accessibilityRole="button"
-            accessibilityLabel={isLoginMode ? '登录' : '注册'}
-          >
-            {loading ? (
-              <ActivityIndicator color="#ffffff" />
-            ) : (
-              <Text style={[styles.mainBtnText, font('600')]}>
-                {isLoginMode ? '登录' : '注册'}
-              </Text>
-            )}
-          </Pressable>
-
-          <Pressable
-            style={({ pressed }) => [styles.switchBtn, pressed && styles.pressed]}
-            onPress={toggleMode}
-            accessibilityRole="button"
-          >
-            <Text style={[profileType.body, font('500'), { color: palette.accent }]}>
-              {isLoginMode ? '尚未拥有账号？点此创建' : '已有账号？点此登录'}
-            </Text>
-          </Pressable>
-        </Animated.View>
-      </KeyboardAvoidingView>
-
-      {canDismiss ? (
-        <View
-          pointerEvents="box-none"
-          style={[
-            styles.topBar,
-            {
-              top: headerTop,
-              paddingHorizontal: horizontalInset,
-            },
-          ]}
-        >
-          <Pressable
-            onPress={() => router.back()}
+            onPress={handleClose}
             accessibilityRole="button"
             accessibilityLabel="关闭"
             style={({ pressed }) => [pressed && styles.pressed]}
           >
-            <GlassSurface dark={isDark} radius={22} style={styles.closeCircle}>
-              <SemanticIcon name="close" size={18} color={palette.primaryText} />
+            <GlassSurface dark={isDark} radius={22} style={styles.closeGlass}>
+              <SemanticIcon name="close" size={18} color={primaryText} />
             </GlassSurface>
           </Pressable>
         </View>
       ) : null}
+
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={styles.flex}
+      >
+        <ScrollView
+          contentContainerStyle={[
+            styles.scrollContent,
+            {
+              paddingTop: headerTop + 68,
+              paddingBottom: Math.max(insets.bottom + 24, 32),
+            },
+          ]}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+          <Animated.View
+            style={[
+              styles.formColumn,
+              { transform: [{ translateX: shakeAnim }] },
+            ]}
+          >
+            {step === 'relogin' ? (
+              <View style={styles.reloginHeader}>
+                <View style={[styles.reloginAvatar, { backgroundColor: avatarTone.bg }]}>
+                  {cachedAvatarUrl ? (
+                    <Image
+                      source={{ uri: cachedAvatarUrl }}
+                      contentFit="cover"
+                      style={StyleSheet.absoluteFill}
+                    />
+                  ) : (
+                    <Text
+                      style={[
+                        styles.reloginAvatarText,
+                        font('600'),
+                        { color: avatarTone.text },
+                      ]}
+                    >
+                      {reloginName.slice(0, 1).toUpperCase()}
+                    </Text>
+                  )}
+                </View>
+                <Text style={[styles.reloginTitle, font('600'), { color: primaryText }]}>
+                  {reloginDisplay}
+                </Text>
+              </View>
+            ) : (
+              <Text style={[styles.pageHeading, font('700'), { color: primaryText }]}>
+                {isRegister ? '用邮箱注册' : '邮箱登录'}
+              </Text>
+            )}
+
+            {/* 微信结构下划线表单：灰线贯穿行底、间距克制 */}
+            <View style={styles.formRows}>
+              <View style={[styles.underlineRow, { borderBottomColor: hairline }]}>
+                <Text style={[styles.fieldLabel, font('500'), { color: primaryText }]}>
+                  邮箱
+                </Text>
+                <TextInput
+                  style={[styles.fieldInput, font('400'), { color: primaryText }]}
+                  placeholder={step === 'relogin' ? '请输入完整邮箱以验证' : '请填写邮箱地址'}
+                  placeholderTextColor={mutedText}
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  value={email}
+                  onChangeText={setEmail}
+                />
+              </View>
+
+              <View style={[styles.underlineRow, { borderBottomColor: hairline }]}>
+                <Text style={[styles.fieldLabel, font('500'), { color: primaryText }]}>
+                  密码
+                </Text>
+                <TextInput
+                  style={[styles.fieldInput, font('400'), { color: primaryText }]}
+                  placeholder={isRegister ? '请设置密码（至少 8 位）' : '请填写 Sync 密码'}
+                  placeholderTextColor={mutedText}
+                  secureTextEntry
+                  value={password}
+                  onChangeText={setPassword}
+                  returnKeyType="done"
+                  onSubmitEditing={() => {
+                    void handleSubmit();
+                  }}
+                />
+              </View>
+            </View>
+
+            <Text style={[styles.formSubHint, font('400'), { color: mutedText }]}>
+              {isRegister
+                ? '注册后需前往邮箱点击验证链接激活账号'
+                : '上述邮箱与密码仅用于 Sync 登录验证'}
+            </Text>
+
+            {isLoginLike ? (
+              <Pressable
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  void handleOtpLogin();
+                }}
+                disabled={loading}
+                style={({ pressed }) => [styles.otpLinkBtn, pressed && styles.pressed]}
+              >
+                <Text style={[styles.otpLinkText, font('500'), { color: accent }]}>
+                  用邮箱验证码登录
+                </Text>
+              </Pressable>
+            ) : null}
+
+            {isRegister && password.length > 0 ? (
+              <Text
+                style={[
+                  styles.statusHint,
+                  font('500'),
+                  { color: validatePassword(password) ? danger : success },
+                ]}
+              >
+                {validatePassword(password) || '密码强度符合要求'}
+              </Text>
+            ) : null}
+
+            {errorMsg ? (
+              <Text style={[styles.statusHint, font('500'), { color: danger }]}>
+                {errorMsg}
+              </Text>
+            ) : null}
+          </Animated.View>
+
+          {/* 底部主操作区：全弹丸主按钮 + 底部快捷链接 */}
+          <View style={styles.bottomBlock}>
+            {isRegister ? (
+              <Pressable
+                onPress={() => {
+                  Haptics.selectionAsync();
+                  setAgreed((prev) => !prev);
+                }}
+                style={styles.agreeRow}
+              >
+                <View
+                  style={[
+                    styles.agreeRadio,
+                    {
+                      borderColor: agreed ? accent : mutedText,
+                      backgroundColor: agreed ? accent : 'transparent',
+                    },
+                  ]}
+                >
+                  {agreed ? <SemanticIcon name="check" size={11} color="#FFFFFF" /> : null}
+                </View>
+                <Text style={[styles.agreeText, font('400'), { color: secondaryText }]}>
+                  我已阅读并同意《隐私政策与服务协议》
+                </Text>
+              </Pressable>
+            ) : null}
+
+            <Pressable
+              onPress={() => {
+                void handleSubmit();
+              }}
+              disabled={loading}
+              accessibilityRole="button"
+              accessibilityLabel={step === 'relogin' ? '登录' : '同意并继续'}
+              style={({ pressed }) => [
+                styles.primaryPillBtn,
+                {
+                  backgroundColor: '#007AFF',
+                  opacity: loading ? 0.65 : pressed && Platform.OS === 'ios' ? 0.85 : 1,
+                },
+              ]}
+            >
+              {loading ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Text style={[styles.primaryPillText, font('600')]}>
+                  {step === 'relogin' ? '登录' : '同意并继续'}
+                </Text>
+              )}
+            </Pressable>
+
+            <View style={styles.footerLinks}>
+              {step === 'relogin' ? (
+                <>
+                  <Pressable
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setEmail('');
+                      setPassword('');
+                      setErrorMsg('');
+                      setStep('login');
+                    }}
+                    style={({ pressed }) => [styles.footerLinkBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={[styles.footerLinkText, font('500'), { color: accent }]}>
+                      登录其他账号
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      void handleResetPassword();
+                    }}
+                    style={({ pressed }) => [styles.footerLinkBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={[styles.footerLinkText, font('500'), { color: accent }]}>
+                      找回密码
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setMoreOpen(true);
+                    }}
+                    style={({ pressed }) => [styles.footerLinkBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={[styles.footerLinkText, font('500'), { color: accent }]}>
+                      更多
+                    </Text>
+                  </Pressable>
+                </>
+              ) : (
+                <>
+                  <Pressable
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setErrorMsg('');
+                      setPassword('');
+                      setStep(isRegister ? 'login' : 'register');
+                    }}
+                    style={({ pressed }) => [styles.footerLinkBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={[styles.footerLinkText, font('500'), { color: accent }]}>
+                      {isRegister ? '已有账号登录' : '创建新账号'}
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      router.push('/settings/privacy-policy');
+                    }}
+                    style={({ pressed }) => [styles.footerLinkBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={[styles.footerLinkText, font('500'), { color: accent }]}>
+                      隐私政策
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setMoreOpen(true);
+                    }}
+                    style={({ pressed }) => [styles.footerLinkBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={[styles.footerLinkText, font('500'), { color: accent }]}>
+                      更多
+                    </Text>
+                  </Pressable>
+                </>
+              )}
+            </View>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+
+      {/* 05 · 更多弹层（统一 ActionSheetModal） */}
+      <ActionSheetModal
+        visible={moreOpen}
+        title="更多选项"
+        onClose={() => setMoreOpen(false)}
+        actions={[
+          {
+            label: '登录其他账号',
+            tone: 'accent',
+            onPress: () => {
+              setMoreOpen(false);
+              setEmail('');
+              setPassword('');
+              setErrorMsg('');
+              setStep('login');
+            },
+          },
+          {
+            label: '注册新账号',
+            onPress: () => {
+              setMoreOpen(false);
+              setPassword('');
+              setErrorMsg('');
+              setStep('register');
+            },
+          },
+          {
+            label: '隐私政策与数据使用',
+            onPress: () => {
+              setMoreOpen(false);
+              router.push('/settings/privacy-policy');
+            },
+          },
+        ]}
+      />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, position: 'relative' },
+  flex: { flex: 1 },
+  container: { flex: 1 },
+  welcomeRoot: {
+    flex: 1,
+    backgroundColor: '#060B16',
+    justifyContent: 'space-between',
+  },
+  sphereStage: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sphereGlow: {
+    position: 'absolute',
+    backgroundColor: 'rgba(56, 130, 246, 0.16)',
+  },
+  sphereCore: {
+    shadowColor: '#3B82F6',
+    shadowOffset: { width: 0, height: 12 },
+    shadowOpacity: 0.35,
+    shadowRadius: 36,
+  },
+  welcomeFooter: {
+    width: '100%',
+    maxWidth: 420,
+    alignSelf: 'center',
+    paddingHorizontal: 28,
+    flexDirection: 'row',
+    gap: 14,
+  },
+  welcomeBtnPrimary: {
+    flex: 1,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: '#007AFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  welcomeBtnPrimaryText: {
+    color: '#FFFFFF',
+    fontSize: 16,
+  },
+  welcomeBtnSecondary: {
+    flex: 1,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255, 255, 255, 0.24)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  welcomeBtnSecondaryText: {
+    color: '#FFFFFF',
+    fontSize: 16,
+  },
   topBar: {
     position: 'absolute',
-    left: 0,
-    right: 0,
+    left: 20,
     zIndex: 20,
-    flexDirection: 'row',
-    alignItems: 'center',
   },
-  closeCircle: {
+  closeGlass: {
     width: 44,
     height: 44,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  closePlaceholder: { width: 44, height: 44 },
-  content: { flex: 1, justifyContent: 'center' },
-  formCard: { width: '100%', paddingBottom: 60 },
-  formCardTablet: { maxWidth: 440, alignSelf: 'center' },
-  headerBox: { alignItems: 'center', marginBottom: 32 },
-  brandBadge: {
-    width: 68,
-    height: 68,
-    borderRadius: 22,
+  scrollContent: {
+    flexGrow: 1,
+    justifyContent: 'space-between',
+    paddingHorizontal: 28,
+    maxWidth: 480,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  formColumn: {
+    width: '100%',
+  },
+  pageHeading: {
+    fontSize: 26,
+    lineHeight: 34,
+    textAlign: 'center',
+    marginBottom: 36,
+  },
+  reloginHeader: {
+    alignItems: 'center',
+    marginBottom: 34,
+    gap: 14,
+  },
+  reloginAvatar: {
+    width: 72,
+    height: 72,
+    borderRadius: 16,
+    overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 16,
   },
-  brandLetter: { fontSize: 30, lineHeight: 34 },
-  title: { marginBottom: 8 },
-  inputGroupCard: {
-    borderRadius: 18,
-    paddingHorizontal: 16,
-    marginBottom: 14,
+  reloginAvatarText: {
+    fontSize: 28,
   },
-  inputRow: {
-    height: 56,
-    justifyContent: 'center',
+  reloginTitle: {
+    fontSize: 18,
+    lineHeight: 24,
+  },
+  formRows: {
+    width: '100%',
+  },
+  underlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 54,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  inputRowLast: {
-    height: 56,
+  fieldLabel: {
+    width: 68,
+    fontSize: 16,
+  },
+  fieldInput: {
+    flex: 1,
+    fontSize: 16,
+    paddingVertical: 12,
+  },
+  formSubHint: {
+    fontSize: 12,
+    marginTop: 12,
+    lineHeight: 18,
+  },
+  otpLinkBtn: {
+    alignSelf: 'flex-start',
+    marginTop: 10,
+    paddingVertical: 4,
+  },
+  otpLinkText: {
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  statusHint: {
+    fontSize: 13,
+    marginTop: 10,
+    lineHeight: 18,
+  },
+  bottomBlock: {
+    width: '100%',
+    paddingTop: 40,
+    gap: 18,
+  },
+  agreeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  agreeRadio: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 1.5,
+    alignItems: 'center',
     justifyContent: 'center',
   },
-  input: { fontSize: 16, height: '100%' },
-  hintText: { fontSize: 12, marginBottom: 12, paddingHorizontal: 8 },
-  errorText: { fontSize: 13, textAlign: 'center', marginBottom: 14 },
-  mainBtn: {
+  agreeText: {
+    fontSize: 13,
+  },
+  primaryPillBtn: {
     height: 52,
     borderRadius: 26,
-    justifyContent: 'center',
     alignItems: 'center',
-    marginTop: 8,
-    marginBottom: 18,
+    justifyContent: 'center',
   },
-  mainBtnText: { color: '#ffffff', fontSize: 16 },
-  switchBtn: { alignSelf: 'center', padding: 8 },
-  pressed: Platform.OS === 'ios' ? { opacity: 0.7 } : {},
+  primaryPillText: {
+    color: '#FFFFFF',
+    fontSize: 16,
+  },
+  footerLinks: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 24,
+    paddingBottom: 6,
+  },
+  footerLinkBtn: {
+    paddingVertical: 6,
+    paddingHorizontal: 4,
+  },
+  footerLinkText: {
+    fontSize: 13,
+  },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.72 } : {},
 });

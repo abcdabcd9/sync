@@ -4,7 +4,7 @@ import type { LocalChatMessage } from '../hooks/chat/useChatMessages';
 import type { ThemeColors } from '../types/settings';
 import type { ChatActionMessage } from './ChatContextMenu';
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, Pressable, Platform, TouchableOpacity } from 'react-native';
+import { View, Text, StyleSheet, Pressable, Platform, TouchableOpacity, Linking } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
@@ -33,6 +33,27 @@ interface MessageBubbleProps {
   onRejectPartner: (item: BubbleMessage) => void;
   onResendMessage?: (item: BubbleMessage) => void;
   onRedialCall?: (kind: 'audio' | 'video') => void;
+}
+
+function parseLocationMessage(text: string): {
+  label: string;
+  lat: string;
+  lng: string;
+} | null {
+  const m = text.trim().match(/^\[位置\]\s*(.+?)\s*\((-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\)$/);
+  if (!m) return null;
+  return {
+    label: m[1]!.trim(),
+    lat: m[2]!,
+    lng: m[3]!,
+  };
+}
+
+function parseNudgeMessage(text: string): string | null {
+  const t = text.trim();
+  if (t.startsWith('[拍一拍]')) return t.replace(/^\[拍一拍\]\s*/, '').trim();
+  if (t.startsWith('[震一下]')) return t.replace(/^\[震一下\]\s*/, '').trim();
+  return null;
 }
 
 function parseCallRecordMessage(text: string): {
@@ -304,6 +325,117 @@ export default React.memo(function MessageBubble({
   }
 
   if (msgType === 'action' || msgType === 'system') return <View style={styles.actionMessageContainer}><Text style={styles.actionMessageText}>{displayText}</Text></View>;
+
+  const nudgeText = msgType === 'text' ? parseNudgeMessage(displayText) : null;
+  if (nudgeText) {
+    return (
+      <View style={styles.actionMessageContainer}>
+        <Text
+          style={[
+            styles.actionMessageText,
+            {
+              color: chatTheme.secondaryText,
+              backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(60,60,67,0.08)',
+            },
+          ]}
+        >
+          {nudgeText}
+        </Text>
+      </View>
+    );
+  }
+
+  const locationData = msgType === 'text' ? parseLocationMessage(displayText) : null;
+  if (locationData) {
+    const openInMaps = () => {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      const q = encodeURIComponent(locationData.label);
+      const url = Platform.select({
+        ios: `http://maps.apple.com/?ll=${locationData.lat},${locationData.lng}&q=${q}`,
+        default: `https://maps.google.com/?q=${locationData.lat},${locationData.lng}(${q})`,
+      });
+      if (url) Linking.openURL(url).catch(() => {});
+    };
+    return (
+      <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther]}>
+        {isMe && isFailed && (
+          <TouchableOpacity
+            style={styles.failedBadge}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+              onResendMessage?.(item);
+            }}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            accessibilityRole="button"
+            accessibilityLabel="发送失败，点击重发"
+          >
+            <Ionicons name="alert-circle" size={18} color={chatTheme.danger} />
+          </TouchableOpacity>
+        )}
+        <View ref={bubbleRef} collapsable={false} style={styles.bubbleWrapper}>
+          <Pressable
+            onPress={openInMaps}
+            delayLongPress={250}
+            onLongPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+              bubbleRef.current?.measure((_x, _y, width, height, pageX, pageY) => {
+                if (onLongPressMessage) {
+                  onLongPressMessage({ ...item, layout: { pageX, pageY, width, height } });
+                }
+              });
+            }}
+            style={({ pressed }) => [
+              styles.locationCard,
+              {
+                backgroundColor: chatTheme.cardBg,
+                borderColor: chatTheme.divider,
+                opacity: pressed && Platform.OS === 'ios' ? 0.84 : 1,
+              },
+            ]}
+          >
+            <View
+              style={[
+                styles.locationMapPreview,
+                { backgroundColor: isDark ? '#253142' : '#DCE8F7' },
+              ]}
+            >
+              <View
+                style={[
+                  styles.locationMapRoadH,
+                  { backgroundColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(255,255,255,0.75)' },
+                ]}
+              />
+              <View
+                style={[
+                  styles.locationMapRoadV,
+                  { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.6)' },
+                ]}
+              />
+              <View style={[styles.locationPinRing, { backgroundColor: 'rgba(0,122,255,0.18)' }]}>
+                <View style={styles.locationPinBadge}>
+                  <Ionicons name="location" size={16} color="#FFFFFF" />
+                </View>
+              </View>
+            </View>
+            <View style={styles.locationMeta}>
+              <Text
+                numberOfLines={1}
+                style={[styles.locationTitle, { color: chatTheme.primaryText }]}
+              >
+                {locationData.label}
+              </Text>
+              <Text
+                numberOfLines={1}
+                style={[styles.locationCoords, { color: chatTheme.secondaryText }]}
+              >
+                {locationData.lat}, {locationData.lng}
+              </Text>
+            </View>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
 
   if (msgType === 'cinema_invite') {
     return (
@@ -605,5 +737,63 @@ const styles = StyleSheet.create({
   callRecordTextCol: { gap: 2 },
   callRecordTitle: { fontSize: 15, fontWeight: '500', lineHeight: 20 },
   callRecordSub: { fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'] },
+  locationCard: {
+    width: 236,
+    borderRadius: 18,
+    overflow: 'hidden',
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  locationMapPreview: {
+    height: 92,
+    width: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  locationMapRoadH: {
+    position: 'absolute',
+    left: -16,
+    right: -16,
+    height: 8,
+    transform: [{ rotate: '-10deg' }],
+  },
+  locationMapRoadV: {
+    position: 'absolute',
+    top: -16,
+    bottom: -16,
+    width: 8,
+    left: '58%',
+    transform: [{ rotate: '12deg' }],
+  },
+  locationPinRing: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  locationPinBadge: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#007AFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  locationMeta: {
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    gap: 3,
+  },
+  locationTitle: {
+    fontSize: 15,
+    fontWeight: '600',
+    lineHeight: 20,
+  },
+  locationCoords: {
+    fontSize: 12,
+    lineHeight: 16,
+    fontVariant: ['tabular-nums'],
+  },
 });
 // --- END OF FILE src/components/MessageBubble.tsx ---

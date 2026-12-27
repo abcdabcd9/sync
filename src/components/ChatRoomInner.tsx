@@ -4,6 +4,7 @@ import type { ChatActionMessage } from './ChatContextMenu';
 import type { ChatInputHandle } from './ChatInputBar';
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { View, Text, StyleSheet, FlatList, Keyboard, Modal, Alert, Platform, Pressable } from 'react-native';
+import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import GlassSurface from './ui/GlassSurface';
@@ -144,11 +145,27 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const { settings: appSettings } = useAppSettings();
   const perChatBg = prefs.getBackground(targetId);
   const backgroundKey = perChatBg !== 'default' ? perChatBg : appSettings.chatBackground;
-  const chatBackgroundColor = backgroundKey === 'light'
-    ? '#F2F2F7'
-    : backgroundKey === 'dark'
-      ? '#111111'
-      : palette.background;
+  const customPhotoBg = backgroundKey.startsWith('photo:')
+    ? (() => {
+        const rest = backgroundKey.slice('photo:'.length);
+        const sep = rest.indexOf(':');
+        if (sep <= 0) return null;
+        const pct = Number(rest.slice(0, sep));
+        const uri = rest.slice(sep + 1);
+        return uri ? { uri, dimOpacity: Math.max(0, Math.min(0.75, (Number.isFinite(pct) ? pct : 35) / 100)) } : null;
+      })()
+    : null;
+  const chatBackgroundColor = customPhotoBg
+    ? palette.background
+    : backgroundKey === 'light'
+      ? '#F2F2F7'
+      : backgroundKey === 'dark'
+        ? '#202124'
+        : backgroundKey === 'mist'
+          ? (isDark ? '#263242' : '#DCE5F0')
+          : backgroundKey === 'warm'
+            ? (isDark ? '#352F29' : '#ECE4DA')
+            : palette.background;
 
   // ===== 本地 UI 状态 =====
   const { player: cinemaPlayer } = useCinema()!; // The chat room mounts inside CinemaProvider.
@@ -688,6 +705,18 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
 
   return (
     <View style={[styles.container, { backgroundColor: effectiveBg }]}>
+      {customPhotoBg ? (
+        <>
+          <Image source={{ uri: customPhotoBg.uri }} contentFit="cover" style={StyleSheet.absoluteFill} />
+          <View
+            pointerEvents="none"
+            style={[
+              StyleSheet.absoluteFill,
+              { backgroundColor: `rgba(0, 0, 0, ${customPhotoBg.dimOpacity})` },
+            ]}
+          />
+        </>
+      ) : null}
       <SkeletonCrossfade
         loading={loading || isOwnerMismatch}
         delayMs={90}
@@ -695,7 +724,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         style={styles.chatArea}
         skeleton={<ChatMessagesSkeleton topPadding={headerTopOffset + 64} dark={isDark} />}
       >
-        <View style={[styles.chatArea, { backgroundColor: effectiveBg }]}>
+        <View style={[styles.chatArea, !customPhotoBg && { backgroundColor: effectiveBg }]}>
           <FlatList
             ref={flatListRef} data={messages} keyExtractor={(item) => item.id}
             renderItem={({ item, index }) => {
@@ -840,6 +869,14 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
                       pathname: '/chat/chat_search',
                       params: { targetId, targetName: targetName || '' },
                     });
+                  },
+                },
+                {
+                  label: '拍一拍对方',
+                  onPress: () => {
+                    setMoreMenuVisible(false);
+                    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                    void handleSendText(`[拍一拍] 你 拍了拍 ${targetName || '好友'}`);
                   },
                 },
                 {

@@ -1764,9 +1764,11 @@ export default function ChatMediaPickerSheet({
                 hitSlop={10}
                 accessibilityRole="button"
                 accessibilityLabel="返回相册网格"
-                style={({ pressed }) => [styles.previewBackBtn, pressed && styles.pressed]}
+                style={({ pressed }) => [pressed && styles.pressed]}
               >
-                <Ionicons name="chevron-back" size={24} color="#ffffff" />
+                <GlassSurface dark radius={22} style={styles.previewBackBtn}>
+                  <Ionicons name="chevron-back" size={20} color="#ffffff" />
+                </GlassSurface>
               </Pressable>
 
               <Text style={[styles.previewCounter, font('500')]}>
@@ -1805,61 +1807,63 @@ export default function ChatMediaPickerSheet({
             <Animated.View
               pointerEvents={previewChromeVisible ? 'auto' : 'none'}
               style={[
-                styles.previewBottomBar,
+                styles.previewBottomHost,
                 {
-                  paddingBottom: Math.max(insets.bottom + 10, 18),
+                  bottom: Math.max(insets.bottom + 12, 24),
                   opacity: previewChromeOpacity,
                 },
               ]}
             >
-              {originalToggleVisible ? (
+              <GlassSurface dark radius={28} style={styles.previewBottomGlass}>
+                {originalToggleVisible ? (
+                  <Pressable
+                    onPress={() => {
+                      haptic.selection();
+                      setUseOriginal((prev) => !prev);
+                    }}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: useOriginal }}
+                    accessibilityLabel="发送原图"
+                    style={({ pressed }) => [styles.originalToggle, pressed && styles.pressed]}
+                  >
+                    <View
+                      style={[
+                        styles.originalCheck,
+                        useOriginal
+                          ? { backgroundColor: palette.accent, borderColor: palette.accent }
+                          : { borderColor: 'rgba(255,255,255,0.75)' },
+                      ]}
+                    >
+                      {useOriginal ? <Ionicons name="checkmark" size={12} color="#ffffff" /> : null}
+                    </View>
+                    <Text
+                      style={[
+                        styles.originalLabel,
+                        font(useOriginal ? '600' : '500'),
+                        { color: useOriginal ? '#409cff' : '#F5F5F7' },
+                      ]}
+                    >
+                      原图
+                    </Text>
+                  </Pressable>
+                ) : (
+                  <View />
+                )}
+
                 <Pressable
-                  onPress={() => {
-                    haptic.selection();
-                    setUseOriginal((prev) => !prev);
-                  }}
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked: useOriginal }}
-                  accessibilityLabel="发送原图"
-                  style={({ pressed }) => [styles.originalToggle, pressed && styles.pressed]}
+                  disabled={resolving}
+                  onPress={() => void handleConfirmIds(previewSendIds)}
+                  style={({ pressed }) => [
+                    styles.previewSendPill,
+                    { backgroundColor: palette.accent },
+                    pressed && styles.pressed,
+                  ]}
                 >
-                  <View
-                    style={[
-                      styles.originalCheck,
-                      useOriginal
-                        ? { backgroundColor: palette.accent, borderColor: palette.accent }
-                        : { borderColor: 'rgba(255,255,255,0.75)' },
-                    ]}
-                  >
-                    {useOriginal ? <Ionicons name="checkmark" size={12} color="#ffffff" /> : null}
-                  </View>
-                  <Text
-                    style={[
-                      styles.originalLabel,
-                      font(useOriginal ? '600' : '500'),
-                      { color: useOriginal ? '#409cff' : '#ffffff' },
-                    ]}
-                  >
-                    原图
+                  <Text style={[styles.sendText, font('600'), { color: '#ffffff' }]}>
+                    {previewBtnText}
                   </Text>
                 </Pressable>
-              ) : (
-                <View />
-              )}
-
-              <Pressable
-                disabled={resolving}
-                onPress={() => void handleConfirmIds(previewSendIds)}
-                style={({ pressed }) => [
-                  styles.sendPill,
-                  { backgroundColor: palette.accent },
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={[styles.sendText, font('600'), { color: '#ffffff' }]}>
-                  {previewBtnText}
-                </Text>
-              </Pressable>
+              </GlassSurface>
             </Animated.View>
           </Animated.View>
         );
@@ -2062,19 +2066,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 14,
+    paddingHorizontal: 20,
     paddingBottom: 12,
-    backgroundColor: 'rgba(0,0,0,0.44)',
   },
   previewCounter: {
-    color: '#ffffff',
+    color: '#F5F5F7',
     fontSize: 15,
     fontVariant: ['tabular-nums'],
   },
   previewBackBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 44,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -2162,17 +2164,29 @@ const styles = StyleSheet.create({
     backgroundColor: '#ffffff',
     marginLeft: -6,
   },
-  previewBottomBar: {
+  previewBottomHost: {
     position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
+    left: 20,
+    right: 20,
+    alignItems: 'center',
+  },
+  previewBottomGlass: {
+    width: '100%',
+    maxWidth: 460,
+    height: 56,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    paddingLeft: 18,
+    paddingRight: 10,
+  },
+  previewSendPill: {
+    height: 36,
+    minWidth: 88,
     paddingHorizontal: 18,
-    paddingTop: 12,
-    backgroundColor: 'rgba(0,0,0,0.52)',
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   pressed: Platform.OS === 'ios' ? { opacity: 0.7 } : {},
 });
