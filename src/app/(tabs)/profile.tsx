@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as ImagePicker from 'expo-image-picker';
 import { File, Paths } from 'expo-file-system';
 import { useFocusEffect, useRouter } from 'expo-router';
 
@@ -15,6 +14,7 @@ import { useWatchHistory } from '../../hooks/browser/useWatchHistory';
 import { haptic } from '../../constants/haptics';
 import { supabase } from '../../services/supabase';
 import ProfileMainView from '../../components/profile/ProfileMainView';
+import ChatMediaPickerSheet, { type PickedMediaAsset } from '../../components/chat/ChatMediaPickerSheet';
 import AppleSpringModal from '../../components/ui/AppleSpringModal';
 import GlassSurface from '../../components/ui/GlassSurface';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
@@ -42,6 +42,7 @@ export default function ProfileScreen() {
   const [localAvatarUri, setLocalAvatarUri] = useState<string | null>(null);
   const [localCoverUri, setLocalCoverUri] = useState<string | null>(null);
   const [coverSheetOpen, setCoverSheetOpen] = useState(false);
+  const [coverPickerOpen, setCoverPickerOpen] = useState(false);
   const [friendsCountState, setFriendsCountState] = useState<{
     ownerKey: string;
     count: number;
@@ -169,22 +170,16 @@ export default function ProfileScreen() {
       : '已建立搭子关系'
     : '邀请好友建立搭子关系';
 
-  const handlePickCoverImage = useCallback(async () => {
+  const handlePickCoverImage = useCallback(() => {
     if (!userId) return;
+    setCoverPickerOpen(true);
+  }, [userId]);
+
+  const handleCoverAssetsPicked = useCallback(async (assets: PickedMediaAsset[]) => {
+    const picked = assets[0];
+    if (!picked?.uri || !userId) return;
     try {
-      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) {
-        Alert.alert('需要相册权限', '请在系统设置中允许访问相册以更换背景图片。');
-        return;
-      }
-      const res = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'],
-        allowsEditing: true,
-        aspect: [16, 9],
-        quality: 0.82,
-      });
-      if (res.canceled || !res.assets?.[0]?.uri) return;
-      let savedUri = res.assets[0].uri;
+      let savedUri = picked.uri;
       try {
         const dest = new File(Paths.document, `profile_cover_${userId}_${Date.now()}.jpg`);
         new File(savedUri).copy(dest);
@@ -308,7 +303,7 @@ export default function ProfileScreen() {
             <Pressable
               onPress={() => {
                 setCoverSheetOpen(false);
-                void handlePickCoverImage();
+                handlePickCoverImage();
               }}
               style={({ pressed }) => [styles.coverSheetBtn, pressed && styles.pressed]}
             >
@@ -319,6 +314,19 @@ export default function ProfileScreen() {
           </View>
         </GlassSurface>
       </AppleSpringModal>
+
+      {/* 自制相册选择器：更换个人主页背景 */}
+      <ChatMediaPickerSheet
+        visible={coverPickerOpen}
+        onClose={() => setCoverPickerOpen(false)}
+        mediaTypes="photo"
+        maxSelection={1}
+        title="选择背景图片"
+        confirmLabel="使用"
+        onSendAssets={(assets) => {
+          void handleCoverAssetsPicked(assets);
+        }}
+      />
     </>
   );
 }

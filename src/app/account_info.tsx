@@ -34,6 +34,7 @@ import SemanticIcon from '../components/ui/SemanticIcon';
 import AppleSpringModal from '../components/ui/AppleSpringModal';
 import { AccountInfoSkeleton } from '../components/ui/SkeletonPresets';
 import AvatarCropModal from '../components/profile/AvatarCropModal';
+import ChatMediaPickerSheet, { type PickedMediaAsset } from '../components/chat/ChatMediaPickerSheet';
 import { useSharedTypography } from '../components/ui/sharedTypography';
 import { getInitialChar, profileColors, profileType } from '../components/profile/profileDesign';
 
@@ -81,6 +82,7 @@ export default function AccountInfoScreen() {
   const [avatarToast, setAvatarToast] = useState<{ kind: 'uploading' | 'success' | 'error'; text: string } | null>(null);
   const avatarToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [coverSheetVisible, setCoverSheetVisible] = useState(false);
+  const [coverPickerVisible, setCoverPickerVisible] = useState(false);
 
   const flashAvatarToast = useCallback((kind: 'uploading' | 'success' | 'error', text: string, autoClearMs = 2000) => {
     if (avatarToastTimerRef.current) clearTimeout(avatarToastTimerRef.current);
@@ -460,23 +462,17 @@ export default function AccountInfoScreen() {
     setAvatarCropVisible(true);
   };
 
-  const handlePickCover = async () => {
+  const handlePickCover = () => {
     setCoverSheetVisible(false);
     if (!user?.id) return;
+    setCoverPickerVisible(true);
+  };
+
+  const handleCoverAssetsPicked = async (assets: PickedMediaAsset[]) => {
+    const picked = assets[0];
+    if (!picked?.uri || !user?.id) return;
     try {
-      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) {
-        Alert.alert('需要相册权限', '请在系统设置中允许访问相册以更换主页背景。');
-        return;
-      }
-      const res = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'],
-        allowsEditing: true,
-        aspect: [16, 9],
-        quality: 0.82,
-      });
-      if (res.canceled || !res.assets?.[0]?.uri) return;
-      const savedUri = persistPickedImage(res.assets[0].uri, 'profile_cover', user.id);
+      const savedUri = persistPickedImage(picked.uri, 'profile_cover', user.id);
       setLocalCoverUri(savedUri);
       await AsyncStorage.setItem(`@profile_cover_${user.id}`, savedUri);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -694,6 +690,19 @@ export default function AccountInfoScreen() {
         }}
         onFallbackSystemPicker={() => {
           void handlePickAvatarSystem();
+        }}
+      />
+
+      {/* 自制相册选择器：更换主页背景 */}
+      <ChatMediaPickerSheet
+        visible={coverPickerVisible}
+        onClose={() => setCoverPickerVisible(false)}
+        mediaTypes="photo"
+        maxSelection={1}
+        title="选择背景图片"
+        confirmLabel="使用"
+        onSendAssets={(assets) => {
+          void handleCoverAssetsPicked(assets);
         }}
       />
 

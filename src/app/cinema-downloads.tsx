@@ -21,6 +21,7 @@ import { cinemaHomeColors, cinemaHomeType } from '../components/cinema/cinemaHom
 import { getDeviceLayout } from '../components/ui/adaptiveLayout';
 import GlassSurface from '../components/ui/GlassSurface';
 import SemanticIcon from '../components/ui/SemanticIcon';
+import ChatMediaPickerSheet, { type PickedMediaAsset } from '../components/chat/ChatMediaPickerSheet';
 import { useSharedTypography } from '../components/ui/sharedTypography';
 import { haptic } from '../constants/haptics';
 import { useAppTheme } from '../context/ThemeContext';
@@ -48,11 +49,13 @@ export default function CinemaDownloadsScreen() {
     downloads,
     startDownload,
     importVideo,
+    importVideoFromUri,
     removeDownload,
     cancelDownload,
   } = useOfflineDownloads(user?.id ?? null);
 
   const [importing, setImporting] = useState<'library' | 'files' | null>(null);
+  const [videoPickerOpen, setVideoPickerOpen] = useState(false);
 
   const handlePlayLocal = (item: OfflineVideoItem) => {
     if (item.status !== 'completed') return;
@@ -67,9 +70,35 @@ export default function CinemaDownloadsScreen() {
   const handleImport = async (source: 'library' | 'files') => {
     if (importing) return;
     haptic.light();
+    if (source === 'library') {
+      setVideoPickerOpen(true);
+      return;
+    }
     setImporting(source);
     try {
       const item = await importVideo(source);
+      if (item) {
+        haptic.success();
+        handlePlayLocal(item);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '导入本地视频失败';
+      Alert.alert('无法导入视频', msg);
+    } finally {
+      setImporting(null);
+    }
+  };
+
+  const handlePickedLocalVideo = async (assets: PickedMediaAsset[]) => {
+    const picked = assets[0];
+    if (!picked?.uri || importing) return;
+    setImporting('library');
+    try {
+      const item = await importVideoFromUri({
+        uri: picked.uri,
+        fileName: picked.fileName,
+        durationSec: picked.duration,
+      });
       if (item) {
         haptic.success();
         handlePlayLocal(item);
@@ -411,6 +440,19 @@ export default function CinemaDownloadsScreen() {
         </GlassSurface>
         <View style={styles.headerRightSpacer} pointerEvents="none" />
       </View>
+
+      {/* 自制相册视频选择器：选取手机本地视频直接播放 */}
+      <ChatMediaPickerSheet
+        visible={videoPickerOpen}
+        onClose={() => setVideoPickerOpen(false)}
+        mediaTypes="video"
+        maxSelection={1}
+        title="选择本地视频"
+        confirmLabel="播放"
+        onSendAssets={(assets) => {
+          void handlePickedLocalVideo(assets);
+        }}
+      />
     </View>
   );
 }

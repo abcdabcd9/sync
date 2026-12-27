@@ -267,14 +267,13 @@ export default function AvatarCropModal({
               </Pressable>
             </View>
           ) : (
-            <>
               <FlatList
                 data={assets}
                 key={columns}
                 numColumns={columns}
                 keyExtractor={(item) => item.id}
                 columnWrapperStyle={{ gap: tileGap }}
-                contentContainerStyle={{ gap: tileGap, paddingBottom: 20 }}
+                contentContainerStyle={{ gap: tileGap, paddingBottom: Math.max(insets.bottom + 16, 24) }}
                 renderItem={({ item }) => {
                   const isSelected = selectedAsset?.id === item.id;
                   return (
@@ -307,30 +306,6 @@ export default function AvatarCropModal({
                   );
                 }}
               />
-              <View
-                style={[
-                  styles.pickFooter,
-                  {
-                    borderTopColor: palette.separator,
-                    paddingBottom: Math.max(insets.bottom + 8, 16),
-                  },
-                ]}
-              >
-                <Pressable
-                  onPress={() => {
-                    haptic.light();
-                    onClose();
-                    onFallbackSystemPicker();
-                  }}
-                  style={({ pressed }) => [styles.systemLink, pressed && styles.pressed]}
-                >
-                  <Ionicons name="folder-open-outline" size={16} color={palette.accent} />
-                  <Text style={[styles.systemLinkText, font('500'), { color: palette.accent }]}>
-                    打开系统相册
-                  </Text>
-                </Pressable>
-              </View>
-            </>
           )
         ) : (
           /* Figma `395:779` 裁剪头像预览 */

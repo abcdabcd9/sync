@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -12,7 +13,6 @@ import {
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as ImagePicker from 'expo-image-picker';
 import { File, Paths } from 'expo-file-system';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
@@ -25,6 +25,7 @@ import { haptic } from '../../constants/haptics';
 import SettingsPage from '../../components/settings/SettingsPage';
 import GlassSurface from '../../components/ui/GlassSurface';
 import SemanticIcon from '../../components/ui/SemanticIcon';
+import ChatMediaPickerSheet, { type PickedMediaAsset } from '../../components/chat/ChatMediaPickerSheet';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import { profileColors, profileType } from '../../components/profile/profileDesign';
 
@@ -77,6 +78,7 @@ export default function MomentsScreen() {
 
   const [posts, setPosts] = useState<LocalMomentPost[]>([]);
   const [composerOpen, setComposerOpen] = useState(false);
+  const [photoPickerOpen, setPhotoPickerOpen] = useState(false);
   const [draftText, setDraftText] = useState('');
   const [draftImages, setDraftImages] = useState<string[]>([]);
   const [draftVis, setDraftVis] = useState<MomentVisibility>(defaultVis);
@@ -106,27 +108,17 @@ export default function MomentsScreen() {
     [storageKey],
   );
 
-  const handlePickImages = async () => {
-    try {
-      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) {
-        Alert.alert('需要相册权限', '请在系统设置中允许访问相册以添加配图。');
-        return;
-      }
-      const res = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'],
-        allowsMultipleSelection: true,
-        selectionLimit: Math.max(1, 6 - draftImages.length),
-        quality: 0.78,
-      });
-      if (res.canceled || !res.assets?.length) return;
-      const uid = user?.id || 'guest';
-      const saved = res.assets.map((a) => persistLocalPhoto(a.uri, uid));
-      setDraftImages((prev) => [...prev, ...saved].slice(0, 6));
-      haptic.light();
-    } catch {
-      Alert.alert('选择图片失败', '请稍后重试。');
-    }
+  const handlePickImages = () => {
+    Keyboard.dismiss();
+    setPhotoPickerOpen(true);
+  };
+
+  const handlePickedMomentAssets = (assets: PickedMediaAsset[]) => {
+    if (!assets.length) return;
+    const uid = user?.id || 'guest';
+    const saved = assets.map((a) => persistLocalPhoto(a.uri, uid));
+    setDraftImages((prev) => [...prev, ...saved].slice(0, 6));
+    haptic.light();
   };
 
   const handlePublish = () => {
@@ -397,6 +389,16 @@ export default function MomentsScreen() {
               })}
             </View>
           </ScrollView>
+          <ChatMediaPickerSheet
+            inline
+            visible={photoPickerOpen}
+            onClose={() => setPhotoPickerOpen(false)}
+            mediaTypes="photo"
+            maxSelection={Math.max(1, 6 - draftImages.length)}
+            title="选择配图"
+            confirmLabel="添加"
+            onSendAssets={handlePickedMomentAssets}
+          />
         </KeyboardAvoidingView>
       </Modal>
     </SettingsPage>

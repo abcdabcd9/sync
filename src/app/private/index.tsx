@@ -12,7 +12,6 @@ import {
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as ImagePicker from 'expo-image-picker';
 import { File, Paths } from 'expo-file-system';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
@@ -24,6 +23,7 @@ import { haptic } from '../../constants/haptics';
 import SettingsPage from '../../components/settings/SettingsPage';
 import GlassSurface from '../../components/ui/GlassSurface';
 import SemanticIcon from '../../components/ui/SemanticIcon';
+import ChatMediaPickerSheet, { type PickedMediaAsset } from '../../components/chat/ChatMediaPickerSheet';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import { profileColors, profileType } from '../../components/profile/profileDesign';
 
@@ -80,6 +80,7 @@ export default function PrivateSpaceScreen() {
   const [noteTitle, setNoteTitle] = useState('');
   const [noteBody, setNoteBody] = useState('');
   const [previewPhoto, setPreviewPhoto] = useState<PrivatePhoto | null>(null);
+  const [photoPickerOpen, setPhotoPickerOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -168,32 +169,21 @@ export default function PrivateSpaceScreen() {
     ]);
   };
 
-  const handleImportPhotos = async () => {
-    try {
-      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) {
-        Alert.alert('需要相册权限', '请在系统设置中允许访问相册以导入照片。');
-        return;
-      }
-      const res = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'],
-        allowsMultipleSelection: true,
-        selectionLimit: 9,
-        quality: 0.85,
-      });
-      if (res.canceled || !res.assets?.length) return;
-      const uid = user?.id || 'guest';
-      const now = Date.now();
-      const added: PrivatePhoto[] = res.assets.map((a, idx) => ({
-        id: `pp_${now}_${idx}`,
-        uri: copyIntoPrivateVault(a.uri, uid),
-        addedAt: now,
-      }));
-      commitVault((prev) => ({ ...prev, photos: [...added, ...prev.photos] }));
-      haptic.success();
-    } catch {
-      Alert.alert('导入失败', '请稍后重试。');
-    }
+  const handleImportPhotos = () => {
+    setPhotoPickerOpen(true);
+  };
+
+  const handlePrivateAssetsPicked = (assets: PickedMediaAsset[]) => {
+    if (!assets.length) return;
+    const uid = user?.id || 'guest';
+    const now = Date.now();
+    const added: PrivatePhoto[] = assets.map((a, idx) => ({
+      id: `pp_${now}_${idx}`,
+      uri: copyIntoPrivateVault(a.uri, uid),
+      addedAt: now,
+    }));
+    commitVault((prev) => ({ ...prev, photos: [...added, ...prev.photos] }));
+    haptic.success();
   };
 
   const handleDeletePhoto = (photo: PrivatePhoto) => {
@@ -464,6 +454,16 @@ export default function PrivateSpaceScreen() {
           </View>
         </View>
       </Modal>
+      {/* 自制相册选择器：导入私密照片 */}
+      <ChatMediaPickerSheet
+        visible={photoPickerOpen}
+        onClose={() => setPhotoPickerOpen(false)}
+        mediaTypes="photo"
+        maxSelection={9}
+        title="导入私密照片"
+        confirmLabel="导入"
+        onSendAssets={handlePrivateAssetsPicked}
+      />
     </SettingsPage>
   );
 }

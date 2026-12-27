@@ -5,6 +5,7 @@ import {
   deleteOfflineDownload,
   getOfflineDownloadsSnapshot,
   importLocalVideo,
+  importLocalVideoFromUri,
   loadOfflineDownloads,
   startOfflineDownload,
   subscribeOfflineDownloads,
@@ -43,6 +44,16 @@ export function useOfflineDownloads(ownerId: string | null) {
     [ownerId],
   );
 
+  const importVideoFromUri = useCallback(
+    async (params: { uri: string; fileName?: string; durationSec?: number }) => {
+      if (!ownerId) {
+        throw new Error('请先登录后再导入本地视频');
+      }
+      return await importLocalVideoFromUri(ownerId, params);
+    },
+    [ownerId],
+  );
+
   const removeDownload = useCallback(
     async (id: string) => {
       if (!ownerId) return;
@@ -66,6 +77,7 @@ export function useOfflineDownloads(ownerId: string | null) {
     completedCount,
     startDownload,
     importVideo,
+    importVideoFromUri,
     removeDownload,
     cancelDownload,
   };

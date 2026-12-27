@@ -545,45 +545,19 @@ export async function deleteOfflineDownload(ownerId: string, id: string): Promis
 }
 
 /**
- * 从手机系统相册或系统「文件」App 导入本地视频，复制到应用离线目录后返回可直接播放的条目。
+ * 将已选取的本地视频 URI（如自制相册选择器）复制到应用离线目录并返回可直接播放的条目。
  */
-export async function importLocalVideo(
+export async function importLocalVideoFromUri(
   ownerId: string,
-  source: 'library' | 'files',
+  params: { uri: string; fileName?: string; durationSec?: number },
 ): Promise<OfflineVideoItem | null> {
   await loadOfflineDownloads(ownerId);
-  let pickedUri: string | null = null;
-  let pickedName = '本地视频';
-  let durationSec = 0;
-
-  if (source === 'library') {
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) {
-      throw new Error('需要相册访问权限才能选取本地视频');
-    }
-    const res = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['videos'],
-      allowsEditing: false,
-      quality: 1,
-    });
-    if (res.canceled || !res.assets?.[0]?.uri) return null;
-    const asset = res.assets[0];
-    pickedUri = asset.uri;
-    pickedName = asset.fileName?.replace(/\.[^.]+$/, '') || '相册视频';
-    if (typeof asset.duration === 'number' && asset.duration > 0) {
-      durationSec = asset.duration > 1000 ? asset.duration / 1000 : asset.duration;
-    }
-  } else {
-    const res = await File.pickFileAsync({
-      mimeTypes: ['video/*'],
-      multipleFiles: false,
-    });
-    if (res.canceled || !res.result) return null;
-    pickedUri = res.result.uri;
-    pickedName = res.result.name?.replace(/\.[^.]+$/, '') || '本地文件视频';
-  }
-
+  const pickedUri = params.uri?.trim();
   if (!pickedUri) return null;
+
+  const pickedName = params.fileName?.replace(/\.[^.]+$/, '') || '相册视频';
+  const rawDur = typeof params.durationSec === 'number' && Number.isFinite(params.durationSec) ? params.durationSec : 0;
+  const durationSec = rawDur > 10000 ? rawDur / 1000 : Math.max(0, rawDur);
 
   const id = `loc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const extMatch = /\.([a-z0-9]{2,5})(?:[?#]|$)/i.exec(pickedUri);
@@ -629,6 +603,53 @@ export async function importLocalVideo(
   emitChange();
   await persistOwnerList(ownerId);
   return item;
+}
+
+/**
+ * 从手机系统相册或系统「文件」App 导入本地视频，复制到应用离线目录后返回可直接播放的条目。
+ */
+export async function importLocalVideo(
+  ownerId: string,
+  source: 'library' | 'files',
+): Promise<OfflineVideoItem | null> {
+  await loadOfflineDownloads(ownerId);
+  let pickedUri: string | null = null;
+  let pickedName = '本地视频';
+  let durationSec = 0;
+
+  if (source === 'library') {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      throw new Error('需要相册访问权限才能选取本地视频');
+    }
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['videos'],
+      allowsEditing: false,
+      quality: 1,
+    });
+    if (res.canceled || !res.assets?.[0]?.uri) return null;
+    const asset = res.assets[0];
+    pickedUri = asset.uri;
+    pickedName = asset.fileName?.replace(/\.[^.]+$/, '') || '相册视频';
+    if (typeof asset.duration === 'number' && asset.duration > 0) {
+      durationSec = asset.duration > 1000 ? asset.duration / 1000 : asset.duration;
+    }
+  } else {
+    const res = await File.pickFileAsync({
+      mimeTypes: ['video/*'],
+      multipleFiles: false,
+    });
+    if (res.canceled || !res.result) return null;
+    pickedUri = res.result.uri;
+    pickedName = res.result.name?.replace(/\.[^.]+$/, '') || '本地文件视频';
+  }
+
+  if (!pickedUri) return null;
+  return await importLocalVideoFromUri(ownerId, {
+    uri: pickedUri,
+    fileName: pickedName,
+    durationSec,
+  });
 }
 
 function deriveDefaultTitle(url: string, pageUrl?: string | null): string {
