@@ -197,6 +197,7 @@ export function useSyncRoom(roomId: string | null): SyncRoomState {
       if (meta?.pageUrl) payload.pageUrl = meta.pageUrl;
       if (meta?.title) payload.title = meta.title;
       if (meta?.episodeLabel) payload.episodeLabel = meta.episodeLabel;
+      if (typeof meta?.playing === 'boolean') payload.playing = meta.playing;
       channelRef.current.send({
         type: 'broadcast',
         event: 'sync_command',

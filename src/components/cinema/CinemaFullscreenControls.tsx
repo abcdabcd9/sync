@@ -264,7 +264,7 @@ export default function CinemaFullscreenControls({
             scaleTo={0.86}
             accessibilityRole="button"
             accessibilityLabel="重新同步"
-            contentStyle={styles.pillIconBtn}
+            contentStyle={isNarrow ? styles.pillIconBtnNarrow : styles.pillIconBtn}
           >
             <SemanticIcon name="sync" size={20} color="#f5f5f7" />
           </SpringGlassPressable>
@@ -274,7 +274,7 @@ export default function CinemaFullscreenControls({
             accessibilityRole="button"
             accessibilityLabel="邀请好友"
             accessibilityState={{ expanded: invitePanelOpen }}
-            contentStyle={styles.pillIconBtn}
+            contentStyle={isNarrow ? styles.pillIconBtnNarrow : styles.pillIconBtn}
           >
             <SemanticIcon
               name="invitePerson"

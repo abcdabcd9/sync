@@ -99,7 +99,7 @@ export interface CinemaContextValue {
   isMinimized: boolean;
   setIsMinimized: (value: boolean) => void;
   partnerStatus: PartnerPresenceStatus;
-  emitCommand: (type: PlaybackCommandType, time?: number, url?: string | null) => void;
+  emitCommand: (type: PlaybackCommandType, time?: number, url?: string | null, meta?: SyncCommandMeta) => void;
   loadUrl: (url: string, pageUrl?: string | null, options?: LoadUrlOptions) => void;
   retryPlayback: () => void;
   closePlayer: () => Promise<void>;
@@ -167,6 +167,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   const [episodePageUrl, setEpisodePageUrl] = useState<string | null>(null);
   const [mediaPageUrl, setMediaPageUrl] = useState<string | null>(null);
   const [currentEpisodeIndex, setCurrentEpisodeIndex] = useState(-1);
+  const [remoteEpisodeLabel, setRemoteEpisodeLabel] = useState<string | null>(null);
   // 🔄 切集请求：{ url, index, nonce } —— 由 cinema 页监听并驱动隐藏 WebView 重新嗅探
   const [episodeSwitchRequest, setEpisodeSwitchRequest] = useState<EpisodeSwitchRequest | null>(null);
   // 🚀 首次抓取请求：{ url, nonce } —— 投屏后自动抓一次选集列表（不切集，只抓列表）
@@ -266,8 +267,10 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         pageUrl: meta?.pageUrl ?? episodePageUrlRef.current ?? null,
         title: meta?.title ?? customTitleRef.current ?? null,
         episodeLabel: meta?.episodeLabel ?? currentEpisodeLabelRef.current ?? null,
+        ...(typeof meta?.playing === 'boolean' ? { playing: meta.playing } : {}),
       };
-      rawEmitCommandRef.current(type, time, url ?? currentUrlRef.current, mergedMeta);
+      const targetUrl = type === 'SYNC_REQUEST' ? null : (url ?? currentUrlRef.current);
+      rawEmitCommandRef.current(type, time, targetUrl, mergedMeta);
     },
     [],
   );
@@ -308,7 +311,10 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       silenceTimer.current = null;
       isHandlingRemote.current = false;
       manualPauseRef.current = false;
-      if (next.status === 'loading') localSwitchLockUntilRef.current = Date.now() + 6000;
+      if (next.status === 'loading') {
+        localSwitchLockUntilRef.current = Date.now() + 6000;
+        setRemoteEpisodeLabel(null);
+      }
       stallStateRef.current.stuckSince = null;
       stallStateRef.current.nudged = false;
     }
@@ -357,7 +363,11 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   //      ② 用 ref 记录已广播过的房间状态，同一状态不重复广播。
   const lastPartnerBroadcastRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!partnerStatus.includes('已加入') || !currentUrlRef.current || !player) return;
+    if (!partnerStatus.includes('已加入')) {
+      lastPartnerBroadcastRef.current = null;
+      return;
+    }
+    if (!currentUrlRef.current || !player) return;
     if (lastPartnerBroadcastRef.current === partnerStatus) return;
     lastPartnerBroadcastRef.current = partnerStatus;
     const t = player.currentTime;
@@ -645,22 +655,49 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     isHandlingRemote.current = true;
     if (silenceTimer.current) clearTimeout(silenceTimer.current);
 
-    const { type, time, url, pageUrl: remotePageUrl, title: remoteTitle } = remoteCommand;
+    const {
+      type,
+      time,
+      url,
+      pageUrl: remotePageUrl,
+      title: remoteTitle,
+      episodeLabel: incomingEpisodeLabel,
+      playing: remotePlaying,
+    } = remoteCommand;
     const now = Date.now();
 
-    // 🛡️ 若本机刚刚主动发起切集/换源，忽略对方发来的旧集/过期指令，避免把主人拉回被共享人原集数同秒数
-    if (now < localSwitchLockUntilRef.current) {
+    // 🔄 被邀请方尚未加载视频时发起「请求同步」：已有片源的一方回推当前片源、剧名、集数、进度与播放态，绝不把房主拉回 00:00
+    if (type === 'SYNC_REQUEST') {
+      isHandlingRemote.current = false;
+      if (currentUrlRef.current && !isLocalMediaRef.current && player) {
+        const curPos =
+          typeof player.currentTime === 'number' && Number.isFinite(player.currentTime) && player.currentTime >= 0
+            ? player.currentTime
+            : 0;
+        emitCommandRef.current('FORCE_SYNC', curPos, currentUrlRef.current, {
+          pageUrl: episodePageUrlRef.current ?? null,
+          title: customTitleRef.current ?? null,
+          episodeLabel: currentEpisodeLabelRef.current ?? null,
+          playing: Boolean(player.playing),
+        });
+      }
+      return;
+    }
+
+    // 🛡️ 若本机刚刚主动发起切集/换源，忽略对方发来的旧集/过期自动指令，避免把主人拉回被共享人原集数同秒数；
+    //    但用户显式点击同步按钮发出的 FORCE_SYNC 始终放行。
+    if (now < localSwitchLockUntilRef.current && type !== 'FORCE_SYNC') {
       if (url && currentUrlRef.current && url !== currentUrlRef.current) {
         isHandlingRemote.current = false;
         return;
       }
-      if (!url && type !== 'FORCE_SYNC') {
+      if (!url) {
         isHandlingRemote.current = false;
         return;
       }
     }
 
-    // 🎬 双人同步元数据：同步对方的真实剧名与播放页地址，并自动触发抓取选集列表
+    // 🎬 双人同步元数据：同步对方的真实剧名、集数与播放页地址，并自动触发抓取选集列表
     const validRemotePage =
       typeof remotePageUrl === 'string' &&
       /^https?:\/\//i.test(remotePageUrl.trim())
@@ -670,16 +707,28 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       typeof remoteTitle === 'string' && remoteTitle.trim().length > 0
         ? remoteTitle.trim()
         : null;
+    const validRemoteEpisodeLabel =
+      typeof incomingEpisodeLabel === 'string' && incomingEpisodeLabel.trim().length > 0
+        ? incomingEpisodeLabel.trim()
+        : null;
+    const isSameUrl = Boolean(url && url === currentUrlRef.current);
     const applyRemoteMediaMeta = () => {
       if (validRemoteTitle && validRemoteTitle !== customTitleRef.current) {
         customTitleRef.current = validRemoteTitle;
         queueMicrotask(() => setCustomTitle(validRemoteTitle));
       }
+      if (validRemoteEpisodeLabel) {
+        queueMicrotask(() => setRemoteEpisodeLabel(validRemoteEpisodeLabel));
+      }
       if (validRemotePage && validRemotePage !== episodePageUrlRef.current) {
         episodePageUrlRef.current = validRemotePage;
         queueMicrotask(() => {
           setEpisodePageUrl(validRemotePage);
-          setMediaPageUrl(validRemotePage);
+          // 仅同源或无需换源时立即写入 mediaPageUrl；若即将 replaceAsync 换源，
+          // 等新源加载完成后再写入，既防旧集进度污染新集（P18-13），又确保被邀请人正常记录观看历史。
+          if (!url || isSameUrl) {
+            setMediaPageUrl(validRemotePage);
+          }
           setEpisodeListRequested(true);
           setEpisodeListRequest({ url: validRemotePage, nonce: Date.now() });
         });
@@ -694,43 +743,28 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       queueMicrotask(() => setIsPlaying(playing));
     };
 
-    if (url && url === currentUrlRef.current) {
+    const applySameSourceCommand = () => {
       if (!player) return;
       const safeTime = isNaN(time) ? 0 : time;
-      if (type === 'PLAY') {
-        if (!player.playing) { player.play(); applySyncPlayState(true); }
-      } else if (type === 'PAUSE') {
-        if (player.playing || (Platform.OS === 'ios' && isIOSRateTransitionActive(player))) {
-          if (Platform.OS === 'ios') cancelIOSRateTransition(player);
-          player.pause(); applySyncPlayState(false);
-        }
-      }
-      if (Math.abs(player.currentTime - safeTime) > SYNC_THRESHOLD) {
+      if (type === 'FORCE_SYNC') {
+        if (Platform.OS === 'ios') cancelIOSRateTransition(player);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
         setPlayerCurrentTime(player, safeTime);
         lastVideoTime.current = safeTime;
         seekLockTimer.current = now;
-      }
-      silenceTimer.current = setTimeout(() => { isHandlingRemote.current = false; }, 1200);
-      return;
-    }
-
-    if (url && url !== currentUrlRef.current) {
-      const generation = localLoadRef.current.generation + 1;
-      queueMicrotask(() => {
-        publishLocalLoad({ generation, status: 'idle', url: null });
-        setMediaPageUrl(null);
-      });
-      localLoadRef.current = { generation, status: 'idle', url: null };
-      isHandlingRemote.current = true;
-      // 🛡️ 防误重载：若播放器当前已加载的正是该源（例如影院页重新挂载后
-      //    收到自己/对方携带同一 URL 的指令），只做时间同步，绝不 replaceAsync，
-      //    否则视频会从头开始播放。
-      const loadedUri = readLoadedUri(player);
-      if (loadedUri && loadedUri === url) {
-        currentUrlRef.current = url;
-        queueMicrotask(() => setCurrentUrl(url));
-        if (!player) return;
-        const safeTime = isNaN(time) ? 0 : time;
+        if (typeof remotePlaying === 'boolean') {
+          if (remotePlaying) {
+            manualPauseRef.current = false;
+            if (!player.playing) { player.play(); applySyncPlayState(true); }
+          } else {
+            manualPauseRef.current = true;
+            if (player.playing || (Platform.OS === 'ios' && isIOSRateTransitionActive(player))) {
+              if (Platform.OS === 'ios') cancelIOSRateTransition(player);
+              player.pause(); applySyncPlayState(false);
+            }
+          }
+        }
+      } else {
         if (type === 'PLAY') {
           if (!player.playing) { player.play(); applySyncPlayState(true); }
         } else if (type === 'PAUSE') {
@@ -744,7 +778,35 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
           lastVideoTime.current = safeTime;
           seekLockTimer.current = now;
         }
-        silenceTimer.current = setTimeout(() => { isHandlingRemote.current = false; }, 1200);
+      }
+      silenceTimer.current = setTimeout(() => { isHandlingRemote.current = false; }, 1200);
+    };
+
+    if (url && url === currentUrlRef.current) {
+      applySameSourceCommand();
+      return;
+    }
+
+    if (url && url !== currentUrlRef.current) {
+      const generation = localLoadRef.current.generation + 1;
+      const resolvedRemotePage = validRemotePage || episodePageUrlRef.current || null;
+      queueMicrotask(() => {
+        publishLocalLoad({ generation, status: 'idle', url: null });
+        setMediaPageUrl(null);
+      });
+      localLoadRef.current = { generation, status: 'idle', url: null };
+      isHandlingRemote.current = true;
+      // 🛡️ 防误重载：若播放器当前已加载的正是该源（例如影院页重新挂载后
+      //    收到自己/对方携带同一 URL 的指令），只做时间同步，绝不 replaceAsync，
+      //    否则视频会从头开始播放。
+      const loadedUri = readLoadedUri(player);
+      if (loadedUri && loadedUri === url) {
+        currentUrlRef.current = url;
+        queueMicrotask(() => {
+          setCurrentUrl(url);
+          if (resolvedRemotePage) setMediaPageUrl(resolvedRemotePage);
+        });
+        applySameSourceCommand();
         return;
       }
 
@@ -757,7 +819,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         setIsLocalMedia(isLocalRemote);
       });
       // 🍎 附带 Referer / UA，绕过 iOS 原生播放器的防盗链 403；直接调用 replaceAsync 让原生取消旧挂起任务
-      const source = buildPlaybackSource(url, validRemotePage || episodePageUrlRef.current, Platform.OS);
+      const source = buildPlaybackSource(url, resolvedRemotePage, Platform.OS);
       void (async () => {
         if (localLoadRef.current.generation !== generation) return;
         try {
@@ -767,11 +829,26 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
           return;
         }
         if (localLoadRef.current.generation !== generation || handledRemoteCommandRef.current !== remoteCommand) return;
+        // 🎯 恢复 mediaPageUrl：新片源加载成功后解除切集过渡暂停态，让被邀请人也能完整记录观看历史
+        if (resolvedRemotePage) {
+          setMediaPageUrl(resolvedRemotePage);
+        }
         silenceTimer.current = setTimeout(() => {
           if (localLoadRef.current.generation !== generation) return;
           const safeTime = isNaN(time) ? 0 : time;
           setPlayerCurrentTime(player, safeTime);
-          if (type === 'PLAY') { player.play(); setIsPlaying(true); }
+          const shouldPlayAfterSync =
+            type === 'PLAY' ||
+            (type === 'FORCE_SYNC' && remotePlaying !== false);
+          if (shouldPlayAfterSync) {
+            manualPauseRef.current = false;
+            player.play();
+            setIsPlaying(true);
+          } else if (type === 'PAUSE' || (type === 'FORCE_SYNC' && remotePlaying === false)) {
+            manualPauseRef.current = true;
+            player.pause();
+            setIsPlaying(false);
+          }
           lastVideoTime.current = safeTime;
           isHandlingRemote.current = false;
           seekLockTimer.current = Date.now();
@@ -799,6 +876,15 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       if (Platform.OS === 'ios') cancelIOSRateTransition(player);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
       setPlayerCurrentTime(player, safeTime); lastVideoTime.current = safeTime; seekLockTimer.current = now;
+      if (typeof remotePlaying === 'boolean') {
+        if (remotePlaying) {
+          manualPauseRef.current = false;
+          if (!player.playing) { player.play(); applySyncPlayState(true); }
+        } else {
+          manualPauseRef.current = true;
+          if (player.playing) { player.pause(); applySyncPlayState(false); }
+        }
+      }
     } else if (type === 'AUTO_SYNC') {
       if (needsSync && !isSeekLocked) { setPlayerCurrentTime(player, safeTime); lastVideoTime.current = safeTime; seekLockTimer.current = now; }
     }
@@ -924,6 +1010,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     setEpisodeList([]);
     setEpisodePageUrl(null);
     setCurrentEpisodeIndex(-1);
+    setRemoteEpisodeLabel(null);
     setMediaPageUrl(null);
     setEpisodeSwitchRequest(null);
     setEpisodeListRequested(false);
@@ -1001,6 +1088,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     setEpisodeList([]);
     setEpisodePageUrl(null);
     setCurrentEpisodeIndex(-1);
+    setRemoteEpisodeLabel(null);
     setEpisodeSwitchRequest(null);
     setEpisodeListRequested(false);
     setEpisodeListRequest(null);
@@ -1049,7 +1137,10 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     } else if (episodePageUrlRef.current) {
       idx = list.findIndex((ep) => ep.url === episodePageUrlRef.current);
     }
-    if (idx >= 0) setCurrentEpisodeIndex(idx);
+    if (idx >= 0) {
+      setCurrentEpisodeIndex(idx);
+      setRemoteEpisodeLabel(null);
+    }
   }, []);
 
   // 📺 请求切换到指定集：优先命中预嗅探缓存秒切；未命中则驱动隐藏 WebView 嗅探
@@ -1061,6 +1152,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     // 提前上锁覆盖嗅探与换源空窗期，防止对方滞后的旧集指令把本机拉回原集数
     localSwitchLockUntilRef.current = Date.now() + 8000;
     setCurrentEpisodeIndex(index);
+    setRemoteEpisodeLabel(null);
     if (ep.url) {
       episodePageUrlRef.current = ep.url;
       setEpisodePageUrl(ep.url);
@@ -1094,11 +1186,12 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     setEpisodeList([]);
     setEpisodePageUrl(null);
     setCurrentEpisodeIndex(-1);
+    setRemoteEpisodeLabel(null);
     setMediaPageUrl(null);
     setEpisodeSwitchRequest(null);
   }, []);
 
-  const currentEpisodeLabel = resolveEpisodeLabel(episodeList, currentEpisodeIndex);
+  const currentEpisodeLabel = resolveEpisodeLabel(episodeList, currentEpisodeIndex) || remoteEpisodeLabel || '';
   useEffect(() => { currentEpisodeLabelRef.current = currentEpisodeLabel; }, [currentEpisodeLabel]);
 
   const value = useMemo<CinemaContextValue>(() => ({

@@ -2223,6 +2223,36 @@ export default function CinemaScreen() {
     setShowMoreMenu(false);
     setShowInput(true);
   };
+  const handleResync = () => {
+    if (isImmersive) showUI();
+    if (isLocalMedia) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      flashIndicator('本地离线视频不支持双人同步');
+      return;
+    }
+    if (!partnerJoined) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      flashIndicator('等待对方加入房间');
+      return;
+    }
+    if (!currentUrl) {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      emitCommand('SYNC_REQUEST', 0, null);
+      flashIndicator('已向对方请求同步当前进度');
+      return;
+    }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+    const pos =
+      typeof player?.currentTime === 'number' && Number.isFinite(player.currentTime) && player.currentTime >= 0
+        ? player.currentTime
+        : 0;
+    emitCommand('FORCE_SYNC', pos, currentUrl, {
+      playing: Boolean(player?.playing),
+      title: realShowTitle || undefined,
+    });
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    flashIndicator('已同步当前进度给对方');
+  };
   const handleDownloadOffline = !isLocalMedia && currentUrl
     ? () => {
         setShowMoreMenu(false);
@@ -2423,7 +2453,7 @@ export default function CinemaScreen() {
             onScrubPreview={previewScrub}
             onScrubEnd={commitSeek}
             onScrubCancel={cancelScrub}
-            onResync={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy); emitCommand('FORCE_SYNC', player?.currentTime || 0); Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); }}
+            onResync={handleResync}
             onSelectEpisode={switchEpisode}
             onOpenAllEpisodes={() => {
               Haptics.selectionAsync();
@@ -2511,7 +2541,7 @@ export default function CinemaScreen() {
               onScrubEnd={commitSeek}
               onScrubCancel={cancelScrub}
               onNextEpisode={switchNextEpisode}
-              onResync={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy); emitCommand('FORCE_SYNC', player?.currentTime || 0); }}
+              onResync={handleResync}
               onOpenDanmakuInput={openDanmakuInput}
               onSpeedPressIn={onSpeedPressIn}
               onSpeedPressOut={onFullscreenSpeedPressOut}

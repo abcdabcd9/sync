@@ -17,7 +17,7 @@
  */
 
 /** 播放控制指令类型（`useCinema` 实际 emit / 消费） */
-export type PlaybackCommandType = 'PLAY' | 'PAUSE' | 'FORCE_SYNC' | 'AUTO_SYNC' | 'SEEK';
+export type PlaybackCommandType = 'PLAY' | 'PAUSE' | 'FORCE_SYNC' | 'AUTO_SYNC' | 'SEEK' | 'SYNC_REQUEST';
 
 /**
  * `sync_command` 广播载荷。
@@ -33,6 +33,8 @@ export interface SyncCommandMeta {
   title?: string | null;
   /** 当前集数标签（如「第08集」） */
   episodeLabel?: string | null;
+  /** 发送方当前播放状态（供 FORCE_SYNC 同时校准播放 / 暂停与跨集自动起播） */
+  playing?: boolean;
 }
 
 export interface SyncCommandPayload extends SyncCommandMeta {
@@ -106,7 +108,7 @@ export interface SyncRoomState {
   partnerStatus: PartnerPresenceStatus;
   remoteCommand: SyncCommandPayload | null;
   /** `time` 默认 0、`url` 默认 null */
-  emitCommand: (type: PlaybackCommandType, time?: number, url?: string | null) => void;
+  emitCommand: (type: PlaybackCommandType, time?: number, url?: string | null, meta?: SyncCommandMeta) => void;
   danmakuList: DanmakuItem[];
   /** `color` 默认 '#FFFFFF' */
   emitDanmaku: (text: string, color?: string) => void;
