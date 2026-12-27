@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  ActivityIndicator,
   ScrollView,
   StyleSheet,
   Text,
@@ -20,6 +19,7 @@ import { haptic } from '../../constants/haptics';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
 import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
+import { CinemaHomeHistorySkeleton } from '../ui/SkeletonPresets';
 import SpringGlassPressable from '../ui/SpringGlassPressable';
 import { useSharedTypography } from '../ui/sharedTypography';
 import { cinemaHomePlaceholderAssets } from './cinemaHomeAssets';
@@ -361,12 +361,12 @@ export default function CinemaHomeView({
         </View>
 
         {status === 'loading' ? (
-          <View style={[styles.stateBox, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}>
-            <ActivityIndicator size="small" color={palette.accent} />
-            <Text style={[cinemaHomeType.cardSubtitle, font('400'), { color: palette.secondaryText }]}>
-              正在加载观看历史…
-            </Text>
-          </View>
+          <CinemaHomeHistorySkeleton
+            tileWidth={geometry.historyWidth}
+            gap={geometry.historyGap}
+            cardBg={palette.cardBg}
+            dark={dark}
+          />
         ) : status === 'error' ? (
           <View style={[styles.stateBox, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}>
             <Text style={[cinemaHomeType.cardSubtitle, font('400'), { color: palette.secondaryText }]}>

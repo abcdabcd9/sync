@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   Platform,
-  ActivityIndicator,
   FlatList,
   Modal,
   Pressable,
@@ -17,6 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
 import GlassSurface from '../ui/GlassSurface';
+import { MediaGridSkeleton } from '../ui/SkeletonPresets';
 import { useSharedTypography } from '../ui/sharedTypography';
 import { chatColors } from './chatDesign';
 
@@ -244,9 +244,7 @@ export default function ChatMediaPickerSheet({
           </View>
 
           {loading ? (
-            <View style={styles.center}>
-              <ActivityIndicator color={palette.accent} />
-            </View>
+            <MediaGridSkeleton columns={columns} rows={4} dark={isDark} />
           ) : permissionDenied || assets.length === 0 ? (
             <View style={styles.center}>
               <Ionicons name="images-outline" size={40} color={palette.mutedText} />

@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  ActivityIndicator,
   Image,
   ScrollView,
   StyleSheet,
@@ -13,6 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
+import Skeleton, { SkeletonCircle } from '../ui/Skeleton';
 import SpringGlassPressable from '../ui/SpringGlassPressable';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
 import { useSharedTypography } from '../ui/sharedTypography';
@@ -140,7 +140,7 @@ export default function ProfileMainView({
           contentStyle={[styles.avatarCircle, { backgroundColor: palette.avatarBg }]}
         >
           {loadingProfile ? (
-            <ActivityIndicator color={palette.avatarText} />
+            <SkeletonCircle size={76} dark={dark} />
           ) : avatarUrl ? (
             <Image source={{ uri: avatarUrl }} style={styles.avatarImg} />
           ) : (
@@ -167,24 +167,34 @@ export default function ProfileMainView({
 
       {/* 昵称 / Sync ID / 个人签名 */}
       <View style={styles.identityMeta}>
-        <Text
-          numberOfLines={1}
-          style={[profileType.nickname, font('700'), { color: palette.primaryText }]}
-        >
-          {nickname}
-        </Text>
-        <Text
-          numberOfLines={1}
-          style={[profileType.body, font('400'), styles.syncIdText, { color: palette.secondaryText }]}
-        >
-          {syncIdText}
-        </Text>
-        <Text
-          numberOfLines={2}
-          style={[profileType.body, font('400'), styles.bioText, { color: palette.secondaryText }]}
-        >
-          {bioText}
-        </Text>
+        {loadingProfile ? (
+          <>
+            <Skeleton width={128} height={24} radius={8} dark={dark} />
+            <Skeleton width={156} height={14} radius={6} dark={dark} style={styles.syncIdText} />
+            <Skeleton width="72%" height={14} radius={6} dark={dark} style={styles.bioText} />
+          </>
+        ) : (
+          <>
+            <Text
+              numberOfLines={1}
+              style={[profileType.nickname, font('700'), { color: palette.primaryText }]}
+            >
+              {nickname}
+            </Text>
+            <Text
+              numberOfLines={1}
+              style={[profileType.body, font('400'), styles.syncIdText, { color: palette.secondaryText }]}
+            >
+              {syncIdText}
+            </Text>
+            <Text
+              numberOfLines={2}
+              style={[profileType.body, font('400'), styles.bioText, { color: palette.secondaryText }]}
+            >
+              {bioText}
+            </Text>
+          </>
+        )}
       </View>
 
       {/* 三项统计胶囊（好友 / 观影记录 / 收藏） */}

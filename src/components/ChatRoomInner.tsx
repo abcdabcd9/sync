@@ -3,11 +3,12 @@ import type { LocalChatMessage } from '../hooks/chat/useChatMessages';
 import type { ChatActionMessage } from './ChatContextMenu';
 import type { ChatInputHandle } from './ChatInputBar';
 import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { View, Text, StyleSheet, FlatList, Keyboard, Modal, ActivityIndicator, Alert, Platform, Pressable } from 'react-native';
+import { View, Text, StyleSheet, FlatList, Keyboard, Modal, Alert, Platform, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import GlassSurface from './ui/GlassSurface';
 import SemanticIcon from './ui/SemanticIcon';
+import { ChatMessagesSkeleton } from './ui/SkeletonPresets';
 import SpringGlassPressable from './ui/SpringGlassPressable';
 import AppleSpringModal from './ui/AppleSpringModal';
 import { chatColors } from './chat/chatDesign';
@@ -687,7 +688,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   return (
     <View style={[styles.container, { backgroundColor: effectiveBg }]}>
       {(loading || isOwnerMismatch) ? (
-        <View style={styles.loadingContainer}><ActivityIndicator size="small" color={chatTheme.secondaryText} /></View>
+        <ChatMessagesSkeleton topPadding={headerTopOffset + 64} dark={isDark} />
       ) : (
         <View style={[styles.chatArea, { backgroundColor: effectiveBg }]}>
           <FlatList

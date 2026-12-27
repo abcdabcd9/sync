@@ -32,6 +32,7 @@ import {
 import SettingsPage, { Group, useSettingsSplit } from '../components/settings/SettingsPage';
 import SemanticIcon from '../components/ui/SemanticIcon';
 import AppleSpringModal from '../components/ui/AppleSpringModal';
+import { AccountInfoSkeleton } from '../components/ui/SkeletonPresets';
 import AvatarCropModal from '../components/profile/AvatarCropModal';
 import { useSharedTypography } from '../components/ui/sharedTypography';
 import { getInitialChar, profileColors, profileType } from '../components/profile/profileDesign';
@@ -506,9 +507,11 @@ export default function AccountInfoScreen() {
       onBack={() => router.back()}
     >
       {loadingProfile ? (
-        <View style={styles.loadingWrap}>
-          <ActivityIndicator color={palette.accent} />
-        </View>
+        <AccountInfoSkeleton
+          cardBg={palette.cardBg}
+          dividerColor={palette.separator}
+          dark={isDark}
+        />
       ) : (
         <>
           <View style={styles.heroWrap}>

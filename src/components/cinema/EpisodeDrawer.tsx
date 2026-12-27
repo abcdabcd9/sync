@@ -11,7 +11,7 @@ import {
 } from 'react-native';
 import EpisodeChip from '../ui/EpisodeChip';
 import GlassSurface from '../ui/GlassSurface';
-import SemanticIcon from '../ui/SemanticIcon';
+import { EpisodeGridSkeleton } from '../ui/SkeletonPresets';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
 import { glassControlColors } from '../ui/glassControls';
 import { useSharedTypography } from '../ui/sharedTypography';
@@ -169,12 +169,13 @@ export default function EpisodeDrawer({
           </View>
 
           {episodes.length === 0 ? (
-            <View style={styles.emptyBox}>
-              <SemanticIcon name="hourglass" size={24} color={palette.secondaryText} />
-              <Text style={[styles.emptyText, type('400'), { color: palette.secondaryText }]}>
-                正在获取选集…
-              </Text>
-            </View>
+            <EpisodeGridSkeleton
+              chipWidth={chipWidth}
+              chipHeight={chipHeight}
+              gap={chipGap}
+              count={columns * 3}
+              dark={dark}
+            />
           ) : (
             <ScrollView
               showsVerticalScrollIndicator={false}

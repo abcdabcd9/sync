@@ -1,7 +1,7 @@
 // --- START OF FILE src/app/bind_partner.tsx ---
 import type { FriendProfile } from '../hooks/chat/useChatList';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Platform, View, Text, StyleSheet, FlatList, Pressable, Alert, ActivityIndicator, Modal, ScrollView, useWindowDimensions } from 'react-native';
+import { Platform, View, Text, StyleSheet, FlatList, Pressable, Alert, Modal, ScrollView, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
@@ -17,6 +17,7 @@ import { sendPushNotification } from '../services/pushService';
 import FigmaSwitch from '../components/ui/FigmaSwitch';
 import GlassSurface from '../components/ui/GlassSurface';
 import SemanticIcon from '../components/ui/SemanticIcon';
+import { ConversationListSkeleton } from '../components/ui/SkeletonPresets';
 import { getDeviceLayout } from '../components/ui/adaptiveLayout';
 import { useSharedTypography } from '../components/ui/sharedTypography';
 import ChatAvatar from '../components/chat/ChatAvatar';
@@ -827,9 +828,15 @@ function BindPartnerContent({
         ListHeaderComponent={listHeader}
         ListEmptyComponent={
           loading ? (
-            <View style={styles.center}>
-              <ActivityIndicator color={palette.accent} />
-            </View>
+            <ConversationListSkeleton
+              count={5}
+              avatarSize={42}
+              showTime={false}
+              cardBg={palette.cardBg}
+              dividerColor={palette.separator}
+              horizontalPadding={16}
+              dark={isDark}
+            />
           ) : (
             <View style={[styles.emptyCard, { backgroundColor: palette.cardBg }]}>
               <SemanticIcon name="room" size={32} color={palette.mutedText} />

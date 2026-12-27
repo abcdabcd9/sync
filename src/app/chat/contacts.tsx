@@ -1,6 +1,6 @@
 import type { FriendProfile, FriendRelation, FriendRequestWithProfile } from '../../hooks/chat/useChatList';
 import React, { useCallback } from 'react';
-import { Platform, ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
@@ -13,6 +13,7 @@ import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors, chatType } from '../../components/chat/chatDesign';
 import GlassSurface from '../../components/ui/GlassSurface';
 import SemanticIcon from '../../components/ui/SemanticIcon';
+import { ConversationListSkeleton } from '../../components/ui/SkeletonPresets';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 
 /**
@@ -104,9 +105,14 @@ export default function ChatContactsScreen() {
       }
     >
       {loading ? (
-        <View style={styles.center}>
-          <ActivityIndicator color={palette.secondaryText} />
-        </View>
+        <ConversationListSkeleton
+          count={6}
+          avatarSize={46}
+          showTime={false}
+          dividerColor={palette.divider}
+          horizontalPadding={20}
+          dark={isDark}
+        />
       ) : (
         <View style={styles.body}>
           {requests.length > 0 && (

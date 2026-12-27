@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Platform, ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
+import Skeleton from '../../components/ui/Skeleton';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import { profileColors, profileType } from '../../components/profile/profileDesign';
 
@@ -155,7 +156,7 @@ export default function StorageSettingsScreen() {
             本地缓存总计
           </Text>
           {loading ? (
-            <ActivityIndicator color={palette.accent} />
+            <Skeleton width={76} height={18} radius={7} dark={isDark} />
           ) : (
             <Text style={[styles.totalValue, font('700'), { color: palette.accent }]}>
               {formatBytes(total)}

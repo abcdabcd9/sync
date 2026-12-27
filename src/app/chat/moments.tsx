@@ -1,7 +1,7 @@
 import type { MomentsParams } from '../../types/navigation';
 import type { MomentsRow } from '../../types/database';
 import React, { useCallback, useEffect, useState } from 'react';
-import { Platform, ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
@@ -10,6 +10,7 @@ import { haptic } from '../../constants/haptics';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors, chatType } from '../../components/chat/chatDesign';
 import SemanticIcon from '../../components/ui/SemanticIcon';
+import { MomentsFeedSkeleton } from '../../components/ui/SkeletonPresets';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 
 // params: id, nickname
@@ -132,9 +133,11 @@ export default function FriendMomentsScreen() {
 
       <View style={[styles.groupCard, { backgroundColor: palette.cardBg }]}>
         {loading ? (
-          <View style={styles.center}>
-            <ActivityIndicator color={palette.secondaryText} />
-          </View>
+          <MomentsFeedSkeleton
+            count={3}
+            dividerColor={palette.rowSeparator}
+            dark={isDark}
+          />
         ) : items.length === 0 ? (
           <View style={styles.empty}>
             <SemanticIcon name="photo" size={34} color={palette.mutedText} />

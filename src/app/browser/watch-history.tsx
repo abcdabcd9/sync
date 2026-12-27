@@ -27,6 +27,7 @@ import {
 import { cinemaHomePlaceholderAssets } from '../../components/cinema/cinemaHomeAssets';
 import EmptyState from '../../components/ui/EmptyState';
 import SemanticIcon from '../../components/ui/SemanticIcon';
+import { WatchHistoryListSkeleton } from '../../components/ui/SkeletonPresets';
 import BrowserPageFrame from '../../components/browser/BrowserPageFrame';
 import BrowserRecordList, {
   BrowserRecordRow, groupBrowserRecordsByDate,
@@ -47,7 +48,7 @@ export default function WatchHistoryScreen() {
   const colors = browserChromeColors[isDark ? 'dark' : 'light'];
   const { origin } = useLocalSearchParams<{ origin?: string }>();
   const { user, authEpoch } = useAuth()!; // The browser routes have an AuthProvider.
-  const { watchList, deleteWatchRecord, clearWatchHistory } = useWatchHistory(
+  const { watchList, loadStatus: watchStatus, deleteWatchRecord, clearWatchHistory } = useWatchHistory(
     user?.id ?? null,
     authEpoch
   );
@@ -124,6 +125,14 @@ export default function WatchHistoryScreen() {
       onClear={handleClear}
       clearDisabled={watchList.length === 0}
     >
+      {watchStatus === 'loading' ? (
+        <WatchHistoryListSkeleton
+          count={5}
+          cardBg={colors.card}
+          dividerColor={colors.divider}
+          dark={isDark}
+        />
+      ) : (
       <BrowserRecordList
         colors={colors}
         sections={groupBrowserRecordsByDate(watchList, (item) => item.lastWatchedAt)}
@@ -182,6 +191,7 @@ export default function WatchHistoryScreen() {
           );
         }}
       />
+      )}
     </BrowserPageFrame>
   );
 }

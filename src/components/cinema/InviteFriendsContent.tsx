@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  ActivityIndicator,
   Platform,
   Pressable,
   ScrollView,
@@ -12,6 +11,7 @@ import {
 import GlassSurface from '../ui/GlassSurface';
 import InviteFriendRow from '../ui/InviteFriendRow';
 import SemanticIcon from '../ui/SemanticIcon';
+import { ConversationListSkeleton } from '../ui/SkeletonPresets';
 import { glassControlColors, glassControlType, typeStyle } from '../ui/glassControls';
 import { useSharedTypography } from '../ui/sharedTypography';
 
@@ -131,9 +131,15 @@ export default function InviteFriendsContent({
       </Text>
 
       {loading ? (
-        <View style={styles.centerState}>
-          <ActivityIndicator size="small" color={dark ? '#409cff' : '#007aff'} />
-        </View>
+        <ConversationListSkeleton
+          count={fullscreen ? 3 : 4}
+          avatarSize={fullscreen ? 36 : 42}
+          showTime={false}
+          cardBg={listBg}
+          dividerColor={dark ? 'rgba(255,255,255,0.08)' : 'rgba(23,23,26,0.06)'}
+          horizontalPadding={14}
+          dark={dark}
+        />
       ) : friends.length === 0 ? (
         <View style={[styles.emptyCard, { backgroundColor: listBg }]}>
           <Text style={[styles.emptyText, type('400'), { color: palette.secondaryText }]}>

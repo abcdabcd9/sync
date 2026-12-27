@@ -1,7 +1,7 @@
 import React, { type ComponentRef, type RefObject } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import type { EpisodeItem } from '../../types/cinema';
-import SemanticIcon from '../ui/SemanticIcon';
+import { EpisodeGridSkeleton } from '../ui/SkeletonPresets';
 import { useSharedTypography } from '../ui/sharedTypography';
 import { formatEpisodeChipLabel } from './EpisodeDrawer';
 import { fullscreenPanelRect } from './cinemaFullscreenDesign';
@@ -73,10 +73,13 @@ export default function FullscreenEpisodesPopover({
       </View>
 
       {episodes.length === 0 ? (
-        <View style={styles.emptyBox}>
-          <SemanticIcon name="hourglass" size={22} color="#c7c7cc" />
-          <Text style={[styles.emptyText, type('400')]}>正在获取选集…</Text>
-        </View>
+        <EpisodeGridSkeleton
+          chipWidth={chipWidth}
+          chipHeight={36}
+          gap={GAP}
+          count={COLUMNS * 3}
+          dark
+        />
       ) : (
         <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.grid}>
           {episodes.map((ep, index) => {

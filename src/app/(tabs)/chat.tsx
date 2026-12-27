@@ -2,7 +2,6 @@ import type { GestureResponderEvent } from 'react-native';
 import type { FriendProfile } from '../../hooks/chat/useChatList';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   Modal,
   Platform,
@@ -28,6 +27,7 @@ import ConversationRow from '../../components/chat/ConversationRow';
 import ChatRoomInner from '../../components/ChatRoomInner';
 import GlassSurface from '../../components/ui/GlassSurface';
 import SemanticIcon from '../../components/ui/SemanticIcon';
+import { ConversationListSkeleton } from '../../components/ui/SkeletonPresets';
 import { getDeviceLayout } from '../../components/ui/adaptiveLayout';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import { chatColors, chatType, getChatLayoutGeometry } from '../../components/chat/chatDesign';
@@ -260,8 +260,29 @@ export default function ChatMainScreen() {
       ]}
     >
       {loading || isOwnerMismatch ? (
-        <View style={[styles.center, { paddingTop: topPad + 56 }]}>
-          <ActivityIndicator color={palette.secondaryText} />
+        <View style={styles.flex}>
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={{ paddingTop: topPad, paddingBottom: bottomPad }}
+          >
+            <View
+              style={[
+                styles.header,
+                { paddingLeft: headerPaddingLeft, paddingRight: headerPaddingRight + 52 },
+              ]}
+            >
+              <Text style={[chatType.pageTitle, font('700'), { color: palette.primaryText }]}>
+                聊天
+              </Text>
+            </View>
+            <ConversationListSkeleton
+              count={6}
+              avatarSize={52}
+              horizontalPadding={headerPaddingLeft}
+              dividerColor={palette.divider}
+              dark={isDark}
+            />
+          </ScrollView>
         </View>
       ) : (
         <View style={styles.flex}>

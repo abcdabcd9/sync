@@ -10,6 +10,7 @@ import { resolveAddress, withTimeout } from '../../utils/location';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
+import { LocationCardSkeleton } from '../../components/ui/SkeletonPresets';
 
 // params: targetId, targetName
 // 发送位置（L3 独立页）：定位 → 确认 → 回传坐标给聊天室发送
@@ -177,12 +178,7 @@ export default function ChatLocationScreen() {
       <GroupTitle>当前位置</GroupTitle>
       <Group>
         <View style={styles.card}>
-          {status === 'loading' && (
-            <View style={styles.center}>
-              <ActivityIndicator color={palette.primary} />
-              <Text style={[styles.hint, { color: palette.textSecondary }]}>正在获取位置...</Text>
-            </View>
-          )}
+          {status === 'loading' && <LocationCardSkeleton />}
 
           {status === 'ready' && coords && (
             <>

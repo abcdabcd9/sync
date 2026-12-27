@@ -11,6 +11,7 @@ import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors, chatType } from '../../components/chat/chatDesign';
 import GlassSurface from '../../components/ui/GlassSurface';
 import SemanticIcon from '../../components/ui/SemanticIcon';
+import { SearchResultsSkeleton } from '../../components/ui/SkeletonPresets';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 
 /**
@@ -84,9 +85,11 @@ export default function ChatSearchScreen() {
 
       <View style={[styles.card, { backgroundColor: palette.cardBg }]}>
         {searching ? (
-          <Text style={[chatType.rowSubtitle, font('400'), styles.emptyText, { color: palette.secondaryText }]}>
-            搜索中…
-          </Text>
+          <SearchResultsSkeleton
+            count={4}
+            dividerColor={palette.rowSeparator}
+            dark={isDark}
+          />
         ) : searched && results.length === 0 ? (
           <Text style={[chatType.rowSubtitle, font('400'), styles.emptyText, { color: palette.secondaryText }]}>
             没有找到相关记录

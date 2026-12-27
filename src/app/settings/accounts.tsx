@@ -9,6 +9,7 @@ import { useAccountSwitcher } from '../../hooks/useAccountSwitcher';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
 import SemanticIcon from '../../components/ui/SemanticIcon';
+import { SettingsGroupSkeleton } from '../../components/ui/SkeletonPresets';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import { getInitialChar, profileColors, profileType } from '../../components/profile/profileDesign';
 
@@ -141,12 +142,12 @@ export default function AccountsSettingsScreen() {
 
       {isLoading ? (
         <Group>
-          <View style={styles.loadingRow}>
-            <ActivityIndicator color={palette.accent} />
-            <Text style={[profileType.body, font('400'), { color: palette.secondaryText }]}>
-              正在读取本机账号…
-            </Text>
-          </View>
+          <SettingsGroupSkeleton
+            rows={2}
+            withAvatar
+            dividerColor={palette.separator}
+            dark={isDark}
+          />
         </Group>
       ) : accounts.length === 0 ? (
         <Group>
