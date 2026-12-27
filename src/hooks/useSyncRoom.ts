@@ -7,6 +7,7 @@ import { useOwnerKey } from './useOwnerKey';
 import type {
   DanmakuPayload,
   PlaybackCommandType,
+  SyncCommandMeta,
   SyncCommandPayload,
   SyncRoomState,
 } from '../types/cinema';
@@ -185,12 +186,21 @@ export function useSyncRoom(roomId: string | null): SyncRoomState {
     // 🆔 C2：ownerKey 纳入依赖 —— 切号时强制重建 channel，旧 channel 回调失效
   }, [roomId, deviceId, ownerKey, isOwnerKeyCurrent]);
 
-  const emitCommand = (type: PlaybackCommandType, time: number = 0, url: string | null = null): void => {
+  const emitCommand = (
+    type: PlaybackCommandType,
+    time: number = 0,
+    url: string | null = null,
+    meta?: SyncCommandMeta,
+  ): void => {
     if (channelRef.current && deviceId) {
+      const payload: SyncCommandPayload = { senderId: deviceId, type, time, url };
+      if (meta?.pageUrl) payload.pageUrl = meta.pageUrl;
+      if (meta?.title) payload.title = meta.title;
+      if (meta?.episodeLabel) payload.episodeLabel = meta.episodeLabel;
       channelRef.current.send({
         type: 'broadcast',
         event: 'sync_command',
-        payload: { senderId: deviceId, type, time, url },
+        payload,
       });
     }
   };

@@ -26,7 +26,16 @@ export type PlaybackCommandType = 'PLAY' | 'PAUSE' | 'FORCE_SYNC' | 'AUTO_SYNC' 
  *   `{ senderId: deviceId, type, time, url }`
  * 其中 `time` 默认 0、`url` 默认 null。
  */
-export interface SyncCommandPayload {
+export interface SyncCommandMeta {
+  /** 当前剧集播放页地址（供对方自动显示剧名并抓取选集列表） */
+  pageUrl?: string | null;
+  /** 当前影片/剧集真实名称 */
+  title?: string | null;
+  /** 当前集数标签（如「第08集」） */
+  episodeLabel?: string | null;
+}
+
+export interface SyncCommandPayload extends SyncCommandMeta {
   senderId: string;
   type: PlaybackCommandType;
   /** 播放进度（秒） */
