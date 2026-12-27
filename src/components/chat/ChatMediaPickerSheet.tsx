@@ -17,6 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
 import GlassSurface from '../ui/GlassSurface';
+import { SkeletonCrossfade } from '../ui/Skeleton';
 import { MediaGridSkeleton } from '../ui/SkeletonPresets';
 import { useSharedTypography } from '../ui/sharedTypography';
 import { chatColors } from './chatDesign';
@@ -85,7 +86,8 @@ export default function ChatMediaPickerSheet({
   const { width, height } = useWindowDimensions();
 
   const [expanded, setExpanded] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(visible);
+  const [prevVisible, setPrevVisible] = useState(visible);
   const [assets, setAssets] = useState<MediaLibrary.Asset[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [permissionDenied, setPermissionDenied] = useState(false);
@@ -93,6 +95,17 @@ export default function ChatMediaPickerSheet({
   const endCursorRef = useRef<string | undefined>(undefined);
   const hasNextPageRef = useRef(false);
   const loadingMoreRef = useRef(false);
+
+  // 首帧同步重置加载态，杜绝打开抽屉第 0 帧闪现「相册暂无照片」后再切骨架屏的双重跳动
+  if (visible !== prevVisible) {
+    setPrevVisible(visible);
+    if (visible) {
+      setExpanded(false);
+      setSelectedIds([]);
+      setPermissionDenied(false);
+      setLoading(true);
+    }
+  }
 
   const columns = width >= 768 ? 5 : 4;
   const tileGap = 3;
@@ -115,13 +128,6 @@ export default function ChatMediaPickerSheet({
     endCursorRef.current = undefined;
     hasNextPageRef.current = false;
     loadingMoreRef.current = false;
-
-    const initTimer = setTimeout(() => {
-      setExpanded(false);
-      setSelectedIds([]);
-      setPermissionDenied(false);
-      setLoading(true);
-    }, 0);
 
     (async () => {
       try {
@@ -155,7 +161,6 @@ export default function ChatMediaPickerSheet({
 
     return () => {
       cancelled = true;
-      clearTimeout(initTimer);
     };
   }, [visible, mediaTypes]);
 
@@ -321,90 +326,100 @@ export default function ChatMediaPickerSheet({
           </Pressable>
         </View>
 
-        {loading ? (
-          <MediaGridSkeleton columns={columns} rows={4} dark={isDark} />
-        ) : permissionDenied || assets.length === 0 ? (
-          <View style={styles.center}>
-            <Ionicons name="images-outline" size={40} color={palette.mutedText} />
-            <Text style={[styles.emptyTitle, font('500'), { color: palette.primaryText }]}>
-              {permissionDenied ? '未获得相册访问权限' : emptyText}
-            </Text>
-            {permissionDenied ? (
-              <Pressable
-                onPress={() => {
-                  haptic.light();
-                  if (onFallbackSystemPicker) {
-                    onClose();
-                    onFallbackSystemPicker();
-                  } else {
-                    void Linking.openSettings();
-                  }
-                }}
-                style={({ pressed }) => [pressed && styles.pressed]}
-              >
-                <GlassSurface dark={isDark} radius={22} style={styles.fallbackBtn}>
-                  <Text style={[styles.fallbackText, font('600'), { color: palette.accent }]}>
-                    {onFallbackSystemPicker ? '前往授权或选择' : '前往系统设置开启权限'}
-                  </Text>
-                </GlassSurface>
-              </Pressable>
-            ) : null}
-          </View>
-        ) : (
-          <FlatList
-            data={assets}
-            key={columns}
-            numColumns={columns}
-            keyExtractor={(item) => item.id}
-            columnWrapperStyle={{ gap: tileGap }}
-            contentContainerStyle={{ gap: tileGap, paddingBottom: 16 }}
-            showsVerticalScrollIndicator={false}
-            onEndReached={handleLoadMore}
-            onEndReachedThreshold={0.4}
-            renderItem={({ item }) => {
-              const selIdx = selectedIds.indexOf(item.id);
-              const isSelected = selIdx >= 0;
-              const isVideo = item.mediaType === 'video';
-              return (
+        <SkeletonCrossfade
+          loading={loading}
+          delayMs={0}
+          fadeMs={180}
+          style={styles.bodyFlex}
+          skeleton={<MediaGridSkeleton columns={columns} rows={4} dark={isDark} />}
+        >
+          {permissionDenied || assets.length === 0 ? (
+            <View style={styles.center}>
+              <Ionicons name="images-outline" size={40} color={palette.mutedText} />
+              <Text style={[styles.emptyTitle, font('500'), { color: palette.primaryText }]}>
+                {permissionDenied ? '未获得相册访问权限' : emptyText}
+              </Text>
+              {permissionDenied ? (
                 <Pressable
-                  onPress={() => toggleSelect(item.id)}
-                  style={[styles.tile, { width: tileSize, height: tileSize }]}
+                  onPress={() => {
+                    haptic.light();
+                    if (onFallbackSystemPicker) {
+                      onClose();
+                      onFallbackSystemPicker();
+                    } else {
+                      void Linking.openSettings();
+                    }
+                  }}
+                  style={({ pressed }) => [pressed && styles.pressed]}
                 >
-                  <Image
-                    source={{ uri: item.uri }}
-                    contentFit="cover"
-                    style={StyleSheet.absoluteFill}
-                  />
-                  {isSelected && <View style={styles.selectedScrim} />}
-                  <View
-                    style={[
-                      styles.badge,
-                      isSelected
-                        ? { backgroundColor: palette.accent, borderColor: '#ffffff' }
-                        : styles.badgeUnselected,
-                    ]}
-                  >
-                    {isSelected ? (
-                      isSingle ? (
-                        <Ionicons name="checkmark" size={14} color="#ffffff" />
-                      ) : (
-                        <Text style={[styles.badgeText, font('700')]}>{selIdx + 1}</Text>
-                      )
-                    ) : null}
-                  </View>
-                  {isVideo && (
-                    <View style={styles.videoTag}>
-                      <Ionicons name="play" size={10} color="#ffffff" />
-                      <Text style={[styles.videoTagText, font('500')]}>
-                        {formatVideoDuration(item.duration)}
-                      </Text>
-                    </View>
-                  )}
+                  <GlassSurface dark={isDark} radius={22} style={styles.fallbackBtn}>
+                    <Text style={[styles.fallbackText, font('600'), { color: palette.accent }]}>
+                      {onFallbackSystemPicker ? '前往授权或选择' : '前往系统设置开启权限'}
+                    </Text>
+                  </GlassSurface>
                 </Pressable>
-              );
-            }}
-          />
-        )}
+              ) : null}
+            </View>
+          ) : (
+            <FlatList
+              data={assets}
+              key={columns}
+              numColumns={columns}
+              keyExtractor={(item) => item.id}
+              initialNumToRender={16}
+              maxToRenderPerBatch={12}
+              windowSize={5}
+              removeClippedSubviews={Platform.OS === 'android'}
+              columnWrapperStyle={{ gap: tileGap }}
+              contentContainerStyle={{ gap: tileGap, paddingBottom: 16 }}
+              showsVerticalScrollIndicator={false}
+              onEndReached={handleLoadMore}
+              onEndReachedThreshold={0.4}
+              renderItem={({ item }) => {
+                const selIdx = selectedIds.indexOf(item.id);
+                const isSelected = selIdx >= 0;
+                const isVideo = item.mediaType === 'video';
+                return (
+                  <Pressable
+                    onPress={() => toggleSelect(item.id)}
+                    style={[styles.tile, { width: tileSize, height: tileSize }]}
+                  >
+                    <Image
+                      source={{ uri: item.uri }}
+                      contentFit="cover"
+                      style={StyleSheet.absoluteFill}
+                    />
+                    {isSelected && <View style={styles.selectedScrim} />}
+                    <View
+                      style={[
+                        styles.badge,
+                        isSelected
+                          ? { backgroundColor: palette.accent, borderColor: '#ffffff' }
+                          : styles.badgeUnselected,
+                      ]}
+                    >
+                      {isSelected ? (
+                        isSingle ? (
+                          <Ionicons name="checkmark" size={14} color="#ffffff" />
+                        ) : (
+                          <Text style={[styles.badgeText, font('700')]}>{selIdx + 1}</Text>
+                        )
+                      ) : null}
+                    </View>
+                    {isVideo && (
+                      <View style={styles.videoTag}>
+                        <Ionicons name="play" size={10} color="#ffffff" />
+                        <Text style={[styles.videoTagText, font('500')]}>
+                          {formatVideoDuration(item.duration)}
+                        </Text>
+                      </View>
+                    )}
+                  </Pressable>
+                );
+              }}
+            />
+          )}
+        </SkeletonCrossfade>
       </View>
     </View>
   );
@@ -429,6 +444,7 @@ const styles = StyleSheet.create({
     zIndex: 100,
   },
   dismissArea: { flex: 1 },
+  bodyFlex: { flex: 1 },
   sheet: {
     overflow: 'hidden',
   },

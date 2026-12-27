@@ -27,6 +27,7 @@ import ConversationRow from '../../components/chat/ConversationRow';
 import ChatRoomInner from '../../components/ChatRoomInner';
 import GlassSurface from '../../components/ui/GlassSurface';
 import SemanticIcon from '../../components/ui/SemanticIcon';
+import { SkeletonCrossfade } from '../../components/ui/Skeleton';
 import { ConversationListSkeleton } from '../../components/ui/SkeletonPresets';
 import { getDeviceLayout } from '../../components/ui/adaptiveLayout';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
@@ -259,47 +260,35 @@ export default function ChatMainScreen() {
         },
       ]}
     >
-      {loading || isOwnerMismatch ? (
-        <View style={styles.flex}>
-          <ScrollView
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={{ paddingTop: topPad, paddingBottom: bottomPad }}
+      <View style={styles.flex}>
+        <ScrollView
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={{ paddingTop: topPad, paddingBottom: bottomPad }}
+        >
+          <View
+            style={[
+              styles.header,
+              { paddingLeft: headerPaddingLeft, paddingRight: headerPaddingRight + 52 },
+            ]}
           >
-            <View
-              style={[
-                styles.header,
-                { paddingLeft: headerPaddingLeft, paddingRight: headerPaddingRight + 52 },
-              ]}
-            >
-              <Text style={[chatType.pageTitle, font('700'), { color: palette.primaryText }]}>
-                聊天
-              </Text>
-            </View>
-            <ConversationListSkeleton
-              count={6}
-              avatarSize={52}
-              horizontalPadding={headerPaddingLeft}
-              dividerColor={palette.divider}
-              dark={isDark}
-            />
-          </ScrollView>
-        </View>
-      ) : (
-        <View style={styles.flex}>
-          <ScrollView
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={{ paddingTop: topPad, paddingBottom: bottomPad }}
+            <Text style={[chatType.pageTitle, font('700'), { color: palette.primaryText }]}>
+              聊天
+            </Text>
+          </View>
+          <SkeletonCrossfade
+            loading={loading || isOwnerMismatch}
+            delayMs={100}
+            fadeMs={180}
+            skeleton={
+              <ConversationListSkeleton
+                count={6}
+                avatarSize={52}
+                horizontalPadding={headerPaddingLeft}
+                dividerColor={palette.divider}
+                dark={isDark}
+              />
+            }
           >
-            <View
-              style={[
-                styles.header,
-                { paddingLeft: headerPaddingLeft, paddingRight: headerPaddingRight + 52 },
-              ]}
-            >
-              <Text style={[chatType.pageTitle, font('700'), { color: palette.primaryText }]}>
-                聊天
-              </Text>
-            </View>
             {visibleConversations.length === 0 ? (
               <View style={styles.emptyBox}>
                 <SemanticIcon name="chatBubbles" size={48} color={palette.mutedText} />
@@ -329,9 +318,9 @@ export default function ChatMainScreen() {
                 );
               })
             )}
-          </ScrollView>
-        </View>
-      )}
+          </SkeletonCrossfade>
+        </ScrollView>
+      </View>
 
       {/* 右上悬浮 Liquid Glass「+」圆钮：上滑会话列表时内容自然穿透到玻璃按钮后方 */}
       <View

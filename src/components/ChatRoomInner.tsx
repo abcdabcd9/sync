@@ -8,6 +8,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import GlassSurface from './ui/GlassSurface';
 import SemanticIcon from './ui/SemanticIcon';
+import { SkeletonCrossfade } from './ui/Skeleton';
 import { ChatMessagesSkeleton } from './ui/SkeletonPresets';
 import SpringGlassPressable from './ui/SpringGlassPressable';
 import AppleSpringModal from './ui/AppleSpringModal';
@@ -687,9 +688,13 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
 
   return (
     <View style={[styles.container, { backgroundColor: effectiveBg }]}>
-      {(loading || isOwnerMismatch) ? (
-        <ChatMessagesSkeleton topPadding={headerTopOffset + 64} dark={isDark} />
-      ) : (
+      <SkeletonCrossfade
+        loading={loading || isOwnerMismatch}
+        delayMs={90}
+        fadeMs={180}
+        style={styles.chatArea}
+        skeleton={<ChatMessagesSkeleton topPadding={headerTopOffset + 64} dark={isDark} />}
+      >
         <View style={[styles.chatArea, { backgroundColor: effectiveBg }]}>
           <FlatList
             ref={flatListRef} data={messages} keyExtractor={(item) => item.id}
@@ -752,7 +757,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
             onBottomInsetChange={setBottomInputInset}
           />
         </View>
-      )}
+      </SkeletonCrossfade>
 
       {/* 顶部悬浮 Liquid Glass 导航栏：叠放于消息流之上，上滑时消息自然穿透到玻璃胶囊后方 */}
       <View style={[styles.header, { top: headerTopOffset }]} pointerEvents="box-none">

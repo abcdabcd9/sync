@@ -13,6 +13,7 @@ import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors, chatType } from '../../components/chat/chatDesign';
 import GlassSurface from '../../components/ui/GlassSurface';
 import SemanticIcon from '../../components/ui/SemanticIcon';
+import { SkeletonCrossfade } from '../../components/ui/Skeleton';
 import { ConversationListSkeleton } from '../../components/ui/SkeletonPresets';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 
@@ -104,16 +105,21 @@ export default function ChatContactsScreen() {
         </Pressable>
       }
     >
-      {loading ? (
-        <ConversationListSkeleton
-          count={6}
-          avatarSize={46}
-          showTime={false}
-          dividerColor={palette.divider}
-          horizontalPadding={20}
-          dark={isDark}
-        />
-      ) : (
+      <SkeletonCrossfade
+        loading={loading}
+        delayMs={90}
+        fadeMs={180}
+        skeleton={
+          <ConversationListSkeleton
+            count={6}
+            avatarSize={46}
+            showTime={false}
+            dividerColor={palette.divider}
+            horizontalPadding={20}
+            dark={isDark}
+          />
+        }
+      >
         <View style={styles.body}>
           {requests.length > 0 && (
             <View style={styles.section}>
@@ -243,7 +249,7 @@ export default function ChatContactsScreen() {
             )}
           </View>
         </View>
-      )}
+      </SkeletonCrossfade>
     </ChatSubPageFrame>
   );
 }

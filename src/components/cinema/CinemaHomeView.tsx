@@ -19,6 +19,7 @@ import { haptic } from '../../constants/haptics';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
 import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
+import { SkeletonCrossfade } from '../ui/Skeleton';
 import { CinemaHomeHistorySkeleton } from '../ui/SkeletonPresets';
 import SpringGlassPressable from '../ui/SpringGlassPressable';
 import { useSharedTypography } from '../ui/sharedTypography';
@@ -360,14 +361,20 @@ export default function CinemaHomeView({
           </SpringGlassPressable>
         </View>
 
-        {status === 'loading' ? (
-          <CinemaHomeHistorySkeleton
-            tileWidth={geometry.historyWidth}
-            gap={geometry.historyGap}
-            cardBg={palette.cardBg}
-            dark={dark}
-          />
-        ) : status === 'error' ? (
+        <SkeletonCrossfade
+          loading={status === 'loading'}
+          delayMs={100}
+          fadeMs={180}
+          skeleton={
+            <CinemaHomeHistorySkeleton
+              tileWidth={geometry.historyWidth}
+              gap={geometry.historyGap}
+              cardBg={palette.cardBg}
+              dark={dark}
+            />
+          }
+        >
+        {status === 'error' ? (
           <View style={[styles.stateBox, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}>
             <Text style={[cinemaHomeType.cardSubtitle, font('400'), { color: palette.secondaryText }]}>
               观看历史加载失败，请点击右上角重试查看
@@ -465,6 +472,7 @@ export default function CinemaHomeView({
             })}
           </View>
         )}
+        </SkeletonCrossfade>
       </ScrollView>
 
       {/* 右上悬浮 Liquid Glass 快捷按钮（离线/本地视频 + 观看历史）：上滑时内容自然穿透到玻璃圆钮后方 */}

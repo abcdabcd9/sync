@@ -27,6 +27,7 @@ import {
 import { cinemaHomePlaceholderAssets } from '../../components/cinema/cinemaHomeAssets';
 import EmptyState from '../../components/ui/EmptyState';
 import SemanticIcon from '../../components/ui/SemanticIcon';
+import { SkeletonCrossfade } from '../../components/ui/Skeleton';
 import { WatchHistoryListSkeleton } from '../../components/ui/SkeletonPresets';
 import BrowserPageFrame from '../../components/browser/BrowserPageFrame';
 import BrowserRecordList, {
@@ -125,14 +126,20 @@ export default function WatchHistoryScreen() {
       onClear={handleClear}
       clearDisabled={watchList.length === 0}
     >
-      {watchStatus === 'loading' ? (
-        <WatchHistoryListSkeleton
-          count={5}
-          cardBg={colors.card}
-          dividerColor={colors.divider}
-          dark={isDark}
-        />
-      ) : (
+      <SkeletonCrossfade
+        loading={watchStatus === 'loading'}
+        delayMs={100}
+        fadeMs={180}
+        style={{ flex: 1 }}
+        skeleton={
+          <WatchHistoryListSkeleton
+            count={5}
+            cardBg={colors.card}
+            dividerColor={colors.divider}
+            dark={isDark}
+          />
+        }
+      >
       <BrowserRecordList
         colors={colors}
         sections={groupBrowserRecordsByDate(watchList, (item) => item.lastWatchedAt)}
@@ -191,7 +198,7 @@ export default function WatchHistoryScreen() {
           );
         }}
       />
-      )}
+      </SkeletonCrossfade>
     </BrowserPageFrame>
   );
 }

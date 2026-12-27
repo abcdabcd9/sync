@@ -10,6 +10,7 @@ import { haptic } from '../../constants/haptics';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors, chatType } from '../../components/chat/chatDesign';
 import SemanticIcon from '../../components/ui/SemanticIcon';
+import { SkeletonCrossfade } from '../../components/ui/Skeleton';
 import { MomentsFeedSkeleton } from '../../components/ui/SkeletonPresets';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 
@@ -132,13 +133,19 @@ export default function FriendMomentsScreen() {
       </Text>
 
       <View style={[styles.groupCard, { backgroundColor: palette.cardBg }]}>
-        {loading ? (
-          <MomentsFeedSkeleton
-            count={3}
-            dividerColor={palette.rowSeparator}
-            dark={isDark}
-          />
-        ) : items.length === 0 ? (
+        <SkeletonCrossfade
+          loading={loading}
+          delayMs={90}
+          fadeMs={180}
+          skeleton={
+            <MomentsFeedSkeleton
+              count={3}
+              dividerColor={palette.rowSeparator}
+              dark={isDark}
+            />
+          }
+        >
+        {items.length === 0 ? (
           <View style={styles.empty}>
             <SemanticIcon name="photo" size={34} color={palette.mutedText} />
             <Text style={[chatType.rowTitle, font('500'), styles.emptyText, { color: palette.primaryText }]}>
@@ -187,6 +194,7 @@ export default function FriendMomentsScreen() {
             );
           })
         )}
+        </SkeletonCrossfade>
       </View>
 
       <Pressable

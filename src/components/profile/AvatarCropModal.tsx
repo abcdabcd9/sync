@@ -18,6 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
 import GlassSurface from '../ui/GlassSurface';
+import { SkeletonCrossfade } from '../ui/Skeleton';
 import { MediaGridSkeleton } from '../ui/SkeletonPresets';
 import { useSharedTypography } from '../ui/sharedTypography';
 import { profileColors } from './profileDesign';
@@ -74,12 +75,25 @@ export default function AvatarCropModal({
   const { width } = useWindowDimensions();
 
   const [step, setStep] = useState<'pick' | 'crop'>('pick');
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(visible);
+  const [prevVisible, setPrevVisible] = useState(visible);
   const [permissionDenied, setPermissionDenied] = useState(false);
   const [assets, setAssets] = useState<MediaLibrary.Asset[]>([]);
   const [selectedAsset, setSelectedAsset] = useState<MediaLibrary.Asset | null>(null);
   const [cropUri, setCropUri] = useState<string | null>(null);
   const [scale, setScale] = useState(1);
+
+  if (visible !== prevVisible) {
+    setPrevVisible(visible);
+    if (visible) {
+      setStep('pick');
+      setSelectedAsset(null);
+      setCropUri(null);
+      setScale(1);
+      setPermissionDenied(false);
+      setLoading(true);
+    }
+  }
 
   const [pan] = useState(() => new Animated.ValueXY({ x: 0, y: 0 }));
   const [panBridge] = useState<CropPanBridge>(() => ({ x: 0, y: 0 }));
@@ -93,16 +107,8 @@ export default function AvatarCropModal({
   useEffect(() => {
     if (!visible) return;
     let cancelled = false;
-    const initTimer = setTimeout(() => {
-      setStep('pick');
-      setSelectedAsset(null);
-      setCropUri(null);
-      setScale(1);
-      setPermissionDenied(false);
-      setLoading(true);
-      resetCropPanBridge(panBridge);
-      pan.setValue({ x: 0, y: 0 });
-    }, 0);
+    resetCropPanBridge(panBridge);
+    pan.setValue({ x: 0, y: 0 });
 
     (async () => {
       try {
@@ -115,7 +121,7 @@ export default function AvatarCropModal({
           return;
         }
         const page = await MediaLibrary.getAssetsAsync({
-          first: 60,
+          first: 80,
           mediaType: [MediaLibrary.MediaType.photo],
           sortBy: [[MediaLibrary.SortBy.creationTime, false]],
         });
@@ -134,7 +140,6 @@ export default function AvatarCropModal({
 
     return () => {
       cancelled = true;
-      clearTimeout(initTimer);
     };
   }, [visible, pan, panBridge]);
 
@@ -244,34 +249,43 @@ export default function AvatarCropModal({
         </View>
 
         {step === 'pick' ? (
-          loading ? (
-            <MediaGridSkeleton columns={3} rows={4} dark={isDark} />
-          ) : permissionDenied || assets.length === 0 ? (
-            <View style={styles.center}>
-              <Ionicons name="images-outline" size={42} color={palette.mutedText} />
-              <Text style={[styles.emptyTitle, font('500'), { color: palette.primaryText }]}>
-                {permissionDenied ? '未获得相册照片列表权限' : '相册中暂无照片'}
-              </Text>
-              <Pressable
-                onPress={() => {
-                  onClose();
-                  onFallbackSystemPicker();
-                }}
-                style={({ pressed }) => [pressed && styles.pressed]}
-              >
-                <GlassSurface dark={isDark} radius={22} style={styles.fallbackPill}>
-                  <Text style={[styles.fallbackText, font('600'), { color: palette.accent }]}>
-                    使用系统相册裁剪
-                  </Text>
-                </GlassSurface>
-              </Pressable>
-            </View>
-          ) : (
+          <SkeletonCrossfade
+            loading={loading}
+            delayMs={0}
+            fadeMs={180}
+            style={{ flex: 1 }}
+            skeleton={<MediaGridSkeleton columns={columns} rows={5} dark={isDark} />}
+          >
+            {permissionDenied || assets.length === 0 ? (
+              <View style={styles.center}>
+                <Ionicons name="images-outline" size={42} color={palette.mutedText} />
+                <Text style={[styles.emptyTitle, font('500'), { color: palette.primaryText }]}>
+                  {permissionDenied ? '未获得相册照片列表权限' : '相册中暂无照片'}
+                </Text>
+                <Pressable
+                  onPress={() => {
+                    onClose();
+                    onFallbackSystemPicker();
+                  }}
+                  style={({ pressed }) => [pressed && styles.pressed]}
+                >
+                  <GlassSurface dark={isDark} radius={22} style={styles.fallbackPill}>
+                    <Text style={[styles.fallbackText, font('600'), { color: palette.accent }]}>
+                      使用系统相册裁剪
+                    </Text>
+                  </GlassSurface>
+                </Pressable>
+              </View>
+            ) : (
               <FlatList
                 data={assets}
                 key={columns}
                 numColumns={columns}
                 keyExtractor={(item) => item.id}
+                initialNumToRender={16}
+                maxToRenderPerBatch={12}
+                windowSize={5}
+                removeClippedSubviews={Platform.OS === 'android'}
                 columnWrapperStyle={{ gap: tileGap }}
                 contentContainerStyle={{ gap: tileGap, paddingBottom: Math.max(insets.bottom + 16, 24) }}
                 renderItem={({ item }) => {
@@ -306,7 +320,8 @@ export default function AvatarCropModal({
                   );
                 }}
               />
-          )
+            )}
+          </SkeletonCrossfade>
         ) : (
           /* Figma `395:779` 裁剪头像预览 */
           <View style={styles.cropStage}>

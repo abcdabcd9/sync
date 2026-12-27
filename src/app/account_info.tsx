@@ -32,6 +32,7 @@ import {
 import SettingsPage, { Group, useSettingsSplit } from '../components/settings/SettingsPage';
 import SemanticIcon from '../components/ui/SemanticIcon';
 import AppleSpringModal from '../components/ui/AppleSpringModal';
+import { SkeletonCrossfade } from '../components/ui/Skeleton';
 import { AccountInfoSkeleton } from '../components/ui/SkeletonPresets';
 import AvatarCropModal from '../components/profile/AvatarCropModal';
 import ChatMediaPickerSheet, { type PickedMediaAsset } from '../components/chat/ChatMediaPickerSheet';
@@ -502,13 +503,18 @@ export default function AccountInfoScreen() {
       pageBgOverride={palette.pageBg}
       onBack={() => router.back()}
     >
-      {loadingProfile ? (
-        <AccountInfoSkeleton
-          cardBg={palette.cardBg}
-          dividerColor={palette.separator}
-          dark={isDark}
-        />
-      ) : (
+      <SkeletonCrossfade
+        loading={loadingProfile}
+        delayMs={100}
+        fadeMs={180}
+        skeleton={
+          <AccountInfoSkeleton
+            cardBg={palette.cardBg}
+            dividerColor={palette.separator}
+            dark={isDark}
+          />
+        }
+      >
         <>
           <View style={styles.heroWrap}>
             <Pressable
@@ -679,7 +685,7 @@ export default function AccountInfoScreen() {
             长按 Sync ID 可复制。
           </Text>
         </>
-      )}
+      </SkeletonCrossfade>
 
       {/* Figma P2.4 `396:15219` 图片选择 + `395:779` 裁剪预览 */}
       <AvatarCropModal
