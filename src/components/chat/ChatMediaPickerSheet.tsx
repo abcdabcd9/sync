@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
   Animated,
   Easing,
@@ -8,6 +8,7 @@ import {
   PanResponder,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -66,7 +67,7 @@ interface CachedKindAssets {
   hasNextPage: boolean;
 }
 
-// 模块级按类型缓存：连续快速开关相册时首帧即有数据，彻底杜绝二次打开读取空白或权限竞态
+// 模块级按类型缓存：连续快速开关相册时首帧即有数据，杜绝二次打开读取空白
 const cachedAssetsByKind: Partial<Record<MediaPickerKind, CachedKindAssets>> = {};
 
 function formatVideoDuration(sec: number): string {
@@ -91,6 +92,7 @@ async function ensureMediaPermission(): Promise<boolean> {
   return requested.status === 'granted' || requested.accessPrivileges === 'limited';
 }
 
+// ── 1. 抽屉拖动控制器（全程零 React 重渲染，120fps 跟手展开 / 收回 / 关闭） ──
 interface DragBridge {
   startY: number;
   currentY: number;
@@ -114,24 +116,28 @@ function createSheetDragBundle(
     expanded: false,
     snapTo: () => {},
   };
+
+  // 实时镜像当前 translateY，保证任意时刻中断弹簧开始拖动都没有异步回跳
+  const listenerId = translateY.addListener(({ value }) => {
+    if (Number.isFinite(value)) bridge.currentY = value;
+  });
+
   const panResponder = PanResponder.create({
     onStartShouldSetPanResponder: () => false,
     onMoveShouldSetPanResponder: (_, gs) =>
-      Math.abs(gs.dy) > 6 && Math.abs(gs.dy) > Math.abs(gs.dx),
+      Math.abs(gs.dy) > 5 && Math.abs(gs.dy) > Math.abs(gs.dx),
+    onPanResponderTerminationRequest: () => false,
     onPanResponderGrant: () => {
-      translateY.stopAnimation((val) => {
-        bridge.startY = Number.isFinite(val) ? val : bridge.currentY;
-        bridge.currentY = bridge.startY;
-      });
+      translateY.stopAnimation();
+      bridge.startY = bridge.currentY;
     },
     onPanResponderMove: (_, gs) => {
       const minY = bridge.expandedY;
       const maxY = bridge.screenHeight;
       const raw = bridge.startY + gs.dy;
-      // 超出顶部边界时施加柔和橡皮筋阻尼
       const next =
         raw < minY
-          ? minY + (raw - minY) * 0.18
+          ? minY + (raw - minY) * 0.16
           : Math.min(maxY, raw);
       bridge.currentY = next;
       translateY.setValue(next);
@@ -141,23 +147,23 @@ function createSheetDragBundle(
       const cur = bridge.currentY;
       const vy = gs.vy;
 
-      // 快速向下划或拖过半屏下方阈值 → 关闭
-      if (vy > 1.05 || cur > bridge.collapsedY + 95) {
+      // 快速下滑或拖过半屏下方关闭线 → 直接关闭
+      if (vy > 1.1 || cur > bridge.collapsedY + 95) {
         bridge.snapTo('closed');
         return;
       }
-      // 快速向上划或拖过中线 → 展开全屏
-      if (vy < -0.35 || cur < midY) {
+      // 向上轻滑或过中线 → 展开全屏
+      if (vy < -0.32 || cur < midY) {
         bridge.snapTo('expanded');
         return;
       }
-      // 从展开态下滑 → 回到半屏
-      if (bridge.expanded && (vy > 0.35 || cur >= midY)) {
+      // 展开态向下滑 → 平滑收回半屏
+      if (bridge.expanded) {
         bridge.snapTo('collapsed');
         return;
       }
-      // 从半屏轻滑 → 决定关闭或回弹半屏
-      if (!bridge.expanded && vy > 0.45 && gs.dy > 30) {
+      // 半屏态明确下滑 → 关闭；否则平滑回弹半屏
+      if (vy > 0.42 && gs.dy > 28) {
         bridge.snapTo('closed');
         return;
       }
@@ -167,10 +173,16 @@ function createSheetDragBundle(
       bridge.snapTo(bridge.expanded ? 'expanded' : 'collapsed');
     },
   });
+
   return {
     panHandlers: panResponder.panHandlers,
     isExpanded: () => bridge.expanded,
-    setGeometry: (expandedY: number, collapsedY: number, screenHeight: number, snapTo: DragBridge['snapTo']) => {
+    setGeometry: (
+      expandedY: number,
+      collapsedY: number,
+      screenHeight: number,
+      snapTo: DragBridge['snapTo'],
+    ) => {
       bridge.expandedY = expandedY;
       bridge.collapsedY = collapsedY;
       bridge.screenHeight = screenHeight;
@@ -180,18 +192,439 @@ function createSheetDragBundle(
       bridge.expanded = expanded;
       if (typeof currentY === 'number') bridge.currentY = currentY;
     },
-    setCurrentY: (currentY: number) => {
-      bridge.currentY = currentY;
+    dispose: () => {
+      translateY.removeListener(listenerId);
     },
   };
 }
 
+// ── 2. 高度优化的网格单项（React.memo + 同级非嵌套点击层，点击勾选 0 延迟） ──
+interface MediaGridTileProps {
+  asset: MediaLibrary.Asset;
+  index: number;
+  tileSize: number;
+  badgeNumber: number; // 0 表示未选中，>=1 表示选中序号
+  isSingle: boolean;
+  accentColor: string;
+  onPreviewIndex: (index: number) => void;
+  onToggleSelect: (id: string) => void;
+}
+
+const MediaGridTile = memo(function MediaGridTile({
+  asset,
+  index,
+  tileSize,
+  badgeNumber,
+  isSingle,
+  accentColor,
+  onPreviewIndex,
+  onToggleSelect,
+}: MediaGridTileProps) {
+  const isSelected = badgeNumber > 0;
+  const isVideo = asset.mediaType === 'video';
+
+  return (
+    <View style={[styles.tile, { width: tileSize, height: tileSize }]}>
+      {/* 主体：点图片进全屏预览（与右上角勾选按钮为同级兄弟节点，消除 iOS 嵌套 Pressable 响应延迟） */}
+      <Pressable
+        onPress={() => onPreviewIndex(index)}
+        accessibilityRole="button"
+        accessibilityLabel="全屏预览"
+        style={StyleSheet.absoluteFill}
+      >
+        <Image
+          source={{ uri: asset.uri }}
+          recyclingKey={asset.id}
+          cachePolicy="memory-disk"
+          contentFit="cover"
+          transition={0}
+          style={StyleSheet.absoluteFill}
+        />
+        {isSelected ? <View pointerEvents="none" style={styles.selectedScrim} /> : null}
+        {isVideo ? (
+          <View pointerEvents="none" style={styles.videoTag}>
+            <Ionicons name="play" size={10} color="#ffffff" />
+            <Text style={styles.videoTagText}>{formatVideoDuration(asset.duration)}</Text>
+          </View>
+        ) : null}
+      </Pressable>
+
+      {/* 右上角独立 38×38 勾选热区：零冲突、零延迟 */}
+      <Pressable
+        onPress={() => onToggleSelect(asset.id)}
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: isSelected }}
+        accessibilityLabel={isSelected ? '取消选择' : '选择'}
+        style={styles.badgeHitArea}
+      >
+        <View
+          style={[
+            styles.badge,
+            isSelected
+              ? { backgroundColor: accentColor, borderColor: '#ffffff' }
+              : styles.badgeUnselected,
+          ]}
+        >
+          {isSelected ? (
+            isSingle ? (
+              <Ionicons name="checkmark" size={14} color="#ffffff" />
+            ) : (
+              <Text style={styles.badgeText}>{badgeNumber}</Text>
+            )
+          ) : null}
+        </View>
+      </Pressable>
+    </View>
+  );
+});
+
+// ── 3. 全屏预览单页（iOS 原生 ScrollView 丝滑捏合缩放 + Android 双指缩放/平移 + 双击放大） ──
+interface AndroidZoomBridge {
+  scale: number;
+  offsetX: number;
+  offsetY: number;
+  pinchStartDist: number;
+  pinchStartScale: number;
+  panStartX: number;
+  panStartY: number;
+  isPinching: boolean;
+  lastTapAt: number;
+  tapTimer: ReturnType<typeof setTimeout> | null;
+  width: number;
+  height: number;
+  onZoomChange: (zoomed: boolean) => void;
+  onSingleTap: () => void;
+}
+
+function touchDistance(touches: readonly { pageX: number; pageY: number }[]): number {
+  if (touches.length < 2) return 0;
+  const dx = touches[0]!.pageX - touches[1]!.pageX;
+  const dy = touches[0]!.pageY - touches[1]!.pageY;
+  return Math.hypot(dx, dy);
+}
+
+function createAndroidZoomBundle(
+  scaleAnim: Animated.Value,
+  txAnim: Animated.Value,
+  tyAnim: Animated.Value,
+  width: number,
+  height: number,
+  onZoomChange: (zoomed: boolean) => void,
+  onSingleTap: () => void,
+) {
+  const b: AndroidZoomBridge = {
+    scale: 1,
+    offsetX: 0,
+    offsetY: 0,
+    pinchStartDist: 0,
+    pinchStartScale: 1,
+    panStartX: 0,
+    panStartY: 0,
+    isPinching: false,
+    lastTapAt: 0,
+    tapTimer: null,
+    width,
+    height,
+    onZoomChange,
+    onSingleTap,
+  };
+
+  const clampPan = (x: number, y: number, s: number) => {
+    const maxX = Math.max(0, ((s - 1) * b.width) / 2);
+    const maxY = Math.max(0, ((s - 1) * b.height) / 2);
+    return {
+      x: Math.max(-maxX, Math.min(maxX, x)),
+      y: Math.max(-maxY, Math.min(maxY, y)),
+    };
+  };
+
+  const animateTo = (nextScale: number, nextX: number, nextY: number) => {
+    b.scale = nextScale;
+    b.offsetX = nextX;
+    b.offsetY = nextY;
+    b.onZoomChange(nextScale > 1.05);
+    Animated.parallel([
+      Animated.spring(scaleAnim, { toValue: nextScale, damping: 20, stiffness: 240, useNativeDriver: true }),
+      Animated.spring(txAnim, { toValue: nextX, damping: 20, stiffness: 240, useNativeDriver: true }),
+      Animated.spring(tyAnim, { toValue: nextY, damping: 20, stiffness: 240, useNativeDriver: true }),
+    ]).start();
+  };
+
+  const panResponder = PanResponder.create({
+    onStartShouldSetPanResponder: (evt) => evt.nativeEvent.touches.length >= 2,
+    onMoveShouldSetPanResponder: (evt, gs) => {
+      if (evt.nativeEvent.touches.length >= 2) return true;
+      return b.scale > 1.05 && (Math.abs(gs.dx) > 4 || Math.abs(gs.dy) > 4);
+    },
+    onPanResponderGrant: (evt) => {
+      const touches = evt.nativeEvent.touches;
+      if (touches.length >= 2) {
+        b.isPinching = true;
+        b.pinchStartDist = Math.max(1, touchDistance(touches));
+        b.pinchStartScale = b.scale;
+      } else {
+        b.isPinching = false;
+        b.panStartX = b.offsetX;
+        b.panStartY = b.offsetY;
+      }
+    },
+    onPanResponderMove: (evt, gs) => {
+      const touches = evt.nativeEvent.touches;
+      if (touches.length >= 2) {
+        if (!b.isPinching) {
+          b.isPinching = true;
+          b.pinchStartDist = Math.max(1, touchDistance(touches));
+          b.pinchStartScale = b.scale;
+        }
+        const dist = touchDistance(touches);
+        const nextScale = Math.max(0.85, Math.min(4, b.pinchStartScale * (dist / b.pinchStartDist)));
+        b.scale = nextScale;
+        scaleAnim.setValue(nextScale);
+        b.onZoomChange(nextScale > 1.05);
+      } else if (!b.isPinching && b.scale > 1.05) {
+        const clamped = clampPan(b.panStartX + gs.dx, b.panStartY + gs.dy, b.scale);
+        b.offsetX = clamped.x;
+        b.offsetY = clamped.y;
+        txAnim.setValue(clamped.x);
+        tyAnim.setValue(clamped.y);
+      }
+    },
+    onPanResponderRelease: () => {
+      b.isPinching = false;
+      if (b.scale < 1.05) {
+        animateTo(1, 0, 0);
+      } else {
+        const clamped = clampPan(b.offsetX, b.offsetY, b.scale);
+        animateTo(Math.min(4, b.scale), clamped.x, clamped.y);
+      }
+    },
+    onPanResponderTerminate: () => {
+      b.isPinching = false;
+      if (b.scale < 1.05) animateTo(1, 0, 0);
+    },
+  });
+
+  const handlePress = () => {
+    const now = Date.now();
+    if (now - b.lastTapAt < 250) {
+      if (b.tapTimer) {
+        clearTimeout(b.tapTimer);
+        b.tapTimer = null;
+      }
+      if (b.scale > 1.05) {
+        animateTo(1, 0, 0);
+      } else {
+        animateTo(2.5, 0, 0);
+      }
+    } else {
+      b.tapTimer = setTimeout(() => {
+        b.tapTimer = null;
+        b.onSingleTap();
+      }, 250);
+    }
+    b.lastTapAt = now;
+  };
+
+  return {
+    panHandlers: panResponder.panHandlers,
+    handlePress,
+    reset: () => {
+      if (b.tapTimer) {
+        clearTimeout(b.tapTimer);
+        b.tapTimer = null;
+      }
+      b.scale = 1;
+      b.offsetX = 0;
+      b.offsetY = 0;
+      scaleAnim.setValue(1);
+      txAnim.setValue(0);
+      tyAnim.setValue(0);
+    },
+    sync: (w: number, h: number, onZ: (z: boolean) => void, onTap: () => void) => {
+      b.width = w;
+      b.height = h;
+      b.onZoomChange = onZ;
+      b.onSingleTap = onTap;
+    },
+  };
+}
+
+interface PickerPreviewPageProps {
+  asset: MediaLibrary.Asset;
+  width: number;
+  height: number;
+  isActive: boolean;
+  onZoomChange: (zoomed: boolean) => void;
+  onSingleTap: () => void;
+}
+
+const PickerPreviewPage = memo(function PickerPreviewPage({
+  asset,
+  width,
+  height,
+  isActive,
+  onZoomChange,
+  onSingleTap,
+}: PickerPreviewPageProps) {
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const lastTapRef = useRef(0);
+  const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const iosZoomedRef = useRef(false);
+
+  const [scaleAnim] = useState(() => new Animated.Value(1));
+  const [txAnim] = useState(() => new Animated.Value(0));
+  const [tyAnim] = useState(() => new Animated.Value(0));
+  const [androidZoom] = useState(() =>
+    createAndroidZoomBundle(scaleAnim, txAnim, tyAnim, width, height, onZoomChange, onSingleTap),
+  );
+
+  useEffect(() => {
+    androidZoom.sync(width, height, onZoomChange, onSingleTap);
+  }, [androidZoom, width, height, onZoomChange, onSingleTap]);
+
+  // 划走当前页时自动复位缩放
+  useEffect(() => {
+    if (!isActive) {
+      if (Platform.OS === 'ios') {
+        if (iosZoomedRef.current) {
+          iosZoomedRef.current = false;
+          scrollRef.current
+            ?.getScrollResponder()
+            ?.scrollResponderZoomTo({ x: 0, y: 0, width, height, animated: false });
+        }
+      } else {
+        androidZoom.reset();
+      }
+    }
+  }, [isActive, width, height, androidZoom]);
+
+  useEffect(
+    () => () => {
+      if (tapTimerRef.current) clearTimeout(tapTimerRef.current);
+      androidZoom.reset();
+    },
+    [androidZoom],
+  );
+
+  const handleIOSPress = () => {
+    const now = Date.now();
+    if (now - lastTapRef.current < 250) {
+      if (tapTimerRef.current) {
+        clearTimeout(tapTimerRef.current);
+        tapTimerRef.current = null;
+      }
+      const responder = scrollRef.current?.getScrollResponder();
+      if (iosZoomedRef.current) {
+        responder?.scrollResponderZoomTo({ x: 0, y: 0, width, height, animated: true });
+        iosZoomedRef.current = false;
+        onZoomChange(false);
+      } else {
+        responder?.scrollResponderZoomTo({
+          x: width * 0.25,
+          y: height * 0.25,
+          width: width * 0.5,
+          height: height * 0.5,
+          animated: true,
+        });
+        iosZoomedRef.current = true;
+        onZoomChange(true);
+      }
+    } else {
+      tapTimerRef.current = setTimeout(() => {
+        tapTimerRef.current = null;
+        onSingleTap();
+      }, 250);
+    }
+    lastTapRef.current = now;
+  };
+
+  const isVideo = asset.mediaType === 'video';
+
+  if (Platform.OS === 'ios') {
+    return (
+      <View style={{ width, height, backgroundColor: '#000000' }}>
+        <ScrollView
+          ref={scrollRef}
+          maximumZoomScale={4}
+          minimumZoomScale={1}
+          bouncesZoom
+          centerContent
+          showsHorizontalScrollIndicator={false}
+          showsVerticalScrollIndicator={false}
+          scrollEventThrottle={16}
+          onScroll={(e) => {
+            const z = (e.nativeEvent.zoomScale ?? 1) > 1.05;
+            if (iosZoomedRef.current !== z) {
+              iosZoomedRef.current = z;
+              onZoomChange(z);
+            }
+          }}
+          contentContainerStyle={{ width, height, alignItems: 'center', justifyContent: 'center' }}
+        >
+          <Pressable onPress={handleIOSPress} style={{ width, height }}>
+            <Image
+              source={{ uri: asset.uri }}
+              recyclingKey={`preview_${asset.id}`}
+              cachePolicy="memory-disk"
+              contentFit="contain"
+              transition={0}
+              style={{ width, height }}
+            />
+          </Pressable>
+        </ScrollView>
+        {isVideo ? (
+          <View style={styles.previewVideoBadge} pointerEvents="none">
+            <Ionicons name="videocam" size={15} color="#ffffff" />
+            <Text style={styles.previewVideoBadgeText}>
+              视频 {formatVideoDuration(asset.duration)}
+            </Text>
+          </View>
+        ) : null}
+      </View>
+    );
+  }
+
+  return (
+    <View
+      style={{ width, height, backgroundColor: '#000000', overflow: 'hidden' }}
+      {...androidZoom.panHandlers}
+    >
+      <Pressable onPress={androidZoom.handlePress} style={{ width, height }}>
+        <Animated.View
+          style={{
+            width,
+            height,
+            transform: [{ translateX: txAnim }, { translateY: tyAnim }, { scale: scaleAnim }],
+          }}
+        >
+          <Image
+            source={{ uri: asset.uri }}
+            recyclingKey={`preview_${asset.id}`}
+            cachePolicy="memory-disk"
+            contentFit="contain"
+            transition={0}
+            style={{ width, height }}
+          />
+        </Animated.View>
+      </Pressable>
+      {isVideo ? (
+        <View style={styles.previewVideoBadge} pointerEvents="none">
+          <Ionicons name="videocam" size={15} color="#ffffff" />
+          <Text style={styles.previewVideoBadgeText}>
+            视频 {formatVideoDuration(asset.duration)}
+          </Text>
+        </View>
+      ) : null}
+    </View>
+  );
+});
+
 /**
  * 全局自制相册媒体选择抽屉（还原 Figma `294:849` + `295:940`）：
- * - 支持手指拖动顶栏 / 抓手流畅展开全屏、下拉收起或关闭（纯原生线程 120fps 弹簧动画）；
- * - 半屏状态下向上浏览网格也会自动丝滑展开全屏；
- * - 支持底部勾选「原图」，并自动分页加载手机全量相册；
- * - 内置权限检查去重、按类型缓存与瞬态重试，彻底消除连续打开两次读取不到的问题。
+ * - 纯原生线程 120fps 跟手拖动展开 / 收回 / 关闭（拖动与收回全程零重渲染）；
+ * - 网格项 `React.memo` + 同级勾选热区，iOS / Android 点击零延迟；
+ * - 支持全屏预览左右滑动翻页、双指捏合与双击放大缩小、以及勾选「原图」；
+ * - 内置权限检查去重、按类型缓存与瞬态重试，连续打开秒出照片不空白。
  */
 export default function ChatMediaPickerSheet({
   visible,
@@ -217,7 +650,6 @@ export default function ChatMediaPickerSheet({
   const sheetHeight = Math.max(320, height - expandedY);
 
   const [mounted, setMounted] = useState(visible);
-  const [expanded, setExpanded] = useState(false);
   const [useOriginal, setUseOriginal] = useState(false);
   const [loading, setLoading] = useState(false);
   const [prevVisible, setPrevVisible] = useState(visible);
@@ -225,7 +657,9 @@ export default function ChatMediaPickerSheet({
     () => cachedAssetsByKind[mediaTypes]?.assets ?? [],
   );
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [previewAsset, setPreviewAsset] = useState<MediaLibrary.Asset | null>(null);
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const [previewZoomed, setPreviewZoomed] = useState(false);
+  const [previewChromeVisible, setPreviewChromeVisible] = useState(true);
   const [permissionDenied, setPermissionDenied] = useState(false);
   const [resolving, setResolving] = useState(false);
 
@@ -233,6 +667,7 @@ export default function ChatMediaPickerSheet({
   const hasNextPageRef = useRef(Boolean(cachedAssetsByKind[mediaTypes]?.hasNextPage));
   const loadingMoreRef = useRef(false);
   const loadGenRef = useRef(0);
+  const closingSelfRef = useRef(false);
   const onCloseRef = useRef(onClose);
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -243,10 +678,12 @@ export default function ChatMediaPickerSheet({
   const [dragCtrl] = useState(() =>
     createSheetDragBundle({ expandedY, collapsedY, screenHeight: height }, sheetTranslateY),
   );
+  useEffect(() => () => dragCtrl.dispose(), [dragCtrl]);
 
   const columns = width >= 768 ? 5 : 4;
   const tileGap = 3;
   const tileSize = Math.floor((width - tileGap * (columns - 1)) / columns);
+  const rowHeight = tileSize + tileGap;
   const effectiveMax = Math.max(1, maxSelection);
   const isSingle = effectiveMax === 1;
   const originalToggleVisible =
@@ -264,24 +701,27 @@ export default function ChatMediaPickerSheet({
   const animateSnap = useCallback(
     (target: 'expanded' | 'collapsed' | 'closed') => {
       if (target === 'closed') {
+        if (closingSelfRef.current) return;
+        closingSelfRef.current = true;
         haptic.light();
         dragCtrl.setExpandedState(false);
-        setExpanded(false);
+        backdropOpacity.stopAnimation();
+        sheetTranslateY.stopAnimation();
         Animated.parallel([
           Animated.timing(backdropOpacity, {
             toValue: 0,
-            duration: 180,
-            easing: Easing.in(Easing.cubic),
+            duration: 185,
+            easing: Easing.out(Easing.cubic),
             useNativeDriver: true,
           }),
           Animated.timing(sheetTranslateY, {
             toValue: height,
-            duration: 210,
-            easing: Easing.in(Easing.cubic),
+            duration: 215,
+            easing: Easing.out(Easing.cubic),
             useNativeDriver: true,
           }),
         ]).start(() => {
-          dragCtrl.setCurrentY(height);
+          setMounted(false);
           onCloseRef.current();
         });
         return;
@@ -292,14 +732,13 @@ export default function ChatMediaPickerSheet({
       if (dragCtrl.isExpanded() !== nextExpanded) {
         haptic.light();
       }
-      dragCtrl.setExpandedState(nextExpanded, toVal);
-      setExpanded(nextExpanded);
-
+      dragCtrl.setExpandedState(nextExpanded);
+      sheetTranslateY.stopAnimation();
       Animated.spring(sheetTranslateY, {
         toValue: toVal,
-        damping: 22,
-        stiffness: 260,
-        mass: 0.86,
+        damping: 26,
+        stiffness: 300,
+        mass: 0.85,
         useNativeDriver: true,
       }).start();
     },
@@ -310,15 +749,16 @@ export default function ChatMediaPickerSheet({
     dragCtrl.setGeometry(expandedY, collapsedY, height, animateSnap);
   }, [dragCtrl, expandedY, collapsedY, height, animateSnap]);
 
-  // 渲染期同步打开状态：缓存命中则秒出不闪骨架，未命中则首帧直接显示骨架不闪空态
+  // 渲染期同步打开状态：缓存命中则秒出，未命中则首帧直接出骨架不闪空态
   if (visible !== prevVisible) {
     setPrevVisible(visible);
     if (visible) {
       const cached = cachedAssetsByKind[mediaTypes];
       setMounted(true);
-      setExpanded(false);
       setSelectedIds([]);
-      setPreviewAsset(null);
+      setPreviewIndex(null);
+      setPreviewZoomed(false);
+      setPreviewChromeVisible(true);
       setUseOriginal(false);
       setPermissionDenied(false);
       if (cached && cached.assets.length > 0) {
@@ -331,9 +771,10 @@ export default function ChatMediaPickerSheet({
     }
   }
 
-  // 进场 / 退场动画（完全替代系统 Modal slide，避免快速连开连关时的原生 Modal 冲突）
+  // 进场 / 外部关闭动画（避免与 animateSnap('closed') 重复播放二次动画）
   useEffect(() => {
     if (visible) {
+      closingSelfRef.current = false;
       dragCtrl.setExpandedState(false, collapsedY);
       backdropOpacity.stopAnimation();
       sheetTranslateY.stopAnimation();
@@ -343,34 +784,34 @@ export default function ChatMediaPickerSheet({
       Animated.parallel([
         Animated.timing(backdropOpacity, {
           toValue: 1,
-          duration: 200,
+          duration: 190,
           easing: Easing.out(Easing.cubic),
           useNativeDriver: true,
         }),
         Animated.spring(sheetTranslateY, {
           toValue: collapsedY,
-          damping: 22,
-          stiffness: 250,
-          mass: 0.88,
+          damping: 25,
+          stiffness: 280,
+          mass: 0.85,
           useNativeDriver: true,
         }),
       ]).start();
       return undefined;
     }
 
-    if (!mounted) return undefined;
+    if (!mounted || closingSelfRef.current) return undefined;
     let alive = true;
     Animated.parallel([
       Animated.timing(backdropOpacity, {
         toValue: 0,
         duration: 170,
-        easing: Easing.in(Easing.cubic),
+        easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
       Animated.timing(sheetTranslateY, {
         toValue: height,
         duration: 195,
-        easing: Easing.in(Easing.cubic),
+        easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
     ]).start(() => {
@@ -406,7 +847,6 @@ export default function ChatMediaPickerSheet({
         try {
           page = await loadOnce();
         } catch {
-          // 连续开关相册时的瞬态桥接抖动：220ms 后自动重试一次
           await new Promise((r) => setTimeout(r, 220));
           if (loadGenRef.current !== gen) return;
           page = await loadOnce();
@@ -425,7 +865,6 @@ export default function ChatMediaPickerSheet({
         setLoading(false);
       } catch {
         if (loadGenRef.current !== gen) return;
-        // 若已有缓存照片，静默保留，不误判为无权限或清空列表
         setLoading(false);
       }
     },
@@ -484,22 +923,93 @@ export default function ChatMediaPickerSheet({
 
   const handleGridScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-      if (!dragCtrl.isExpanded() && e.nativeEvent.contentOffset.y > 28) {
+      const y = e.nativeEvent.contentOffset.y;
+      if (!dragCtrl.isExpanded() && y > 28) {
         animateSnap('expanded');
+      } else if (dragCtrl.isExpanded() && y < -42) {
+        animateSnap('collapsed');
       }
     },
     [dragCtrl, animateSnap],
   );
 
-  const toggleSelect = (id: string) => {
-    haptic.selection();
-    setSelectedIds((prev) => {
-      if (prev.includes(id)) return prev.filter((x) => x !== id);
-      if (isSingle) return [id];
-      if (prev.length >= effectiveMax) return prev;
-      return [...prev, id];
-    });
-  };
+  const toggleSelect = useCallback(
+    (id: string) => {
+      haptic.selection();
+      setSelectedIds((prev) => {
+        if (prev.includes(id)) return prev.filter((x) => x !== id);
+        if (isSingle) return [id];
+        if (prev.length >= effectiveMax) return prev;
+        return [...prev, id];
+      });
+    },
+    [isSingle, effectiveMax],
+  );
+
+  const openPreviewAt = useCallback((index: number) => {
+    haptic.light();
+    setPreviewZoomed(false);
+    setPreviewChromeVisible(true);
+    setPreviewIndex(index);
+  }, []);
+
+  const togglePreviewChrome = useCallback(() => {
+    setPreviewChromeVisible((prev) => !prev);
+  }, []);
+
+  const selectedBadgeMap = useMemo(() => {
+    const map = new Map<string, number>();
+    selectedIds.forEach((id, i) => map.set(id, i + 1));
+    return map;
+  }, [selectedIds]);
+
+  const renderGridItem = useCallback(
+    ({ item, index }: { item: MediaLibrary.Asset; index: number }) => (
+      <MediaGridTile
+        asset={item}
+        index={index}
+        tileSize={tileSize}
+        badgeNumber={selectedBadgeMap.get(item.id) ?? 0}
+        isSingle={isSingle}
+        accentColor={palette.accent}
+        onPreviewIndex={openPreviewAt}
+        onToggleSelect={toggleSelect}
+      />
+    ),
+    [tileSize, selectedBadgeMap, isSingle, palette.accent, openPreviewAt, toggleSelect],
+  );
+
+  const getGridItemLayout = useCallback(
+    (_: ArrayLike<MediaLibrary.Asset> | null | undefined, index: number) => ({
+      length: rowHeight,
+      offset: rowHeight * Math.floor(index / columns),
+      index,
+    }),
+    [rowHeight, columns],
+  );
+
+  const renderPreviewItem = useCallback(
+    ({ item, index }: { item: MediaLibrary.Asset; index: number }) => (
+      <PickerPreviewPage
+        asset={item}
+        width={width}
+        height={height}
+        isActive={previewIndex === index}
+        onZoomChange={setPreviewZoomed}
+        onSingleTap={togglePreviewChrome}
+      />
+    ),
+    [width, height, previewIndex, togglePreviewChrome],
+  );
+
+  const getPreviewItemLayout = useCallback(
+    (_: ArrayLike<MediaLibrary.Asset> | null | undefined, index: number) => ({
+      length: width,
+      offset: width * index,
+      index,
+    }),
+    [width],
+  );
 
   const handleConfirmIds = async (targetIds: string[]) => {
     if (!targetIds.length || resolving) return;
@@ -527,8 +1037,10 @@ export default function ChatMediaPickerSheet({
           original: useOriginal,
         });
       }
-      setPreviewAsset(null);
-      onClose();
+      setPreviewIndex(null);
+      closingSelfRef.current = true;
+      setMounted(false);
+      onCloseRef.current();
       if (picked.length > 0) onSendAssets(picked);
     } finally {
       setResolving(false);
@@ -548,6 +1060,18 @@ export default function ChatMediaPickerSheet({
         ? confirmLabel
         : `${confirmLabel} (${selectedIds.length})`
       : confirmLabel;
+
+  const currentPreviewAsset =
+    previewIndex !== null && previewIndex >= 0 && previewIndex < assets.length
+      ? assets[previewIndex]!
+      : null;
+
+  // 原图底栏随打开/关闭平滑同步位移，在半屏与全屏之间拖动时稳稳贴合屏幕底部可见（纯原生驱动）
+  const footerTranslateY = sheetTranslateY.interpolate({
+    inputRange: [expandedY, collapsedY, height],
+    outputRange: [0, 0, Math.max(120, height - collapsedY)],
+    extrapolate: 'clamp',
+  });
 
   const sheetContent = (
     <View style={[styles.root, inline && styles.inlineRoot]} pointerEvents="box-none">
@@ -572,13 +1096,13 @@ export default function ChatMediaPickerSheet({
           },
         ]}
       >
-        {/* 可拖动抓手 + 顶部标题栏：支持手指上下顺滑拖动展开全屏 / 收起 / 关闭，也支持点击切换 */}
+        {/* 可拖动抓手 + 顶部标题栏：120fps 跟手展开 / 收回 / 关闭，全程零重渲染 */}
         <View {...dragCtrl.panHandlers} style={styles.dragZone}>
           <Pressable
-            onPress={() => animateSnap(expanded ? 'collapsed' : 'expanded')}
+            onPress={() => animateSnap(dragCtrl.isExpanded() ? 'collapsed' : 'expanded')}
             style={styles.grabberWrap}
             accessibilityRole="button"
-            accessibilityLabel={expanded ? '收起相册抽屉' : '展开全屏选择媒体'}
+            accessibilityLabel="切换相册展开高度"
           >
             <View style={[styles.grabber, { backgroundColor: palette.mutedText }]} />
           </Pressable>
@@ -594,7 +1118,7 @@ export default function ChatMediaPickerSheet({
             </Pressable>
 
             <Pressable
-              onPress={() => animateSnap(expanded ? 'collapsed' : 'expanded')}
+              onPress={() => animateSnap(dragCtrl.isExpanded() ? 'collapsed' : 'expanded')}
               style={styles.titleBtn}
             >
               <Text style={[styles.titleText, font('600'), { color: palette.primaryText }]}>
@@ -630,7 +1154,7 @@ export default function ChatMediaPickerSheet({
         <SkeletonCrossfade
           loading={loading}
           delayMs={0}
-          fadeMs={180}
+          fadeMs={160}
           style={styles.bodyFlex}
           skeleton={<MediaGridSkeleton columns={columns} rows={5} dark={isDark} />}
         >
@@ -645,6 +1169,8 @@ export default function ChatMediaPickerSheet({
                   onPress={() => {
                     haptic.light();
                     if (onFallbackSystemPicker) {
+                      closingSelfRef.current = true;
+                      setMounted(false);
                       onClose();
                       onFallbackSystemPicker();
                     } else {
@@ -681,246 +1207,224 @@ export default function ChatMediaPickerSheet({
           ) : (
             <FlatList
               data={assets}
+              extraData={selectedIds}
               key={columns}
               numColumns={columns}
               keyExtractor={(item) => item.id}
-              initialNumToRender={16}
+              renderItem={renderGridItem}
+              getItemLayout={getGridItemLayout}
+              initialNumToRender={20}
               maxToRenderPerBatch={12}
               windowSize={5}
               removeClippedSubviews={Platform.OS === 'android'}
               onScroll={handleGridScroll}
               scrollEventThrottle={16}
               columnWrapperStyle={{ gap: tileGap }}
-              contentContainerStyle={{ gap: tileGap, paddingBottom: 16 }}
+              contentContainerStyle={{
+                gap: tileGap,
+                paddingBottom: originalToggleVisible ? collapsedY - expandedY + 72 : collapsedY - expandedY + 24,
+              }}
               showsVerticalScrollIndicator={false}
               onEndReached={handleLoadMore}
               onEndReachedThreshold={0.4}
-              renderItem={({ item }) => {
-                const selIdx = selectedIds.indexOf(item.id);
-                const isSelected = selIdx >= 0;
-                const isVideo = item.mediaType === 'video';
-                return (
+            />
+          )}
+        </SkeletonCrossfade>
+      </Animated.View>
+
+      {/* 底部工具栏：原图勾选（半屏与全屏均贴底可见，随抽屉开关纯原生同步滑入滑出） */}
+      {originalToggleVisible ? (
+        <Animated.View
+          style={[
+            styles.footerBar,
+            {
+              backgroundColor: palette.pageBg,
+              borderTopColor: palette.divider,
+              paddingBottom: Math.max(insets.bottom + 4, 12),
+              transform: [{ translateY: footerTranslateY }],
+            },
+          ]}
+        >
+          <Pressable
+            onPress={() => {
+              haptic.selection();
+              setUseOriginal((prev) => !prev);
+            }}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: useOriginal }}
+            accessibilityLabel="发送原图"
+            style={({ pressed }) => [styles.originalToggle, pressed && styles.pressed]}
+          >
+            <View
+              style={[
+                styles.originalCheck,
+                useOriginal
+                  ? { backgroundColor: palette.accent, borderColor: palette.accent }
+                  : { borderColor: palette.secondaryText },
+              ]}
+            >
+              {useOriginal ? <Ionicons name="checkmark" size={12} color="#ffffff" /> : null}
+            </View>
+            <Text
+              style={[
+                styles.originalLabel,
+                font(useOriginal ? '600' : '500'),
+                { color: useOriginal ? palette.accent : palette.primaryText },
+              ]}
+            >
+              原图
+            </Text>
+          </Pressable>
+        </Animated.View>
+      ) : null}
+
+      {/* 发送前全屏画廊预览：支持左右滑动翻页 + 双指/双击放大缩小 + 实时勾选 + 原图 */}
+      {currentPreviewAsset !== null && previewIndex !== null ? (() => {
+        const previewBadgeNum = selectedBadgeMap.get(currentPreviewAsset.id) ?? 0;
+        const previewSelected = previewBadgeNum > 0;
+        const previewSendIds = selectedIds.length > 0 ? selectedIds : [currentPreviewAsset.id];
+        const previewBtnText = resolving
+          ? '处理中'
+          : !isSingle && selectedIds.length > 0
+            ? `${confirmLabel} (${selectedIds.length})`
+            : confirmLabel;
+
+        return (
+          <View style={styles.previewOverlay}>
+            <FlatList
+              data={assets}
+              horizontal
+              pagingEnabled
+              scrollEnabled={!previewZoomed}
+              initialScrollIndex={previewIndex}
+              getItemLayout={getPreviewItemLayout}
+              keyExtractor={(item) => item.id}
+              renderItem={renderPreviewItem}
+              showsHorizontalScrollIndicator={false}
+              windowSize={3}
+              initialNumToRender={1}
+              maxToRenderPerBatch={2}
+              onMomentumScrollEnd={(e) => {
+                const nextIdx = Math.round(e.nativeEvent.contentOffset.x / Math.max(1, width));
+                if (nextIdx >= 0 && nextIdx < assets.length && nextIdx !== previewIndex) {
+                  setPreviewZoomed(false);
+                  setPreviewIndex(nextIdx);
+                }
+              }}
+            />
+
+            {previewChromeVisible ? (
+              <>
+                <View
+                  style={[
+                    styles.previewTopBar,
+                    { paddingTop: Math.max(insets.top + 8, 18) },
+                  ]}
+                >
                   <Pressable
                     onPress={() => {
                       haptic.light();
-                      setPreviewAsset(item);
+                      setPreviewZoomed(false);
+                      setPreviewIndex(null);
                     }}
+                    hitSlop={10}
                     accessibilityRole="button"
-                    accessibilityLabel="全屏预览"
-                    style={[styles.tile, { width: tileSize, height: tileSize }]}
+                    accessibilityLabel="返回相册网格"
+                    style={({ pressed }) => [styles.previewBackBtn, pressed && styles.pressed]}
                   >
-                    <Image
-                      source={{ uri: item.uri }}
-                      contentFit="cover"
-                      style={StyleSheet.absoluteFill}
-                    />
-                    {isSelected && <View style={styles.selectedScrim} />}
-                    <Pressable
-                      onPress={(e) => {
-                        e.stopPropagation();
-                        toggleSelect(item.id);
-                      }}
-                      hitSlop={10}
-                      accessibilityRole="checkbox"
-                      accessibilityState={{ checked: isSelected }}
-                      accessibilityLabel={isSelected ? '取消选择' : '选择'}
+                    <Ionicons name="chevron-back" size={24} color="#ffffff" />
+                  </Pressable>
+
+                  <Text style={[styles.previewCounter, font('500')]}>
+                    {previewIndex + 1} / {assets.length}
+                  </Text>
+
+                  <Pressable
+                    onPress={() => toggleSelect(currentPreviewAsset.id)}
+                    hitSlop={10}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: previewSelected }}
+                    accessibilityLabel={previewSelected ? '取消选择当前项' : '选择当前项'}
+                    style={styles.previewSelectBtn}
+                  >
+                    <View
                       style={[
-                        styles.badge,
-                        isSelected
+                        styles.previewBadge,
+                        previewSelected
                           ? { backgroundColor: palette.accent, borderColor: '#ffffff' }
                           : styles.badgeUnselected,
                       ]}
                     >
-                      {isSelected ? (
+                      {previewSelected ? (
                         isSingle ? (
-                          <Ionicons name="checkmark" size={14} color="#ffffff" />
+                          <Ionicons name="checkmark" size={16} color="#ffffff" />
                         ) : (
-                          <Text style={[styles.badgeText, font('700')]}>{selIdx + 1}</Text>
+                          <Text style={[styles.previewBadgeText, font('700')]}>
+                            {previewBadgeNum}
+                          </Text>
                         )
                       ) : null}
-                    </Pressable>
-                    {isVideo && (
-                      <View style={styles.videoTag}>
-                        <Ionicons name="play" size={10} color="#ffffff" />
-                        <Text style={[styles.videoTagText, font('500')]}>
-                          {formatVideoDuration(item.duration)}
-                        </Text>
-                      </View>
-                    )}
+                    </View>
                   </Pressable>
-                );
-              }}
-            />
-          )}
-        </SkeletonCrossfade>
+                </View>
 
-        {/* 底部工具栏：原图勾选 */}
-        {originalToggleVisible ? (
-          <View style={[styles.footerBar, { borderTopColor: palette.divider }]}>
-            <Pressable
-              onPress={() => {
-                haptic.selection();
-                setUseOriginal((prev) => !prev);
-              }}
-              accessibilityRole="checkbox"
-              accessibilityState={{ checked: useOriginal }}
-              accessibilityLabel="发送原图"
-              style={({ pressed }) => [styles.originalToggle, pressed && styles.pressed]}
-            >
-              <View
-                style={[
-                  styles.originalCheck,
-                  useOriginal
-                    ? { backgroundColor: palette.accent, borderColor: palette.accent }
-                    : { borderColor: palette.secondaryText },
-                ]}
-              >
-                {useOriginal ? <Ionicons name="checkmark" size={12} color="#ffffff" /> : null}
-              </View>
-              <Text
-                style={[
-                  styles.originalLabel,
-                  font(useOriginal ? '600' : '500'),
-                  { color: useOriginal ? palette.accent : palette.primaryText },
-                ]}
-              >
-                原图
-              </Text>
-            </Pressable>
-          </View>
-        ) : null}
-      </Animated.View>
-
-      {/* 发送前全屏预览层（不嵌套第二个 Modal，iOS / Android 与内联模式均丝滑可用） */}
-      {previewAsset ? (() => {
-        const previewSelIdx = selectedIds.indexOf(previewAsset.id);
-        const previewSelected = previewSelIdx >= 0;
-        const previewIsVideo = previewAsset.mediaType === 'video';
-        const previewSendIds = selectedIds.length > 0 ? selectedIds : [previewAsset.id];
-        const previewBtnText = resolving
-          ? '处理中'
-          : previewSendIds.length > 0 && !isSingle && selectedIds.length > 0
-            ? `${confirmLabel} (${selectedIds.length})`
-            : confirmLabel;
-        return (
-          <View style={styles.previewOverlay}>
-            <Image
-              source={{ uri: previewAsset.uri }}
-              contentFit="contain"
-              style={StyleSheet.absoluteFill}
-            />
-            {previewIsVideo ? (
-              <View style={styles.previewVideoBadge} pointerEvents="none">
-                <Ionicons name="videocam" size={15} color="#ffffff" />
-                <Text style={[styles.previewVideoBadgeText, font('500')]}>
-                  视频 {formatVideoDuration(previewAsset.duration)}
-                </Text>
-              </View>
-            ) : null}
-
-            <View
-              style={[
-                styles.previewTopBar,
-                { paddingTop: Math.max(insets.top + 8, 18) },
-              ]}
-            >
-              <Pressable
-                onPress={() => {
-                  haptic.light();
-                  setPreviewAsset(null);
-                }}
-                hitSlop={10}
-                accessibilityRole="button"
-                accessibilityLabel="返回相册网格"
-                style={({ pressed }) => [styles.previewBackBtn, pressed && styles.pressed]}
-              >
-                <Ionicons name="chevron-back" size={24} color="#ffffff" />
-              </Pressable>
-
-              <Pressable
-                onPress={() => toggleSelect(previewAsset.id)}
-                hitSlop={10}
-                accessibilityRole="checkbox"
-                accessibilityState={{ checked: previewSelected }}
-                accessibilityLabel={previewSelected ? '取消选择当前项' : '选择当前项'}
-                style={styles.previewSelectBtn}
-              >
                 <View
                   style={[
-                    styles.previewBadge,
-                    previewSelected
-                      ? { backgroundColor: palette.accent, borderColor: '#ffffff' }
-                      : styles.badgeUnselected,
+                    styles.previewBottomBar,
+                    { paddingBottom: Math.max(insets.bottom + 10, 18) },
                   ]}
                 >
-                  {previewSelected ? (
-                    isSingle ? (
-                      <Ionicons name="checkmark" size={16} color="#ffffff" />
-                    ) : (
-                      <Text style={[styles.previewBadgeText, font('700')]}>
-                        {previewSelIdx + 1}
+                  {originalToggleVisible ? (
+                    <Pressable
+                      onPress={() => {
+                        haptic.selection();
+                        setUseOriginal((prev) => !prev);
+                      }}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: useOriginal }}
+                      accessibilityLabel="发送原图"
+                      style={({ pressed }) => [styles.originalToggle, pressed && styles.pressed]}
+                    >
+                      <View
+                        style={[
+                          styles.originalCheck,
+                          useOriginal
+                            ? { backgroundColor: palette.accent, borderColor: palette.accent }
+                            : { borderColor: 'rgba(255,255,255,0.75)' },
+                        ]}
+                      >
+                        {useOriginal ? <Ionicons name="checkmark" size={12} color="#ffffff" /> : null}
+                      </View>
+                      <Text
+                        style={[
+                          styles.originalLabel,
+                          font(useOriginal ? '600' : '500'),
+                          { color: useOriginal ? '#409cff' : '#ffffff' },
+                        ]}
+                      >
+                        原图
                       </Text>
-                    )
-                  ) : null}
+                    </Pressable>
+                  ) : (
+                    <View />
+                  )}
+
+                  <Pressable
+                    disabled={resolving}
+                    onPress={() => void handleConfirmIds(previewSendIds)}
+                    style={({ pressed }) => [
+                      styles.sendPill,
+                      { backgroundColor: palette.accent },
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <Text style={[styles.sendText, font('600'), { color: '#ffffff' }]}>
+                      {previewBtnText}
+                    </Text>
+                  </Pressable>
                 </View>
-              </Pressable>
-            </View>
-
-            <View
-              style={[
-                styles.previewBottomBar,
-                { paddingBottom: Math.max(insets.bottom + 10, 18) },
-              ]}
-            >
-              {originalToggleVisible ? (
-                <Pressable
-                  onPress={() => {
-                    haptic.selection();
-                    setUseOriginal((prev) => !prev);
-                  }}
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked: useOriginal }}
-                  accessibilityLabel="发送原图"
-                  style={({ pressed }) => [styles.originalToggle, pressed && styles.pressed]}
-                >
-                  <View
-                    style={[
-                      styles.originalCheck,
-                      useOriginal
-                        ? { backgroundColor: palette.accent, borderColor: palette.accent }
-                        : { borderColor: 'rgba(255,255,255,0.75)' },
-                    ]}
-                  >
-                    {useOriginal ? <Ionicons name="checkmark" size={12} color="#ffffff" /> : null}
-                  </View>
-                  <Text
-                    style={[
-                      styles.originalLabel,
-                      font(useOriginal ? '600' : '500'),
-                      { color: useOriginal ? '#409cff' : '#ffffff' },
-                    ]}
-                  >
-                    原图
-                  </Text>
-                </Pressable>
-              ) : (
-                <View />
-              )}
-
-              <Pressable
-                disabled={resolving}
-                onPress={() => void handleConfirmIds(previewSendIds)}
-                style={({ pressed }) => [
-                  styles.sendPill,
-                  { backgroundColor: palette.accent },
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={[styles.sendText, font('600'), { color: '#ffffff' }]}>
-                  {previewBtnText}
-                </Text>
-              </Pressable>
-            </View>
+              </>
+            ) : null}
           </View>
         );
       })() : null}
@@ -936,8 +1440,9 @@ export default function ChatMediaPickerSheet({
       animationType="none"
       statusBarTranslucent
       onRequestClose={() => {
-        if (previewAsset) {
-          setPreviewAsset(null);
+        if (previewIndex !== null) {
+          setPreviewZoomed(false);
+          setPreviewIndex(null);
           return;
         }
         animateSnap('closed');
@@ -995,7 +1500,6 @@ const styles = StyleSheet.create({
   titleBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
     paddingVertical: 4,
   },
   titleText: { fontSize: 16 },
@@ -1033,10 +1537,18 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(0,0,0,0.22)',
   },
-  badge: {
+  badgeHitArea: {
     position: 'absolute',
-    top: 6,
-    right: 6,
+    top: 0,
+    right: 0,
+    width: 38,
+    height: 38,
+    alignItems: 'flex-end',
+    justifyContent: 'flex-start',
+    paddingTop: 6,
+    paddingRight: 6,
+  },
+  badge: {
     width: 22,
     height: 22,
     borderRadius: 11,
@@ -1051,6 +1563,7 @@ const styles = StyleSheet.create({
   badgeText: {
     color: '#ffffff',
     fontSize: 12,
+    fontWeight: '700',
   },
   videoTag: {
     position: 'absolute',
@@ -1067,12 +1580,17 @@ const styles = StyleSheet.create({
   videoTagText: {
     color: '#ffffff',
     fontSize: 10,
+    fontWeight: '500',
     fontVariant: ['tabular-nums'],
   },
   footerBar: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 20,
     paddingHorizontal: 20,
     paddingTop: 10,
-    paddingBottom: 4,
     borderTopWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     alignItems: 'center',
@@ -1100,15 +1618,23 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFill,
     backgroundColor: '#000000',
     zIndex: 40,
-    justifyContent: 'space-between',
   },
   previewTopBar: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 14,
     paddingBottom: 12,
-    backgroundColor: 'rgba(0,0,0,0.42)',
+    backgroundColor: 'rgba(0,0,0,0.44)',
+  },
+  previewCounter: {
+    color: '#ffffff',
+    fontSize: 15,
+    fontVariant: ['tabular-nums'],
   },
   previewBackBtn: {
     width: 40,
@@ -1150,9 +1676,14 @@ const styles = StyleSheet.create({
   previewVideoBadgeText: {
     color: '#ffffff',
     fontSize: 13,
+    fontWeight: '500',
     fontVariant: ['tabular-nums'],
   },
   previewBottomBar: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
