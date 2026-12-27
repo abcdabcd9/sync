@@ -914,6 +914,7 @@ export default function HealthGoalAndManageModals({
 
               <View style={[styles.card, styles.dangerCard, { backgroundColor: palette.cardBg }]}>
                 <TouchableOpacity
+                  activeOpacity={Platform.OS === 'android' ? 1 : 0.65}
                   style={[styles.actionRow, { borderBottomColor: palette.separator }]}
                   onPress={() => {
                     haptic.selection();
@@ -932,6 +933,7 @@ export default function HealthGoalAndManageModals({
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
+                  activeOpacity={Platform.OS === 'android' ? 1 : 0.65}
                   style={styles.actionRowLast}
                   onPress={() => {
                     Alert.alert('删除习惯', `确定删除「${selectedHabit.title}」吗？`, [
@@ -1086,6 +1088,7 @@ export default function HealthGoalAndManageModals({
 
               <View style={[styles.card, styles.dangerCard, { backgroundColor: palette.cardBg }]}>
                 <TouchableOpacity
+                  activeOpacity={Platform.OS === 'android' ? 1 : 0.65}
                   style={[styles.actionRow, { borderBottomColor: palette.separator }]}
                   onPress={() => {
                     haptic.selection();
@@ -1104,6 +1107,7 @@ export default function HealthGoalAndManageModals({
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
+                  activeOpacity={Platform.OS === 'android' ? 1 : 0.65}
                   style={styles.actionRowLast}
                   onPress={() => {
                     Alert.alert('删除用药计划', `确定删除「${selectedMedPlan.name}」吗？`, [
@@ -1368,6 +1372,7 @@ export default function HealthGoalAndManageModals({
                       </Text>
                     </View>
                     <TouchableOpacity
+                      activeOpacity={Platform.OS === 'android' ? 1 : 0.65}
                       onPress={() => {
                         Alert.alert('移除共同目标', `确定移除「${goal.title}」吗？`, [
                           { text: '取消', style: 'cancel' },
@@ -1727,5 +1732,5 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 19,
   },
-  pressed: { opacity: 0.7 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.7 } : {},
 });

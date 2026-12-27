@@ -1,6 +1,6 @@
 import type { ChatBackgroundParams } from '../../types/navigation';
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
@@ -120,5 +120,5 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     lineHeight: 19,
   },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
 });

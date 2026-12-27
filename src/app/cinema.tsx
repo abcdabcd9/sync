@@ -2317,6 +2317,7 @@ export default function CinemaScreen() {
             {showRetryAction && (
               <TouchableOpacity
                 onPress={retryPlayback}
+                activeOpacity={Platform.OS === 'android' ? 1 : 0.75}
                 accessibilityRole="button"
                 accessibilityLabel="重新加载视频"
                 style={styles.retryPill}
@@ -2331,6 +2332,7 @@ export default function CinemaScreen() {
       {introButtonVisible && !(isImmersive && isScreenLocked) && (
         <TouchableOpacity
           onPress={handleSkipIntro}
+          activeOpacity={Platform.OS === 'android' ? 1 : 0.75}
           style={[
             styles.skipIntroBtn,
             { right: skipSideInset, bottom: isImmersive ? Math.max(insets.bottom + 76, 92) : 64 },
@@ -2343,6 +2345,7 @@ export default function CinemaScreen() {
       {outroButtonVisible && !(isImmersive && isScreenLocked) && (
         <TouchableOpacity
           onPress={handleSkipOutro}
+          activeOpacity={Platform.OS === 'android' ? 1 : 0.75}
           style={[
             styles.skipOutroBtn,
             { right: skipSideInset, bottom: isImmersive ? Math.max(insets.bottom + 76, 92) : 64 },
@@ -2655,7 +2658,7 @@ export default function CinemaScreen() {
                       style={({ pressed }) => [
                         styles.skipCloseBtn,
                         { backgroundColor: skipInputBg },
-                        pressed && { opacity: 0.65 },
+                        pressed && Platform.OS === 'ios' && { opacity: 0.65 },
                       ]}
                     >
                       <SemanticIcon name="close" size={14} color={moreMenuMutedColor} />
@@ -2789,7 +2792,7 @@ export default function CinemaScreen() {
                       style={({ pressed }) => [
                         styles.skipCancelBtn,
                         { backgroundColor: skipInputBg },
-                        pressed && { opacity: 0.7 },
+                        pressed && Platform.OS === 'ios' && { opacity: 0.7 },
                       ]}
                     >
                       <Text style={[styles.skipActionLabel, type('600'), { color: moreMenuTextColor }]}>
@@ -2804,7 +2807,7 @@ export default function CinemaScreen() {
                         styles.skipSaveBtn,
                         { backgroundColor: popoverOnDark ? '#0A84FF' : '#007AFF' },
                         !currentShowKey && { opacity: 0.45 },
-                        pressed && { opacity: 0.78 },
+                        pressed && Platform.OS === 'ios' && { opacity: 0.78 },
                       ]}
                     >
                       <Text style={[styles.skipActionLabel, type('600'), { color: '#FFFFFF' }]}>
@@ -2821,7 +2824,7 @@ export default function CinemaScreen() {
 
       {inputPresence.present && (
         <KeyboardAvoidingView pointerEvents={inputPresence.interactive ? "auto" : "none"} importantForAccessibility={inputPresence.interactive ? "auto" : "no-hide-descendants"} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.inputOverlay}>
-          <TouchableOpacity style={StyleSheet.absoluteFill} onPress={() => { setShowInput(false); Keyboard.dismiss(); if (isImmersive) showUI(); }} />
+          <TouchableOpacity activeOpacity={1} style={StyleSheet.absoluteFill} onPress={() => { setShowInput(false); Keyboard.dismiss(); if (isImmersive) showUI(); }} />
           <Animated.View style={{ opacity: inputPresence.progress, transform: [{ translateY: inputPresence.progress.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) }] }}>
           <GlassSurface dark={popoverOnDark} radius={20} blurTarget={blurTargetRef} style={[styles.inputRow, {
             marginBottom: Math.max(insets.bottom, 8),
@@ -2831,7 +2834,7 @@ export default function CinemaScreen() {
             <TextInput style={[styles.input, { backgroundColor: skipInputBg, color: moreMenuTextColor }]}
               autoFocus={showInput} editable={showInput} placeholder="发送弹幕" accessibilityLabel="发送弹幕" placeholderTextColor={moreMenuMutedColor}
               value={inputText} onChangeText={setInputText} onSubmitEditing={handleSendDanmaku} returnKeyType="send" />
-            <TouchableOpacity style={styles.sendBtn} accessibilityRole="button" accessibilityLabel="发送" onPress={handleSendDanmaku}>
+            <TouchableOpacity activeOpacity={Platform.OS === 'android' ? 1 : 0.75} style={styles.sendBtn} accessibilityRole="button" accessibilityLabel="发送" onPress={handleSendDanmaku}>
               <SemanticIcon name="send" size={20} color="#FFF" />
             </TouchableOpacity>
           </GlassSurface>
@@ -2979,7 +2982,6 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 16 },
     shadowOpacity: 0.28,
     shadowRadius: 30,
-    elevation: 14,
   },
   skipHeader: {
     flexDirection: 'row',

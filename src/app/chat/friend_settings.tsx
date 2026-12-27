@@ -1,6 +1,6 @@
 import type { FriendSettingsParams } from '../../types/navigation';
 import React, { useState } from 'react';
-import { Alert, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Alert, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
 import * as Clipboard from 'expo-clipboard';
@@ -420,5 +420,5 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     paddingVertical: 6,
   },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
 });

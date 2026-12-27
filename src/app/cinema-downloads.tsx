@@ -3,6 +3,7 @@
 
 import React, { useState } from 'react';
 import {
+  Platform,
   ActivityIndicator,
   Alert,
   Pressable,
@@ -416,7 +417,7 @@ export default function CinemaDownloadsScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, position: 'relative' },
-  pressed: { opacity: 0.72 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.72 } : {},
   header: {
     position: 'absolute',
     left: 0,

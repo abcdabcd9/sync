@@ -1,5 +1,6 @@
 import React, { useCallback, useRef, useState } from 'react';
 import {
+  Platform,
   ActivityIndicator,
   Alert,
   Keyboard,
@@ -205,5 +206,5 @@ const styles = StyleSheet.create({
     lineHeight: 21,
   },
   disabled: { opacity: 0.6 },
-  pressed: { opacity: 0.72 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.72 } : {},
 });

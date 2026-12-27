@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
 import { File, Paths } from 'expo-file-system';
@@ -344,5 +344,5 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   coverSheetBtnText: { fontSize: 16 },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
 });

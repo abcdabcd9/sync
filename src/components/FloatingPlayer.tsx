@@ -633,5 +633,5 @@ const styles = StyleSheet.create({
     shadowRadius: 14,
     elevation: 8,
   },
-  pressed: { opacity: 0.65 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.65 } : {},
 });

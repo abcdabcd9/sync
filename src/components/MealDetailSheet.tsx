@@ -182,6 +182,7 @@ export default function MealDetailSheet({
             </View>
 
             <TouchableOpacity
+              activeOpacity={Platform.OS === 'android' ? 1 : 0.75}
               style={[styles.actionBtn, { backgroundColor: checked ? palette.background : palette.primary }]}
               onPress={handleAction}
             >

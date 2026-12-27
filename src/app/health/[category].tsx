@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Platform,
   Alert,
   Pressable,
   ScrollView,
@@ -1152,18 +1153,18 @@ export default function HealthCategoryDetailScreen() {
       >
         <View style={[styles.modalCard, { backgroundColor: palette.cardBg }]}>
             <View style={[styles.modalHeader, { borderBottomColor: palette.separator }]}>
-              <TouchableOpacity onPress={() => setAddModalVisible(false)}>
+              <TouchableOpacity activeOpacity={Platform.OS === 'android' ? 1 : 0.65} onPress={() => setAddModalVisible(false)}>
                 <Text style={[styles.modalBtnText, { color: palette.secondaryText }]}>取消</Text>
               </TouchableOpacity>
               <Text style={[styles.modalTitle, font('700'), { color: palette.primaryText }]}>
                 {spec.addLabel}
               </Text>
               {category === 'water' || category === 'diet' || category === 'cycle' ? (
-                <TouchableOpacity onPress={() => setAddModalVisible(false)}>
+                <TouchableOpacity activeOpacity={Platform.OS === 'android' ? 1 : 0.65} onPress={() => setAddModalVisible(false)}>
                   <Text style={[styles.modalBtnText, font('600'), { color: palette.accent }]}>完成</Text>
                 </TouchableOpacity>
               ) : (
-                <TouchableOpacity onPress={handleSaveModalEntry}>
+                <TouchableOpacity activeOpacity={Platform.OS === 'android' ? 1 : 0.65} onPress={handleSaveModalEntry}>
                   <Text style={[styles.modalBtnText, font('600'), { color: palette.accent }]}>保存</Text>
                 </TouchableOpacity>
               )}
@@ -1568,7 +1569,6 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.08,
     shadowRadius: 4,
-    elevation: 1,
   },
   rangeLabel: { fontSize: 14 },
   chartSubLabel: {
@@ -1811,5 +1811,5 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   moodChipText: { fontSize: 14 },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
 });

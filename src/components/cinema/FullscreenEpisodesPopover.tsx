@@ -1,5 +1,5 @@
 import React, { type ComponentRef, type RefObject } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import type { EpisodeItem } from '../../types/cinema';
 import SemanticIcon from '../ui/SemanticIcon';
 import { useSharedTypography } from '../ui/sharedTypography';
@@ -188,5 +188,5 @@ const styles = StyleSheet.create({
     lineHeight: 16,
     paddingTop: 4,
   },
-  pressed: { opacity: 0.7 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.7 } : {},
 });

@@ -154,8 +154,11 @@ export default function GlassSurface({ children, dark, style, radius = 40, blurT
   //    Android 分支只输出「单层半透明纯色材质」，从结构上保证不可能再挂载 BlurView。
   // 原版材质：与重构前 CustomTabBar.js 的 Dock 容器背景一致（95% 不透明纯色）。
   const androidTint = dark ? ANDROID_GLASS_MATERIAL_DARK : ANDROID_GLASS_MATERIAL_LIGHT;
+  // 🧊 Android 上对无实色底的容器设 elevation 会把黑色投影直接透到 95% 白色材质背后，
+  //    白天模式看起来发灰发黑且点击时透出黑影，因此在 Android 层统一归零 elevation。
+  const containerStyle = android ? [shell, { elevation: 0 }] : shell;
   return (
-    <View style={shell}>
+    <View style={containerStyle}>
       <View pointerEvents="none" style={[styles.material, corners]}>
         {opaque ? (
           <View style={[StyleSheet.absoluteFill, { backgroundColor: dark ? '#343537' : '#f1f1f3' }]} />

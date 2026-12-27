@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Platform,
   Modal,
   Pressable,
   StyleSheet,
@@ -671,5 +672,5 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontVariant: ['tabular-nums'],
   },
-  pressed: { opacity: 0.72 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.72 } : {},
 });

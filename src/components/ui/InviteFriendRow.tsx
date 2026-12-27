@@ -10,7 +10,7 @@
 //
 // 该 symbol 是「02 · 普通模式播放器」页面唯一可读的邀请控件，作为权威视觉基准。
 
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { glassControlColors, glassControlMetrics, glassControlType, typeStyle } from './glassControls';
 import { useSharedTypography } from './sharedTypography';
 
@@ -144,7 +144,7 @@ const styles = StyleSheet.create({
   avatarInitial: { textAlign: 'center', textAlignVertical: 'center' },
   labels: { flex: 1, marginLeft: 14, justifyContent: 'center' },
   action: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
-  pressed: { opacity: 0.72 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.72 } : {},
   blocked: { opacity: 0.5 },
   divider: { position: 'absolute', bottom: 0 },
 });

@@ -176,7 +176,7 @@ export default function CustomTabBar({
     return (
       <Pressable key={route.key} onPress={onPress}
         accessibilityRole="tab" accessibilityState={{ selected: isFocused }}
-        style={({ pressed }) => [styles.tabItem, { opacity: pressed ? 0.4 : 1 }]}>
+        style={({ pressed }) => [styles.tabItem, { opacity: pressed && Platform.OS === 'ios' ? 0.4 : 1 }]}>
         <View style={styles.iconContainer}>
           {useCinemaIcons ? (
             <SemanticIcon name={semanticIcon} size={24} color={color} weight="600" />

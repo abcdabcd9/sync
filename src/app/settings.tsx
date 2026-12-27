@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  Platform,
   Alert,
   Keyboard,
   Pressable,
@@ -499,5 +500,5 @@ const styles = StyleSheet.create({
     lineHeight: 28,
   },
   disabled: { opacity: 0.5 },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
 });

@@ -5,6 +5,7 @@ import {
   DeviceEventEmitter,
   Easing,
   Modal,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -255,5 +256,5 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   rowLabel: { fontSize: 16, lineHeight: 21 },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
 });

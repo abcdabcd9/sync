@@ -226,7 +226,7 @@ export default function ChatLocationScreen() {
           style={[styles.btn, styles.btnGhost, { borderColor: palette.cardBorder, opacity: isRelocating ? 0.5 : 1 }]}
           onPress={handleRelocate}
           disabled={isRelocating}
-          activeOpacity={0.7}
+          activeOpacity={Platform.OS === 'android' ? 1 : 0.7}
           accessibilityRole="button"
           accessibilityLabel="重新定位"
         >
@@ -245,7 +245,7 @@ export default function ChatLocationScreen() {
           ]}
           onPress={handleSend}
           disabled={status !== 'ready'}
-          activeOpacity={0.8}
+          activeOpacity={Platform.OS === 'android' ? 1 : 0.8}
           accessibilityRole="button"
           accessibilityLabel="发送位置"
         >
@@ -255,7 +255,7 @@ export default function ChatLocationScreen() {
       </View>
 
       <View style={styles.footer}>
-        <TouchableOpacity onPress={handleBack} activeOpacity={0.6} accessibilityRole="button" accessibilityLabel="取消">
+        <TouchableOpacity onPress={handleBack} activeOpacity={Platform.OS === 'android' ? 1 : 0.6} accessibilityRole="button" accessibilityLabel="取消">
           <Text style={[styles.cancelText, { color: palette.textSecondary }]}>取消</Text>
         </TouchableOpacity>
       </View>

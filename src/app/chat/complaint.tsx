@@ -1,6 +1,6 @@
 import type { ComplaintParams } from '../../types/navigation';
 import React, { useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
@@ -120,7 +120,7 @@ export default function ComplaintScreen() {
       <Pressable
         style={({ pressed }) => [
           styles.submitBtn,
-          { backgroundColor: palette.danger, opacity: submitting ? 0.55 : pressed ? 0.85 : 1 },
+          { backgroundColor: palette.danger, opacity: submitting ? 0.55 : pressed && Platform.OS === 'ios' ? 0.85 : 1 },
         ]}
         onPress={handleSubmit}
         disabled={submitting}
@@ -177,5 +177,5 @@ const styles = StyleSheet.create({
   submitText: {
     color: '#ffffff',
   },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
 });

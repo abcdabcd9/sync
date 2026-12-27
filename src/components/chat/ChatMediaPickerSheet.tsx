@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Platform,
   ActivityIndicator,
   FlatList,
   Modal,
@@ -460,5 +461,5 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
   },
   footerLinkText: { fontSize: 14 },
-  pressed: { opacity: 0.7 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.7 } : {},
 });

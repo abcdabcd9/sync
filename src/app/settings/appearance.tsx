@@ -1,6 +1,6 @@
 import React from 'react';
 import type { ThemeMode } from '../../types/settings';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
@@ -92,5 +92,5 @@ const styles = StyleSheet.create({
   },
   textWrap: { flex: 1 },
   desc: { marginTop: 3 },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
 });

@@ -1,5 +1,5 @@
 import React, { type ComponentRef, type RefObject } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import SemanticIcon from '../ui/SemanticIcon';
 import { useSharedTypography } from '../ui/sharedTypography';
 import FullscreenPanel from './FullscreenPanel';
@@ -138,5 +138,5 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
   },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
 });

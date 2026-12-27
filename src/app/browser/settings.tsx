@@ -193,7 +193,7 @@ function Toggle({
               shadowRadius: 1.5,
               shadowOffset: { width: 0, height: 1 },
             },
-            default: { elevation: 2 },
+            default: {},
           }),
         }}
       />

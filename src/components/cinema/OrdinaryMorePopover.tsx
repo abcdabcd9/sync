@@ -1,5 +1,5 @@
 import React, { type ComponentRef, type RefObject } from 'react';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
 import { glassControlColors } from '../ui/glassControls';
@@ -240,5 +240,5 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 16,
   },
-  pressed: { opacity: 0.65 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.65 } : {},
 });

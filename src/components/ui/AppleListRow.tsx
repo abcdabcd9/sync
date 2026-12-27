@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import type { ColorValue } from 'react-native';
 import { useState } from 'react';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from '../../context/ThemeContext';
 import { SPRING } from '../../constants/motion';
 import { haptic } from '../../constants/haptics';
@@ -59,7 +59,7 @@ export default function AppleListRow({
           borderTopRightRadius: isFirst ? 14 : 0,
           borderBottomLeftRadius: isLast ? 14 : 0,
           borderBottomRightRadius: isLast ? 14 : 0,
-          opacity: pressed && onPress ? 0.86 : 1,
+          opacity: pressed && onPress && Platform.OS === 'ios' ? 0.86 : 1,
         },
       ]}
       accessibilityRole="button"

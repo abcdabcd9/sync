@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAppSettings } from '../../hooks/useAppSettings';
 import { CHAT_BACKGROUNDS, labelOf } from '../../constants/settings';
@@ -130,7 +130,7 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   right: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.42)',

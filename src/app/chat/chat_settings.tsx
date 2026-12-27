@@ -1,7 +1,7 @@
 import type { ChatSettingsParams } from '../../types/navigation';
 import type { ProfilesRow } from '../../types/database';
 import React, { useEffect, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
@@ -373,5 +373,5 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
 });

@@ -242,7 +242,7 @@ export default React.memo(function MessageBubble({
               backgroundColor: isMe ? chatTheme.bubbleOutBg : chatTheme.bubbleInBg,
               borderBottomRightRadius: isMe ? 6 : 20,
               borderBottomLeftRadius: isMe ? 20 : 6,
-              opacity: pressed ? 0.8 : 1,
+              opacity: pressed && Platform.OS === 'ios' ? 0.8 : 1,
             },
           ]}
         >
@@ -342,7 +342,7 @@ export default React.memo(function MessageBubble({
               { backgroundColor: isCinemaEnded ? chatTheme.divider : chatTheme.bubbleOutBg },
             ]}
             onPress={() => onJoinCinema(displayText)}
-            activeOpacity={isCinemaEnded ? 1 : 0.8}
+            activeOpacity={isCinemaEnded || Platform.OS === 'android' ? 1 : 0.8}
             disabled={isCinemaEnded}
           >
             <Text style={[styles.invitePrimaryText, { color: isCinemaEnded ? chatTheme.mutedText : '#FFFFFF' }]}>
@@ -388,14 +388,14 @@ export default React.memo(function MessageBubble({
               <TouchableOpacity
                 style={styles.inviteSecondaryBtn}
                 onPress={() => onRejectPartner(item)}
-                activeOpacity={0.7}
+                activeOpacity={Platform.OS === 'android' ? 1 : 0.7}
               >
                 <Text style={[styles.inviteSecondaryText, { color: chatTheme.secondaryText }]}>拒绝</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.invitePrimaryBtn, styles.inviteAcceptBtn, { backgroundColor: chatTheme.bubbleOutBg }]}
                 onPress={() => onAcceptPartner(item)}
-                activeOpacity={0.8}
+                activeOpacity={Platform.OS === 'android' ? 1 : 0.8}
               >
                 <Text style={[styles.invitePrimaryText, { color: '#FFFFFF' }]}>接受邀请</Text>
               </TouchableOpacity>
@@ -425,8 +425,7 @@ export default React.memo(function MessageBubble({
       )}
 
       <View ref={bubbleRef} style={styles.bubbleWrapper}>
-        <Pressable 
-          android_ripple={{ color: 'rgba(0,0,0,0.15)', borderless: false }} 
+        <Pressable
           style={({ pressed }) => {
             const isMedia = msgType === 'image' || msgType === 'video';
             const isAudio = msgType === 'audio';
@@ -574,7 +573,7 @@ const styles = StyleSheet.create({
   audioDurationText: { fontSize: 13, fontWeight: '500', fontVariant: ['tabular-nums'], minWidth: 32, textAlign: 'right' }, 
   bubbleMedia: { width: '100%', height: '100%' }, playIconOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.25)' },
   actionMessageContainer: { alignItems: 'center', marginVertical: 12 }, actionMessageText: { fontSize: 12, color: '#888888', backgroundColor: 'rgba(150,150,150,0.15)', paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12, overflow: 'hidden', fontWeight: '500' },
-  inviteCard: { width: 268, padding: 16, borderRadius: 22, shadowColor: '#000', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.08, shadowRadius: 16, elevation: 3 },
+  inviteCard: { width: 268, padding: 16, borderRadius: 22, shadowColor: '#000', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.08, shadowRadius: 16 },
   inviteHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 14 },
   inviteIconBox: { width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
   inviteMeta: { flex: 1, gap: 3 },

@@ -347,7 +347,7 @@ export default function HealthSettingsScreen() {
             <Text style={[styles.editorTitle, font('700'), { color: palette.primaryText }]}>
               {activeSubModal ? subModalTitle[activeSubModal] : ''}
             </Text>
-            <TouchableOpacity onPress={() => setActiveSubModal(null)} style={styles.editorBtn}>
+            <TouchableOpacity activeOpacity={Platform.OS === 'android' ? 1 : 0.65} onPress={() => setActiveSubModal(null)} style={styles.editorBtn}>
               <Text style={[styles.editorSave, font('600'), { color: palette.accent }]}>完成</Text>
             </TouchableOpacity>
           </View>
@@ -705,13 +705,13 @@ export default function HealthSettingsScreen() {
       >
         <View style={[styles.editorCard, { backgroundColor: palette.cardBg }]}>
           <View style={[styles.editorHeader, { borderBottomColor: palette.separator }]}>
-            <TouchableOpacity onPress={() => setEditingMeal(null)} style={styles.editorBtn}>
+            <TouchableOpacity activeOpacity={Platform.OS === 'android' ? 1 : 0.65} onPress={() => setEditingMeal(null)} style={styles.editorBtn}>
               <Text style={[styles.editorBtnText, { color: palette.secondaryText }]}>取消</Text>
             </TouchableOpacity>
             <Text style={[styles.editorTitle, font('600'), { color: palette.primaryText }]}>
               编辑{editingMeal}
             </Text>
-            <TouchableOpacity onPress={saveMealEditor} style={styles.editorBtn}>
+            <TouchableOpacity activeOpacity={Platform.OS === 'android' ? 1 : 0.65} onPress={saveMealEditor} style={styles.editorBtn}>
               <Text style={[styles.editorSave, font('600'), { color: palette.accent }]}>保存</Text>
             </TouchableOpacity>
           </View>
@@ -761,7 +761,7 @@ const styles = StyleSheet.create({
   stepValue: { fontSize: 16, minWidth: 82, textAlign: 'center' },
   inputRow: { paddingHorizontal: 16, paddingBottom: 16 },
   input: { fontSize: 16, padding: 0 },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
   modalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.45)',

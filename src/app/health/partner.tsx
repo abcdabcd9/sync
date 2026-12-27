@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -278,5 +279,5 @@ const styles = StyleSheet.create({
   },
   sparkBar: { width: 6, borderRadius: 3 },
   footer: { textAlign: 'center', marginTop: 22 },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
 });

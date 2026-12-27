@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -250,5 +251,5 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 19,
   },
-  pressed: { opacity: 0.65 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.65 } : {},
 });

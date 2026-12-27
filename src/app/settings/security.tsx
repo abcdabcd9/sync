@@ -1,6 +1,6 @@
 // --- START OF FILE src/app/settings/security.tsx ---
 import React, { useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router } from 'expo-router';
 
@@ -294,6 +294,6 @@ const styles = StyleSheet.create({
   },
   dangerBtnDisabled: { opacity: 0.5 },
   dangerHint: { lineHeight: 18, marginTop: 10, paddingHorizontal: 4 },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
 });
 // --- END OF FILE src/app/settings/security.tsx ---

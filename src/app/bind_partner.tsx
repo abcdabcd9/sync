@@ -1,7 +1,7 @@
 // --- START OF FILE src/app/bind_partner.tsx ---
 import type { FriendProfile } from '../hooks/chat/useChatList';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { View, Text, StyleSheet, FlatList, Pressable, Alert, ActivityIndicator, Modal, ScrollView, useWindowDimensions } from 'react-native';
+import { Platform, View, Text, StyleSheet, FlatList, Pressable, Alert, ActivityIndicator, Modal, ScrollView, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
@@ -1027,6 +1027,6 @@ const styles = StyleSheet.create({
   friendRowFirst: { borderTopLeftRadius: 18, borderTopRightRadius: 18 },
   friendRowLast: { borderBottomLeftRadius: 18, borderBottomRightRadius: 18 },
   friendName: { flex: 1 },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
 });
 // --- END OF FILE src/app/bind_partner.tsx ---

@@ -3,7 +3,7 @@ import type { LocalChatMessage } from '../hooks/chat/useChatMessages';
 import type { ChatActionMessage } from './ChatContextMenu';
 import type { ChatInputHandle } from './ChatInputBar';
 import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { View, Text, StyleSheet, FlatList, Keyboard, Modal, ActivityIndicator, Alert, Pressable } from 'react-native';
+import { View, Text, StyleSheet, FlatList, Keyboard, Modal, ActivityIndicator, Alert, Platform, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import GlassSurface from './ui/GlassSurface';
@@ -856,7 +856,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
                       borderBottomWidth: StyleSheet.hairlineWidth,
                       borderBottomColor: chatTheme.divider,
                     },
-                    pressed && { opacity: 0.65 },
+                    pressed && Platform.OS === 'ios' && { opacity: 0.65 },
                   ]}
                 >
                   <Text style={[styles.moreMenuLabel, { color: chatTheme.primaryText }]}>
@@ -899,7 +899,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
           <View style={styles.confirmActions}>
             <Pressable
               onPress={() => setConfirmDialog(null)}
-              style={({ pressed }) => [styles.confirmBtn, pressed && { opacity: 0.6 }]}
+              style={({ pressed }) => [styles.confirmBtn, pressed && Platform.OS === 'ios' && { opacity: 0.6 }]}
             >
               <Text style={[styles.confirmCancelText, { color: chatTheme.primaryText }]}>
                 取消
@@ -908,7 +908,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
             <View style={[styles.confirmVertSep, { backgroundColor: chatTheme.divider }]} />
             <Pressable
               onPress={handleConfirmDialogAction}
-              style={({ pressed }) => [styles.confirmBtn, pressed && { opacity: 0.6 }]}
+              style={({ pressed }) => [styles.confirmBtn, pressed && Platform.OS === 'ios' && { opacity: 0.6 }]}
             >
               <Text
                 style={[

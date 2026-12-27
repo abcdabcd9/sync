@@ -1,6 +1,6 @@
 import type { FriendPermissionParams } from '../../types/navigation';
 import React, { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams } from 'expo-router';
 
@@ -123,5 +123,5 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     lineHeight: 19,
   },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
 });

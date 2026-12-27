@@ -1,6 +1,6 @@
 import type { KnownAccount } from '../../hooks/useAccountSwitcher';
 import React, { useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
@@ -338,5 +338,5 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     gap: 12,
   },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
 });

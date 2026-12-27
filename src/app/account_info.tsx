@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
+  Platform,
   ActivityIndicator,
   Alert,
   Image,
@@ -839,11 +840,11 @@ export default function AccountInfoScreen() {
           )}
 
           <View style={[styles.modalActions, { borderTopColor: palette.separator }]}>
-            <TouchableOpacity style={styles.modalBtn} onPress={() => setActiveModal(null)}>
+            <TouchableOpacity activeOpacity={Platform.OS === 'android' ? 1 : 0.65} style={styles.modalBtn} onPress={() => setActiveModal(null)}>
               <Text style={[styles.modalBtnText, { color: palette.secondaryText }]}>取消</Text>
             </TouchableOpacity>
             <View style={[styles.modalDivider, { backgroundColor: palette.separator }]} />
-            <TouchableOpacity style={styles.modalBtn} onPress={handleSaveEdit} disabled={isSaving}>
+            <TouchableOpacity activeOpacity={Platform.OS === 'android' ? 1 : 0.65} style={styles.modalBtn} onPress={handleSaveEdit} disabled={isSaving}>
               {isSaving ? (
                 <ActivityIndicator size="small" color={palette.accent} />
               ) : (
@@ -951,7 +952,7 @@ const styles = StyleSheet.create({
   rowValue: { maxWidth: 180, textAlign: 'right' },
   rowValueWide: { maxWidth: 210, textAlign: 'right' },
   hintText: { marginTop: 12, paddingHorizontal: 12 },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
   modalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.45)',

@@ -180,5 +180,5 @@ const styles = StyleSheet.create({
   },
   textWrap: { flex: 1 },
   hint: { fontSize: 12, lineHeight: 18, marginTop: 14, paddingHorizontal: 8 },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
 });

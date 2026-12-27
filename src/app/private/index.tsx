@@ -593,5 +593,5 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  pressed: { opacity: 0.72 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.72 } : {},
 });

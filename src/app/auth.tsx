@@ -240,7 +240,7 @@ export default function AuthScreen() {
           <Pressable
             style={({ pressed }) => [
               styles.mainBtn,
-              { backgroundColor: palette.accent, opacity: loading ? 0.65 : pressed ? 0.85 : 1 },
+              { backgroundColor: palette.accent, opacity: loading ? 0.65 : pressed && Platform.OS === 'ios' ? 0.85 : 1 },
             ]}
             onPress={handleAuth}
             disabled={loading}
@@ -353,5 +353,5 @@ const styles = StyleSheet.create({
   },
   mainBtnText: { color: '#ffffff', fontSize: 16 },
   switchBtn: { alignSelf: 'center', padding: 8 },
-  pressed: { opacity: 0.7 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.7 } : {},
 });

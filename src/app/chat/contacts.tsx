@@ -1,6 +1,6 @@
 import type { FriendProfile, FriendRelation, FriendRequestWithProfile } from '../../hooks/chat/useChatList';
 import React, { useCallback } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
@@ -301,5 +301,5 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   contactName: { flex: 1, flexShrink: 1 },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
 });

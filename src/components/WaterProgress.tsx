@@ -323,7 +323,7 @@ const styles = StyleSheet.create({
   trackHitbox: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0 },
   fill: { height: '100%', borderRadius: 6 },
   knob: { position: 'absolute', width: 24, height: 24, borderRadius: 12, borderWidth: 4, marginLeft: -12 },
-  pressed: { opacity: 0.7 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.7 } : {},
   modalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.45)',

@@ -1,5 +1,5 @@
 import React, { type ComponentRef, type RefObject } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSharedTypography } from '../ui/sharedTypography';
 import FullscreenPanel from './FullscreenPanel';
 
@@ -104,5 +104,5 @@ const styles = StyleSheet.create({
     fontSize: 11,
     lineHeight: 15,
   },
-  pressed: { opacity: 0.7 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.7 } : {},
 });

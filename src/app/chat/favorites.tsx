@@ -1,6 +1,7 @@
 import type { FavoriteItem } from '../../hooks/chat/useChatFavorites';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Platform,
   Alert,
   Animated,
   PanResponder,
@@ -670,5 +671,5 @@ const styles = StyleSheet.create({
   undoSep: { width: 1, height: 16 },
   undoBtn: { paddingVertical: 4, paddingHorizontal: 2 },
   undoActionText: { fontSize: 14 },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
 });

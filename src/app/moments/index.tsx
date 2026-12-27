@@ -545,5 +545,5 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   visChipText: { fontSize: 14 },
-  pressed: { opacity: 0.72 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.72 } : {},
 });

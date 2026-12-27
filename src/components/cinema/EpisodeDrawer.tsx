@@ -1,6 +1,7 @@
 import React, { type ComponentRef, type RefObject } from 'react';
 import {
   Animated,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -289,5 +290,5 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 16,
   },
-  pressed: { opacity: 0.65 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.65 } : {},
 });

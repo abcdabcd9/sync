@@ -1040,7 +1040,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                       haptic.light();
                       setInputText((prev) => prev + emoji);
                     }}
-                    activeOpacity={0.5}
+                    activeOpacity={Platform.OS === 'android' ? 1 : 0.5}
                   >
                     <Text style={styles.emojiText}>{emoji}</Text>
                   </TouchableOpacity>
@@ -1251,7 +1251,7 @@ const styles = StyleSheet.create({
   },
   actionPopoverRow: { height: 52, justifyContent: 'center' },
   actionPopoverText: { fontSize: 16, fontWeight: '500' },
-  pressed: { opacity: 0.68 },
+  pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
   panelContainer: { position: 'absolute', left: 0, right: 0, paddingTop: 12 },
   verticalScrollContainer: { paddingHorizontal: 16, paddingTop: 12 },
   emojiSectionTitle: { fontSize: 13, fontWeight: '500', lineHeight: 16, marginLeft: 8, marginBottom: 14 },
