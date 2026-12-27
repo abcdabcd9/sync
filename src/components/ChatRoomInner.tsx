@@ -36,7 +36,7 @@ import { downloadToSandbox, isLocalUri, normalizeFileUri, persistMedia, resolveL
 import { sendPushNotification } from '../services/pushService';
 import MessageBubble from './MessageBubble';
 import ChatInputBar from './ChatInputBar';
-import InteractiveMediaViewer from './InteractiveMediaViewer';
+import ChatMediaPreviewModal from './chat/ChatMediaPreviewModal';
 import ChatContextMenu from './ChatContextMenu';
 import ChatCallOverlay, { type CallKind } from './chat/ChatCallOverlay';
 import ChatMediaPickerSheet from './chat/ChatMediaPickerSheet';
@@ -941,15 +941,12 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         onFallbackSystemPicker={pickAndSendMedia}
       />
 
-      <Modal visible={previewState.visible} transparent={true} animationType="none" onRequestClose={() => setPreviewState((p) => ({ ...p, visible: false }))}>
-        {previewState.visible && (
-          <InteractiveMediaViewer
-            mediaList={previewState.mediaList}
-            initialIndex={previewState.index}
-            onClose={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setPreviewState((p) => ({ ...p, visible: false })); }}
-          />
-        )}
-      </Modal>
+      <ChatMediaPreviewModal
+        visible={previewState.visible}
+        mediaList={previewState.mediaList}
+        initialIndex={previewState.index}
+        onClose={() => setPreviewState((p) => ({ ...p, visible: false }))}
+      />
       <ChatContextMenu actionMessage={actionMessage} onClose={() => setActionMessage(null)} onCopy={handleCopy} onSave={handleSaveToAlbum} onFavorite={handleFavorite} onDelete={handleDelete} onRecall={handleRecallMsg} />
       <ChatCallOverlay
         visible={callState.visible}
