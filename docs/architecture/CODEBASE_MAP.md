@@ -131,7 +131,7 @@ my-app/
 | `src/services/` | 3 | 服务封装 | `supabase.js` `pushService.js` `mediaCache.js` |
 | `src/constants/` | 9 | 常量 | `colors` `theme` `motion` `haptics` `limits` `settings` `security` `features` `browser/` |
 | `src/context/` | 1 | 全局 Context | 只有 `ThemeContext.js` |
-| `src/scripts/` | 9 | 注入 WebView 的 JS 字符串 | 广告拦截、嗅探、桌面 UA 伪装 |
+| `src/scripts/` | 9 | 注入 WebView 的 JS 字符串 | 广告过滤、网页媒体检测、桌面 UA 适配 |
 | `src/types/` | 1 | TS 迁移契约 | 只有 README，规划了 6 个未来文件 |
 
 ### 3.4 设计说明
@@ -276,12 +276,12 @@ src/app/
 
 **入口**：`browser/index.js` + `space/BrowserCard.js`
 
-**能力**：WebView 浏览器，带广告拦截、媒体嗅探（抓 m3u8/mp4）、桌面 UA 伪装、书签、历史。
+**能力**：WebView 浏览器，带广告过滤、网页媒体检测、桌面 UA 适配、书签、历史。
 
 **关键文件**：
 - [`src/app/browser/index.js`](../../src/app/browser/index.js:35) — 主页面
 - [`src/hooks/browser/useBrowserNavigation.js`](../../src/hooks/browser/useBrowserNavigation.js:22) — 导航状态
-- [`src/hooks/browser/useBrowserSniffer.js`](../../src/hooks/browser/useBrowserSniffer.js:48) — 媒体嗅探
+- [`src/hooks/browser/useBrowserSniffer.js`](../../src/hooks/browser/useBrowserSniffer.js:48) — 网页媒体检测
 - [`src/hooks/browser/useAdBlocker.js`](../../src/hooks/browser/useAdBlocker.js:23) — 广告拦截
 - [`src/scripts/browser/index.js`](../../src/scripts/browser/index.js:23) — 注入脚本拼装
 

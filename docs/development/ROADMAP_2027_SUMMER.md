@@ -107,7 +107,7 @@ git diff src/constants/       # 必须为空
 | `types/user.ts` | 用户实体、`Sync ID`、伴侣配对状态枚举（`Unpaired` / `Pending` / `Paired`） |
 | `types/health.ts` | 饮水记录（毫升 / 目标 / 时间戳）、三餐打卡（慢碳 / 蛋白质 / 完成标记） |
 | `types/social.ts` | 朋友圈动态（发帖人 / 图片 URL 数组 / 点赞列表 / 评论树） |
-| `types/media.ts` | 媒体嗅探结果、SharePlay 房间状态、控制信令（`Play` / `Pause` / `Seek` / `Ping`） |
+| `types/media.ts` | 媒体检测结果、SharePlay 房间状态、控制信令（`Play` / `Pause` / `Seek` / `Ping`） |
 | `types/index.ts` | 统一导出 |
 
 ### 2.3 参考来源

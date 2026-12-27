@@ -131,7 +131,7 @@ Dependencies point one way: 1 → 2 → 3, and 1 → 4 → 5. The rule is that l
 | `src/services/` | 3 | Service wrappers | `supabase.js` `pushService.js` `mediaCache.js` |
 | `src/constants/` | 9 | Constants | `colors` `theme` `motion` `haptics` `limits` `settings` `security` `features` `browser/` |
 | `src/context/` | 1 | Global context | Only `ThemeContext.js` |
-| `src/scripts/` | 9 | JS strings injected into WebView | Ad blocking, media sniffing, desktop UA spoofing |
+| `src/scripts/` | 9 | JS strings injected into WebView | Ad filtering, web media detection, desktop UA adaptation |
 | `src/types/` | 1 | TS migration contract | Only a README, planning 6 future files |
 
 ### 3.4 Design notes
@@ -276,12 +276,12 @@ Details in chapter 10.
 
 **Entry points**: `browser/index.js` + `space/BrowserCard.js`
 
-**Capabilities**: WebView browser with ad blocking, media sniffing (catches m3u8/mp4), desktop UA spoofing, bookmarks, history.
+**Capabilities**: WebView browser with ad filtering, web media detection, desktop UA adaptation, bookmarks, history.
 
 **Key files**:
 - [`src/app/browser/index.js`](../../src/app/browser/index.js:35) — main screen
 - [`src/hooks/browser/useBrowserNavigation.js`](../../src/hooks/browser/useBrowserNavigation.js:22) — navigation state
-- [`src/hooks/browser/useBrowserSniffer.js`](../../src/hooks/browser/useBrowserSniffer.js:48) — media sniffing
+- [`src/hooks/browser/useBrowserSniffer.js`](../../src/hooks/browser/useBrowserSniffer.js:48) — web media detection
 - [`src/hooks/browser/useAdBlocker.js`](../../src/hooks/browser/useAdBlocker.js:23) — ad blocking
 - [`src/scripts/browser/index.js`](../../src/scripts/browser/index.js:23) — injected script assembly
 

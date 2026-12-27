@@ -107,7 +107,7 @@ Create a `types/` directory at the project root. Write interface definitions onl
 | `types/user.ts` | User entity, `Sync ID`, partner pairing state enum (`Unpaired` / `Pending` / `Paired`) |
 | `types/health.ts` | Water records (ml / goal / timestamp), meal check-ins (slow carbs / protein / done flag) |
 | `types/social.ts` | Moments posts (author / image URL array / like list / comment tree) |
-| `types/media.ts` | Media sniff results, SharePlay room state, control signals (`Play` / `Pause` / `Seek` / `Ping`) |
+| `types/media.ts` | Media detection results, SharePlay room state, control signals (`Play` / `Pause` / `Seek` / `Ping`) |
 | `types/index.ts` | Barrel export |
 
 ### 2.3 Reference sources

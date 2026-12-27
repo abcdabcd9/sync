@@ -69,7 +69,7 @@
       <ul>
         <li>4 Tab 悬浮玻璃 Dock，横向手势 1:1 实时联动</li>
         <li>普通 / 全屏播放器、双端进度与剧集同步、长按 2x HUD、进度缩略图预览与自由 2D 浮窗</li>
-        <li>跳过片头片尾、HLS 离线下载 / 转封装；内置浏览器支持广告过滤、嗅探投递与观影历史</li>
+        <li>跳过片头片尾、本地离线缓存与播放管理；内置浏览器支持网页浏览、广告过滤与观影历史</li>
       </ul>
     </td>
     <td width="50%" valign="top">
@@ -180,7 +180,7 @@ src/
 ├── services/     # Supabase、推送、认证存储、缓存与离线下载/转封装（12 个）
 ├── constants/    # 颜色、主题、动效、触感、功能开关与安全声明
 ├── context/      # 全局 Context（主题等）
-├── scripts/      # WebView 注入脚本（广告拦截、媒体流嗅探）
+├── scripts/      # WebView 注入脚本（广告过滤、网页媒体检测）
 ├── types/        # TypeScript 类型契约
 └── utils/        # 纯函数与工具
 supabase/

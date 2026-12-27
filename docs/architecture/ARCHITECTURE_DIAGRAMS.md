@@ -661,7 +661,7 @@ graph TB
     end
 
     subgraph BROWSER_OLD[" 原 browser.js 424 行"]
-        BO["WebView + 历史 + 书签 + 嗅探<br/>全部混在一个文件"]
+        BO["WebView + 历史 + 书签 + 媒体检测<br/>全部混在一个文件"]
     end
 
     subgraph BROWSER_NEW[" 新 browser/ 目录"]
@@ -690,7 +690,7 @@ graph TB
     CN0 --> Q1
     CN2 --> Q1
     CN3 --> Q1
-    BN0 -.->|"嗅探投屏"| CN1
+    BN0 -.->|"媒体投递"| CN1
 
     style CINEMA_OLD fill:#FFEBEE,stroke:#C62828,stroke-width:2px
     style BROWSER_OLD fill:#FFEBEE,stroke:#C62828,stroke-width:2px

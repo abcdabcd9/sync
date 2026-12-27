@@ -672,10 +672,10 @@ if (top < 8) top = 8;
    | `PrivateSpaceCard.js` | `lock-closed` | 私密空间 | 只属于你的相册与笔记 | `/private` | `colors.primary` |
    | `MomentsCard.js` | `sparkles` | 朋友圈 | 记录此刻，与好友分享 | `/moments` | `colors.success` |
    | `CinemaCard.js` | `film` | 放映厅 | 一起看片，实时同步 | `/cinema` | `colors.primary` |
-   | `BrowserCard.js` | `globe-outline` | 浏览器 | 嗅探媒体，一键投屏 | `/browser` | `colors.iconBackground` |
+   | `BrowserCard.js` | `globe-outline` | 浏览器 | 网页媒体检测，一键投屏 | `/browser` | `colors.iconBackground` |
 
 3. **重写 `src/app/(tabs)/space.js`**（69 → 51 行）
-   - 标题从「互联空间」改为「空间」，副标题改为「私密记录 · 好友分享 · 同步观影 · 媒体嗅探」
+   - 标题从「互联空间」改为「空间」，副标题改为「私密记录 · 好友分享 · 同步观影 · 网页浏览」
    - 删除原 2 个内联 `TouchableOpacity` 按钮与全部相关样式（`cinemaButton` / `btnLeft` / `iconBox` / `btnTitle` / `btnSub` / `statusDot`）
    - 删除 `Haptics` / `Ionicons` / `useRouter` 导入（触感与路由已下沉到各卡）
 

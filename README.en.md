@@ -69,7 +69,7 @@ Current version: **`v2.0.2`**. On `main`, both `npx tsc --noEmit` and `npx expo 
       <ul>
         <li>4-tab floating glass Dock with 1:1 horizontal swipe sync</li>
         <li>Ordinary & fullscreen players, dual-end sync, long-press 2x HUD, inline seek preview & draggable 2D floating player</li>
-        <li>Skip intro/outro, HLS offline download / remux; browser with ad filter, sniffing & watch history</li>
+        <li>Skip intro/outro & offline playback management; built-in browser with ad filtering & watch history</li>
       </ul>
     </td>
     <td width="50%" valign="top">
@@ -180,7 +180,7 @@ src/
 ├── services/     # Supabase, push, auth storage, cache & offline download/remux (12 files)
 ├── constants/    # Colors, theme, motion, haptics, feature flags & security notices
 ├── context/      # Global contexts (theme, etc.)
-├── scripts/      # WebView injection scripts (ad blocking, media sniffing)
+├── scripts/      # WebView injection scripts (ad filtering, web media detection)
 ├── types/        # TypeScript contracts
 └── utils/        # Pure utilities
 supabase/
@@ -221,7 +221,7 @@ npx expo lint
 
 - **Technical Research Purpose**: This project is an open-source technical exploration of instant messaging, health tracking, and dual-end synchronized web media playback.
 - **No Content Hosting**: The developer does not host, distribute, or store third-party audio or video files, nor operate public relay servers.
-- **Lawful Use Only**: The built-in WebView and media sniffing tools are intended solely for user-generated, public domain, or properly authorized content. Users bear full legal responsibility for any misuse.
+- **Lawful Use Only**: The built-in WebView and web media detection utilities are intended solely for user-generated, public domain, or properly authorized content. Users bear full legal responsibility for any misuse.
 
 ---
 
