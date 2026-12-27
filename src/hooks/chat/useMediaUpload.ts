@@ -43,6 +43,7 @@ export interface LocalPickedAsset {
   type: 'image' | 'video';
   width?: number;
   height?: number;
+  original?: boolean;
 }
 
 export interface MediaUploadApi {

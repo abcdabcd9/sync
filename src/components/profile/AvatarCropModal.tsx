@@ -62,6 +62,15 @@ function createCropPanResponder(bridge: CropPanBridge, pan: Animated.ValueXY) {
   });
 }
 
+let cachedAvatarPhotos: MediaLibrary.Asset[] = [];
+
+async function ensureAvatarMediaPermission(): Promise<boolean> {
+  const current = await MediaLibrary.getPermissionsAsync();
+  if (current.status === 'granted' || current.accessPrivileges === 'limited') return true;
+  const requested = await MediaLibrary.requestPermissionsAsync();
+  return requested.status === 'granted' || requested.accessPrivileges === 'limited';
+}
+
 export default function AvatarCropModal({
   visible,
   onClose,
@@ -75,10 +84,10 @@ export default function AvatarCropModal({
   const { width } = useWindowDimensions();
 
   const [step, setStep] = useState<'pick' | 'crop'>('pick');
-  const [loading, setLoading] = useState(visible);
+  const [loading, setLoading] = useState(visible && cachedAvatarPhotos.length === 0);
   const [prevVisible, setPrevVisible] = useState(visible);
   const [permissionDenied, setPermissionDenied] = useState(false);
-  const [assets, setAssets] = useState<MediaLibrary.Asset[]>([]);
+  const [assets, setAssets] = useState<MediaLibrary.Asset[]>(() => cachedAvatarPhotos);
   const [selectedAsset, setSelectedAsset] = useState<MediaLibrary.Asset | null>(null);
   const [cropUri, setCropUri] = useState<string | null>(null);
   const [scale, setScale] = useState(1);
@@ -91,7 +100,13 @@ export default function AvatarCropModal({
       setCropUri(null);
       setScale(1);
       setPermissionDenied(false);
-      setLoading(true);
+      if (cachedAvatarPhotos.length > 0) {
+        setAssets(cachedAvatarPhotos);
+        setLoading(false);
+      } else {
+        setAssets([]);
+        setLoading(true);
+      }
     }
   }
 
@@ -112,27 +127,36 @@ export default function AvatarCropModal({
 
     (async () => {
       try {
-        const perm = await MediaLibrary.requestPermissionsAsync();
+        const granted = await ensureAvatarMediaPermission();
         if (cancelled) return;
-        if (perm.status !== 'granted') {
+        if (!granted) {
           setPermissionDenied(true);
-          setAssets([]);
+          if (cachedAvatarPhotos.length === 0) setAssets([]);
           setLoading(false);
           return;
         }
-        const page = await MediaLibrary.getAssetsAsync({
-          first: 80,
-          mediaType: [MediaLibrary.MediaType.photo],
-          sortBy: [[MediaLibrary.SortBy.creationTime, false]],
-        });
+        const loadOnce = () =>
+          MediaLibrary.getAssetsAsync({
+            first: 80,
+            mediaType: [MediaLibrary.MediaType.photo],
+            sortBy: [[MediaLibrary.SortBy.creationTime, false]],
+          });
+        let page: MediaLibrary.PagedInfo<MediaLibrary.Asset>;
+        try {
+          page = await loadOnce();
+        } catch {
+          await new Promise((r) => setTimeout(r, 220));
+          if (cancelled) return;
+          page = await loadOnce();
+        }
         if (!cancelled) {
-          setAssets(page.assets || []);
+          const list = page.assets || [];
+          cachedAvatarPhotos = list;
+          setAssets(list);
           setLoading(false);
         }
       } catch {
         if (!cancelled) {
-          setPermissionDenied(true);
-          setAssets([]);
           setLoading(false);
         }
       }
