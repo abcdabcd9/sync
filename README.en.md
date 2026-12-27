@@ -65,6 +65,25 @@ Current version: **`v2.0.2`**. On `main`, both `npx tsc --noEmit` and `npx expo 
 | **P3** | Performance optimization, large-file decomposition, leak checks, CI gates, and dependency hygiene | `Planned` |
 | **P4** | iOS Live Activities / Dynamic Island, native Android notification ecosystem, and OEM adaptations | `Planned` |
 
+<details>
+<summary><b>View historical tag legend (what each tag means)</b></summary>
+
+The repository preserves the following immutable engineering milestone tags for traceability:
+
+| Tag | Date | Meaning |
+| :--- | :---: | :--- |
+| **`v2.0.2`** | `2026-12-27` | Current latest code snapshot: `P2.UI` global UI refactor sealed + refreshed docs |
+| `p1-final-seal-20261204` | `2026-12-04` | `P1` final seal: architecture decoupling & 100% TypeScript migration complete |
+| `p0.3-final-20261120` | `2026-11-20` | `P0.3` final freeze: full acceptance for auth, media, Realtime & health isolation |
+| `p0.3-b5-code-freeze-20261120` | `2026-11-20` | `P0.3` batch B5 freeze (integration acceptance) |
+| `p0.3-b4-code-freeze-20261120` | `2026-11-20` | `P0.3` batch B4 freeze (health sync & pending queue safety) |
+| `p0.3-b3-code-freeze-20261119` | `2026-11-19` | `P0.3` batch B3 freeze (Realtime lifecycle & permission revocation) |
+| `p0.3-b2-code-freeze-20261119` | `2026-11-19` | `P0.3` batch B2 freeze (owner-scoped media cache isolation) |
+| `p0.3-b1-code-freeze-20261119` | `2026-11-19` | `P0.3` batch B1 freeze (auth & `authEpoch` session isolation) |
+| `p0.1-baseline` | `2026-11-16` | `P0.1` early baseline: guarded Supabase init & session preservation |
+
+</details>
+
 ---
 
 ## Key features
