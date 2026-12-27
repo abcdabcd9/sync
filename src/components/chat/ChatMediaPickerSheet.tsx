@@ -92,7 +92,18 @@ async function ensureMediaPermission(): Promise<boolean> {
   return requested.status === 'granted' || requested.accessPrivileges === 'limited';
 }
 
-// ── 1. 抽屉拖动控制器（全程零 React 重渲染，120fps 跟手展开 / 收回 / 关闭） ──
+// 统一的抽屉弹簧参数：展开、弹回、收回关闭全部共用同一套物理速度曲线（零过冲拖尾、120fps 纯原生驱动）
+const SHEET_SPRING = {
+  damping: 26,
+  stiffness: 280,
+  mass: 0.86,
+  overshootClamping: true,
+  restDisplacementThreshold: 1,
+  restSpeedThreshold: 1,
+  useNativeDriver: true,
+} as const;
+
+// ── 1. 抽屉拖动控制器（支持顶部栏 + 网格内顶部下拉收回，全程零 React 重渲染） ──
 interface DragBridge {
   startY: number;
   currentY: number;
@@ -100,6 +111,7 @@ interface DragBridge {
   collapsedY: number;
   screenHeight: number;
   expanded: boolean;
+  gridScrollY: number;
   snapTo: (target: 'expanded' | 'collapsed' | 'closed') => void;
 }
 
@@ -114,6 +126,7 @@ function createSheetDragBundle(
     collapsedY: initial.collapsedY,
     screenHeight: initial.screenHeight,
     expanded: false,
+    gridScrollY: 0,
     snapTo: () => {},
   };
 
@@ -121,6 +134,34 @@ function createSheetDragBundle(
   const listenerId = translateY.addListener(({ value }) => {
     if (Number.isFinite(value)) bridge.currentY = value;
   });
+
+  const handleDragRelease = (gs: { dy: number; vy: number }) => {
+    const midY = (bridge.expandedY + bridge.collapsedY) / 2;
+    const cur = bridge.currentY;
+    const vy = gs.vy;
+
+    // 完全展开态：绝不再退回半展开；需较大下拉幅度（≥ 28% 屏高，或明确快速下滑 > 110px）才收回关闭
+    if (bridge.expanded) {
+      const closeDistance = Math.max(200, bridge.screenHeight * 0.28);
+      if (cur > bridge.expandedY + closeDistance || (vy > 1.3 && gs.dy > 110)) {
+        bridge.snapTo('closed');
+      } else {
+        bridge.snapTo('expanded');
+      }
+      return;
+    }
+
+    // 半展开态：上滑展开全屏，明显大幅下滑才关闭
+    if (cur > bridge.collapsedY + 135 || (vy > 1.1 && gs.dy > 85)) {
+      bridge.snapTo('closed');
+      return;
+    }
+    if (vy < -0.32 || cur < midY) {
+      bridge.snapTo('expanded');
+      return;
+    }
+    bridge.snapTo('collapsed');
+  };
 
   const panResponder = PanResponder.create({
     onStartShouldSetPanResponder: () => false,
@@ -142,33 +183,33 @@ function createSheetDragBundle(
       bridge.currentY = next;
       translateY.setValue(next);
     },
-    onPanResponderRelease: (_, gs) => {
-      const midY = (bridge.expandedY + bridge.collapsedY) / 2;
-      const cur = bridge.currentY;
-      const vy = gs.vy;
-
-      // 完全展开态：不退回半展开；仅当用户明显大幅下拉顶部栏（> 24% 屏高或明确高速下滑）才退出相册，避免误触
-      if (bridge.expanded) {
-        const closeDistance = Math.max(165, bridge.screenHeight * 0.24);
-        if (cur > bridge.expandedY + closeDistance || (vy > 0.95 && gs.dy > 85)) {
-          bridge.snapTo('closed');
-        } else {
-          bridge.snapTo('expanded');
-        }
-        return;
-      }
-
-      // 半展开态：上滑展开全屏，明显下滑才退出相册
-      if (cur > bridge.collapsedY + 115 || (vy > 0.85 && gs.dy > 60)) {
-        bridge.snapTo('closed');
-        return;
-      }
-      if (vy < -0.32 || cur < midY) {
-        bridge.snapTo('expanded');
-        return;
-      }
-      bridge.snapTo('collapsed');
+    onPanResponderRelease: (_, gs) => handleDragRelease(gs),
+    onPanResponderTerminate: () => {
+      bridge.snapTo(bridge.expanded ? 'expanded' : 'collapsed');
     },
+  });
+
+  // 网格内顶部回拉手势（Android 专用 1:1 跟手拉下；iOS 由原生 ScrollView 回弹协同实现，两端体验一致）
+  const gridPanResponder = PanResponder.create({
+    onStartShouldSetPanResponder: () => false,
+    onMoveShouldSetPanResponder: (_, gs) =>
+      Platform.OS !== 'ios' &&
+      bridge.gridScrollY <= 2 &&
+      gs.dy > 14 &&
+      gs.dy > Math.abs(gs.dx) * 1.4,
+    onPanResponderTerminationRequest: () => false,
+    onPanResponderGrant: () => {
+      translateY.stopAnimation();
+      bridge.startY = bridge.currentY;
+    },
+    onPanResponderMove: (_, gs) => {
+      const pull = Math.max(0, gs.dy - 14);
+      const next = Math.min(bridge.screenHeight, bridge.startY + pull);
+      bridge.currentY = next;
+      translateY.setValue(next);
+    },
+    onPanResponderRelease: (_, gs) =>
+      handleDragRelease({ dy: Math.max(0, gs.dy - 14), vy: gs.vy }),
     onPanResponderTerminate: () => {
       bridge.snapTo(bridge.expanded ? 'expanded' : 'collapsed');
     },
@@ -176,7 +217,11 @@ function createSheetDragBundle(
 
   return {
     panHandlers: panResponder.panHandlers,
+    gridPanHandlers: gridPanResponder.panHandlers,
     isExpanded: () => bridge.expanded,
+    setGridScrollY: (y: number) => {
+      bridge.gridScrollY = y;
+    },
     setGeometry: (
       expandedY: number,
       collapsedY: number,
@@ -671,6 +716,9 @@ export default function ChatMediaPickerSheet({
   const loadingMoreRef = useRef(false);
   const loadGenRef = useRef(0);
   const closingSelfRef = useRef(false);
+  // iOS 网格内手指主动下拉跟踪（区分主动回拉与惯性回弹，绝不因惯性回弹误关）
+  const iosGridDraggingRef = useRef(false);
+  const iosGridPullRef = useRef(0);
   const onCloseRef = useRef(onClose);
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -706,6 +754,8 @@ export default function ChatMediaPickerSheet({
       if (target === 'closed') {
         if (closingSelfRef.current) return;
         closingSelfRef.current = true;
+        iosGridDraggingRef.current = false;
+        iosGridPullRef.current = 0;
         haptic.light();
         dragCtrl.setExpandedState(false);
         backdropOpacity.stopAnimation();
@@ -713,15 +763,14 @@ export default function ChatMediaPickerSheet({
         Animated.parallel([
           Animated.timing(backdropOpacity, {
             toValue: 0,
-            duration: 185,
+            duration: 240,
             easing: Easing.out(Easing.cubic),
             useNativeDriver: true,
           }),
-          Animated.timing(sheetTranslateY, {
+          // 收回与展开使用完全相同的弹簧速度参数
+          Animated.spring(sheetTranslateY, {
             toValue: height,
-            duration: 215,
-            easing: Easing.out(Easing.cubic),
-            useNativeDriver: true,
+            ...SHEET_SPRING,
           }),
         ]).start(() => {
           setMounted(false);
@@ -739,10 +788,7 @@ export default function ChatMediaPickerSheet({
       sheetTranslateY.stopAnimation();
       Animated.spring(sheetTranslateY, {
         toValue: toVal,
-        damping: 26,
-        stiffness: 300,
-        mass: 0.85,
-        useNativeDriver: true,
+        ...SHEET_SPRING,
       }).start();
     },
     [backdropOpacity, sheetTranslateY, height, expandedY, collapsedY, dragCtrl],
@@ -787,16 +833,13 @@ export default function ChatMediaPickerSheet({
       Animated.parallel([
         Animated.timing(backdropOpacity, {
           toValue: 1,
-          duration: 190,
+          duration: 240,
           easing: Easing.out(Easing.cubic),
           useNativeDriver: true,
         }),
         Animated.spring(sheetTranslateY, {
           toValue: collapsedY,
-          damping: 25,
-          stiffness: 280,
-          mass: 0.85,
-          useNativeDriver: true,
+          ...SHEET_SPRING,
         }),
       ]).start();
       return undefined;
@@ -807,15 +850,13 @@ export default function ChatMediaPickerSheet({
     Animated.parallel([
       Animated.timing(backdropOpacity, {
         toValue: 0,
-        duration: 170,
+        duration: 240,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
-      Animated.timing(sheetTranslateY, {
+      Animated.spring(sheetTranslateY, {
         toValue: height,
-        duration: 195,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
+        ...SHEET_SPRING,
       }),
     ]).start(() => {
       if (alive) setMounted(false);
@@ -935,16 +976,53 @@ export default function ChatMediaPickerSheet({
     }
   }, [mediaTypes]);
 
+  const handleGridScrollBeginDrag = useCallback(() => {
+    iosGridDraggingRef.current = true;
+    iosGridPullRef.current = 0;
+  }, []);
+
   const handleGridScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
       const y = e.nativeEvent.contentOffset.y;
-      // 仅在半展开态向上浏览网格时自动展开全屏；展开后列表回弹绝不误触关闭
+      dragCtrl.setGridScrollY(y);
+      // 半展开态向上浏览网格 → 自动丝滑展开全屏
       if (!dragCtrl.isExpanded() && y > 28) {
         animateSnap('expanded');
+        return;
+      }
+      // iOS 网格内手指主动在顶部往下回拉时，整个抽屉实时跟手下移；惯性回弹（手指已松开）完全忽略
+      if (Platform.OS === 'ios' && iosGridDraggingRef.current && !closingSelfRef.current) {
+        const baseY = dragCtrl.isExpanded() ? expandedY : collapsedY;
+        if (y < 0) {
+          const pull = Math.abs(y);
+          iosGridPullRef.current = pull;
+          sheetTranslateY.setValue(Math.min(height, baseY + pull * 1.35));
+        } else if (iosGridPullRef.current > 0) {
+          iosGridPullRef.current = 0;
+          sheetTranslateY.setValue(baseY);
+        }
       }
     },
-    [dragCtrl, animateSnap],
+    [dragCtrl, animateSnap, expandedY, collapsedY, height, sheetTranslateY],
   );
+
+  const handleGridScrollEndDrag = useCallback(() => {
+    const wasDragging = iosGridDraggingRef.current;
+    const pull = iosGridPullRef.current;
+    iosGridDraggingRef.current = false;
+    iosGridPullRef.current = 0;
+    if (Platform.OS !== 'ios' || !wasDragging || pull <= 0 || closingSelfRef.current) return;
+
+    // iOS 列表回弹系数约 0.55×，y = -115 ≈ 真实手指下拉 ~210px（约屏高 25%），大幅回拉才关闭，小幅回拉平滑弹回
+    const closePullThreshold = dragCtrl.isExpanded()
+      ? Math.max(115, height * 0.135)
+      : Math.max(85, height * 0.1);
+    if (pull >= closePullThreshold) {
+      animateSnap('closed');
+    } else {
+      animateSnap(dragCtrl.isExpanded() ? 'expanded' : 'collapsed');
+    }
+  }, [dragCtrl, height, animateSnap]);
 
   const toggleSelect = useCallback(
     (id: string) => {
@@ -1210,6 +1288,7 @@ export default function ChatMediaPickerSheet({
           </View>
         </View>
 
+        <View style={styles.bodyFlex} {...dragCtrl.gridPanHandlers}>
         <SkeletonCrossfade
           loading={loading}
           delayMs={0}
@@ -1275,7 +1354,9 @@ export default function ChatMediaPickerSheet({
               initialNumToRender={12}
               maxToRenderPerBatch={8}
               windowSize={3}
+              onScrollBeginDrag={handleGridScrollBeginDrag}
               onScroll={handleGridScroll}
+              onScrollEndDrag={handleGridScrollEndDrag}
               scrollEventThrottle={16}
               columnWrapperStyle={{ gap: tileGap }}
               contentContainerStyle={{
@@ -1288,6 +1369,7 @@ export default function ChatMediaPickerSheet({
             />
           )}
         </SkeletonCrossfade>
+        </View>
       </Animated.View>
 
       {/* 底部工具栏：原图勾选（半屏与全屏均贴底可见，随抽屉开关纯原生同步滑入滑出） */}
