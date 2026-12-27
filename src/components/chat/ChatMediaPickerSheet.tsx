@@ -550,19 +550,29 @@ const PickerVideoPreviewPlayer = memo(function PickerVideoPreviewPlayer({
     };
   }, [asset]);
 
-  const player = useVideoPlayer(playableUri, (p) => {
+  const player = useVideoPlayer(null, (p) => {
     p.loop = true;
     p.muted = false;
-    p.play();
   });
 
   useEffect(() => {
     if (!player || !playableUri) return undefined;
+    let alive = true;
+    void (async () => {
+      try {
+        await player.replaceAsync(playableUri);
+        if (!alive) return;
+        player.play();
+      } catch {}
+    })();
+
     const statusSub = player.addListener('statusChange', (ev) => {
       if (ev.status === 'readyToPlay') {
         setVideoReady(true);
-        const dur = Number(player.duration);
-        if (Number.isFinite(dur) && dur > 0) setDuration(dur);
+        try {
+          const dur = Number(player.duration);
+          if (Number.isFinite(dur) && dur > 0) setDuration(dur);
+        } catch {}
       }
     });
     const playSub = player.addListener('playingChange', (ev) => {
@@ -570,19 +580,19 @@ const PickerVideoPreviewPlayer = memo(function PickerVideoPreviewPlayer({
     });
     const timer = setInterval(() => {
       if (scrubbingRef.current) return;
-      const cur = Number(player.currentTime);
-      const dur = Number(player.duration);
-      if (Number.isFinite(cur) && cur >= 0) setPosition(cur);
-      if (Number.isFinite(dur) && dur > 0) setDuration(dur);
+      try {
+        const cur = Number(player.currentTime);
+        const dur = Number(player.duration);
+        if (Number.isFinite(cur) && cur >= 0) setPosition(cur);
+        if (Number.isFinite(dur) && dur > 0) setDuration(dur);
+      } catch {}
     }, 200);
 
     return () => {
+      alive = false;
       statusSub.remove();
       playSub.remove();
       clearInterval(timer);
-      try {
-        player.pause();
-      } catch {}
     };
   }, [player, playableUri]);
 
