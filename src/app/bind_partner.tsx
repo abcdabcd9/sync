@@ -12,7 +12,9 @@ import { useAppTheme } from '../context/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import { useHealthData } from '../hooks/useHealthData';
 import { buildProfileCacheKey } from '../hooks/profile/useProfileCache';
-import { supabase } from '../services/supabase';
+import { api } from '../../convex/_generated/api';
+import type { Id } from '../../convex/_generated/dataModel';
+import { convexClient } from '../services/convex';
 import { sendPushNotification } from '../services/pushService';
 import FigmaSwitch from '../components/ui/FigmaSwitch';
 import GlassSurface from '../components/ui/GlassSurface';
@@ -278,49 +280,26 @@ export default function BindPartnerScreen() {
       }
 
       try {
-        // 🔒 授权关系以服务端 partner_authorizations 为唯一权威来源。
-        //    get_active_partner_id() 是 SECURITY DEFINER RPC，只返回「我」的有效搭子，
-        //    客户端无法伪造、也无法通过 bound_partner_id 指针越权读取他人健康数据。
-        const { data: activePartnerId, error: partnerErr } = await supabase!.rpc('get_active_partner_id');
-        // 🛡️ B3-06：RPC 往返期间身份可能已切换 → 丢弃旧会话结果
+        if (!convexClient) throw new Error('convex-not-configured');
+        const [me, convexFriends] = await Promise.all([
+          convexClient.query(api.users.getMe, {}),
+          convexClient.query(api.friends.listFriends, {}),
+        ]);
         if (!isIdentityCurrent(origin)) return;
-        if (partnerErr) {
-          console.warn('⚠️ 读取有效搭子失败:', partnerErr?.message ?? partnerErr);
-        }
-        const currentPartnerId = activePartnerId || null;
+        const currentPartnerId = me?.partnerId ?? null;
 
-        // 🛡️ L4-R2：服务端权威结果确认后，原子提交「归属 + 搭子」。
-        //    关键：这里**只**提交 boundPartnerId，绝不把 friends 一并标记为已就绪。
-        //    归属推进到 origin 时，若上一账号的 friends 仍在，commitPageState 会因
-        //    ownerKey 不同而把 friends 重置为空 —— 因此 A 的好友不会因 B 的 RPC
-        //    先返回而复活（B3-L4-06）。B 的好友要等下面 profiles 查询成功后才写入。
         commitPageStateRef.current!(origin, { boundPartnerId: currentPartnerId });
 
-        let allFriendIds = new Set<string>();
-        const { data: fData } = await supabase!.from('friends').select('user_id, friend_id').or(`user_id.eq.${user!.id},friend_id.eq.${user!.id}`);
-        // 🛡️ B3-06：异步边界校验
-        if (!isIdentityCurrent(origin)) return;
-        if (fData) fData.forEach(r => allFriendIds.add(r.user_id === user!.id ? r.friend_id : r.user_id));
-        
-        const { data: reqData } = await supabase!.from('friend_requests').select('sender_id, receiver_id').eq('status', 'accepted').or(`sender_id.eq.${user!.id},receiver_id.eq.${user!.id}`);
-        // 🛡️ B3-06：异步边界校验
-        if (!isIdentityCurrent(origin)) return;
-        if (reqData) reqData.forEach(r => allFriendIds.add(r.sender_id === user!.id ? r.receiver_id : r.sender_id));
+        const nextFriends: FriendProfile[] = (convexFriends ?? []).map((f) => ({
+          id: f.id,
+          username: f.username,
+          nickname: f.nickname,
+          sync_id: f.syncId,
+          avatar_url: f.avatarUrl,
+          remark: f.remark ?? undefined,
+        }));
+        commitPageStateRef.current!(origin, { friends: nextFriends });
 
-        const uniqueIds = [...allFriendIds];
-        let nextFriends: FriendProfile[] = [];
-        if (uniqueIds.length > 0) {
-          const { data: profilesData } = await supabase!.from('profiles').select('id, username').in('id', uniqueIds);
-          // 🛡️ B3-06：异步边界校验
-          if (!isIdentityCurrent(origin)) return;
-          nextFriends = profilesData || [];
-          commitPageStateRef.current!(origin, { friends: nextFriends });
-        } else {
-          commitPageStateRef.current!(origin, { friends: [] });
-        }
-
-        // 3️⃣ 云端成功 → 回写本地缓存，供下次冷启动/断网秒开
-        // 🛡️ B3-06：写缓存前最后一道身份闸门，绝不把 A 的搭子/好友写进 B 的 key
         if (!isIdentityCurrent(origin)) return;
         try {
           await AsyncStorage.setItem(
@@ -331,7 +310,6 @@ export default function BindPartnerScreen() {
           console.warn('⚠️ 写入守护伴侣页缓存失败:', (writeError as { message?: unknown } | null)?.message ?? writeError);
         }
 
-        // 3️⃣-b 云端成功 → 同步回写全局好友列表缓存，让其他页面（联系人/会话）也能断网秒开
         if (nextFriends.length > 0) {
           try {
             await AsyncStorage.setItem(globalFriendsCacheKey, JSON.stringify(nextFriends));
@@ -361,70 +339,46 @@ export default function BindPartnerScreen() {
 
   const handleBindPartner = async (friendId: string, friendName: string) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    Alert.alert('邀请健康搭子', `确定邀请 [${friendName}] 成为你的健康守护人吗？\n对方同意后，你们的打卡进度将互相通知。`, [
+    Alert.alert('绑定健康搭子', `确定与 [${friendName}] 建立健康守护搭子关系吗？\n绑定后可在「健康共享权限」中按类别控制共享内容。`, [
       { text: '取消', style: 'cancel' },
-      { text: '发送邀请', onPress: async () => {
-          // 🛡️ B3-06：捕获点击瞬间的身份快照，await 之后写回前必须校验
+      { text: '确认绑定', onPress: async () => {
           const origin = { userId: user?.id ?? null, epoch: authEpoch };
-          // 🛡️ L4-R1：弹窗确认时再次确认「该操作仍属于当前会话」。
-          //    用户可能在 Alert 弹出期间切号，此时点击「发送邀请」不应产生任何副作用。
-          if (!isIdentityCurrent(origin)) return;
+          if (!isIdentityCurrent(origin) || !convexClient) return;
           commitPageStateRef.current!(origin, { loading: true });
 
-          // 🔒 单次 RPC 完成「授权记录 + 邀请卡片」的原子写入。
-          //    T6.1/FIX-01：卡片不再由客户端单独 INSERT。
-          //    旧实现是「RPC 建授权 → 客户端再 INSERT 卡片」两步：
-          //      · RPC 成功但卡片 INSERT 失败 → 留下「有授权、无卡片」的孤立 pending，
-          //        对方永远看不到邀请，却占用了「同一对最多一条 pending」的唯一索引；
-          //      · 客户端可自行决定卡片 subtype，卡片与授权事实可能不一致。
-          //    现在 request_partner 在同一事务内写授权与卡片（卡片 id = 授权 id），
-          //    任一失败整体回滚，客户端无需也不允许再写 SYNC_PARTNER_* 卡片。
-          const { data: authId, error: reqError } = await supabase!.rpc('request_partner', {
-            target_user_id: friendId,
-          });
-          // 🛡️ B3-06：RPC 往返期间身份可能已切换 → 丢弃旧会话结果，不写缓存、不弹窗
-          if (!isIdentityCurrent(origin)) return;
-          if (reqError || !authId) {
-            console.error('创建搭子邀请失败:', reqError);
-            // 🛡️ L4-R1：失败反馈同样受身份边界约束
+          try {
+            await convexClient.mutation(api.friends.bindPartner, {
+              partnerId: friendId as Id<'users'>,
+            });
+            // 同步当前勾选的健康共享类别到服务端授权表
+            const allowedCategories = Object.entries(sharingPerms)
+              .filter(([, enabled]) => Boolean(enabled))
+              .map(([k]) => k);
+            await convexClient.mutation(api.health.setPartnerAuthorization, {
+              granteeId: friendId as Id<'users'>,
+              active: allowedCategories.length > 0,
+              allowedCategories,
+            });
+          } catch (err) {
+            if (!isIdentityCurrent(origin)) return;
+            const msg = (err as { data?: { message?: string }; message?: string } | null)?.data?.message
+              ?? (err as { message?: string } | null)?.message
+              ?? '请检查网络后重试';
             runIfCurrentRef.current!(origin, () => {
               commitPageStateRef.current!(origin, { loading: false });
-              Alert.alert('发送失败', reqError?.message || '请检查网络后重试');
+              Alert.alert('绑定失败', msg);
             });
             return;
           }
 
-          // 卡片已由服务端写入，这里只构造本地缓存条目（id 与授权记录一致）。
-          const newMsg = {
-            id: authId,
-            user_id: user!.id,
-            receiver_id: friendId,
-            type: 'text',
-            text: '',
-            subtype: 'SYNC_PARTNER_INVITE',
-            isMe: true,
-            timestamp: Date.now(),
-          };
-
-          // ✅ RPC 成功后才写本地缓存
-          // 🔒 M-6：Key 必须与 useChatMessages 保持一致（含当前用户 ID）
-          const cacheKey = `@chatMessages_${user!.id}_${friendId}`;
-          const cached = await AsyncStorage.getItem(cacheKey);
-          // 🛡️ B3-06：读缓存后再次校验身份，避免把 A 的邀请卡片写进 B 的会话缓存
           if (!isIdentityCurrent(origin)) return;
-          const msgs = cached ? JSON.parse(cached) : [];
-          await AsyncStorage.setItem(cacheKey, JSON.stringify([newMsg, ...msgs]));
+          commitPageStateRef.current!(origin, { boundPartnerId: friendId });
+          await refreshPartner(friendId);
 
-          // 🛡️ L4-R1：AsyncStorage.setItem 是最后一个 await。
-          //    写入本身属于「旧会话已完成的合法操作」，不回滚（缓存归属 A 的 key，
-          //    不会污染 B）；但**后续所有反馈副作用**（推送 / loading / 震动 / 弹窗 /
-          //    导航）必须整体受身份闸门约束，否则 A 的邀请成功提示会出现在 B 的会话里。
           runIfCurrentRef.current!(origin, () => {
-            // 🔑 标题与发送者昵称全部交由云函数权威解析，前端只传干净的 body 内容
-            sendPushNotification(friendId, '', '向你发来了搭子邀请', { type: 'chat', targetId: user!.id });
-
+            sendPushNotification(friendId, '', '已与你建立健康搭子关系', { type: 'chat', targetId: user!.id });
             commitPageStateRef.current!(origin, { loading: false });
-            setPendingInvite({ friendId, friendName });
+            setPendingInvite(null);
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           });
       }}
@@ -435,26 +389,15 @@ export default function BindPartnerScreen() {
     Alert.alert('解除绑定', '确定要解除当前的健康守护伴侣吗？', [
       { text: '取消', style: 'cancel' },
       { text: '解除', style: 'destructive', onPress: async () => {
-          // 🛡️ B3-06：捕获点击瞬间的身份快照，await 之后写回前必须校验
           const origin = { userId: user?.id ?? null, epoch: authEpoch };
-          // 🛡️ L4-R1：弹窗确认时再次确认「该操作仍属于当前会话」。
-          if (!isIdentityCurrent(origin)) return;
+          if (!isIdentityCurrent(origin) || !convexClient) return;
           commitPageStateRef.current!(origin, { loading: true });
 
-          // 🔒 双向解绑必须走服务端 RPC（SECURITY DEFINER）：
-          //    客户端直连 UPDATE 只能改自己那行 profiles（对方行受 RLS 限制），
-          //    会造成"我解绑了但对方仍绑着我"的单向残留；
-          //    且原 .or() 条件会误伤两人之间的所有消息。
-          const { error: rpcError } = await supabase!.rpc('unbind_partner', {
-            target_partner_id: boundPartnerId,
-          });
-
-          // 🛡️ B3-06：解绑 RPC 往返期间身份可能已切换 → 不得清空新账号的绑定状态
-          if (!isIdentityCurrent(origin)) return;
-
-          if (rpcError) {
-            console.error('双向解绑 RPC 失败', rpcError);
-            // 🛡️ L4-R1：失败反馈同样受身份边界约束
+          try {
+            await convexClient.mutation(api.friends.unbindPartner, {});
+          } catch (rpcError) {
+            if (!isIdentityCurrent(origin)) return;
+            console.error('双向解绑失败', rpcError);
             runIfCurrentRef.current!(origin, () => {
               commitPageStateRef.current!(origin, { loading: false });
               Alert.alert('解除失败', '网络异常，请稍后重试。');
@@ -462,16 +405,9 @@ export default function BindPartnerScreen() {
             return;
           }
 
-          // ✅ RPC 成功后才更新本地状态，避免云端失败但本地已清空
-          // 🛡️ L4-R2：清空搭子同样走原子提交，归属与内容一起落地
+          if (!isIdentityCurrent(origin)) return;
           commitPageStateRef.current!(origin, { boundPartnerId: null });
-          // 🌐 同步刷新全局上下文：清空 partnerId + partnerData，
-          //    否则首页伴侣卡片仍显示已解绑的人，需要多次刷新才消失
           await refreshPartner(null);
-          // 🛡️ L4-R1：refreshPartner 是最后一个 await。
-          //    解绑 RPC 本身属于「旧会话已完成的合法操作」，不回滚；
-          //    但 loading / 成功震动属于 UI 反馈，必须整体受身份闸门约束，
-          //    否则 A 的解绑成功震动会出现在 B 的页面上。
           runIfCurrentRef.current!(origin, () => {
             commitPageStateRef.current!(origin, { loading: false });
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -512,6 +448,18 @@ export default function BindPartnerScreen() {
         JSON.stringify({ ...parsed, sharingPerms: nextPerms }),
       );
     } catch {}
+    if (visibleBoundPartnerId && convexClient) {
+      const allowedCategories = Object.entries(nextPerms)
+        .filter(([, enabled]) => Boolean(enabled))
+        .map(([k]) => k);
+      convexClient
+        .mutation(api.health.setPartnerAuthorization, {
+          granteeId: visibleBoundPartnerId as Id<'users'>,
+          active: allowedCategories.length > 0,
+          allowedCategories,
+        })
+        .catch(() => {});
+    }
   };
 
   return (

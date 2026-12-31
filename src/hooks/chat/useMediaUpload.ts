@@ -5,11 +5,13 @@ import { Platform } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as VideoThumbnails from 'expo-video-thumbnails';
 import { File } from 'expo-file-system';
-import { readAsStringAsync, EncodingType } from 'expo-file-system/legacy';
-import { decode as base64ToArrayBuffer } from 'base64-arraybuffer';
 import * as Haptics from 'expo-haptics';
 import * as Crypto from 'expo-crypto';
 
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
+import { convexClient } from '../../services/convex';
+import { uploadLocalUriToConvex } from '../../services/convexMedia';
 import { supabase } from '../../services/supabase';
 import { sendPushNotification } from '../../services/pushService';
 import { persistMedia, resolveLocalMedia } from '../../services/mediaCache';
@@ -92,35 +94,24 @@ export async function createSignedMediaUrl(
   fileName: string | null | undefined,
   expiresIn: number = SIGNED_URL_TTL,
 ): Promise<string | null> {
-  // 🔧 签名前必须先归一化路径，否则会因前缀/完整 URL 触发 Object not found
   const objectPath = cleanStoragePath(fileName);
   if (!objectPath) return null;
 
-  // 🔍 诊断日志 c：签名前（与 useSignedMediaUrl.getSignedUrl 保持同一格式，便于对照）
-  console.log(`[Storage Sign] 尝试请求签名 URL，清洗后路径: ${objectPath}`);
-
   try {
-    const { data, error } = await supabase!.storage
+    if (objectPath.startsWith('convex:')) {
+      if (!convexClient) return null;
+      const storageId = objectPath.slice('convex:'.length) as Id<'_storage'>;
+      return await convexClient.query(api.storage.getSignedMediaUrl, { storageId });
+    }
+    if (!supabase) return null;
+    const { data, error } = await supabase.storage
       .from(STORAGE_BUCKET)
       .createSignedUrl(objectPath, expiresIn);
     if (error) throw error;
     return data?.signedUrl || null;
   } catch (e) {
-    // ⚠️ 关键诊断：把「当前会话 uid」与「路径首段 uid」一起打出来。
-    //    chat_media 的 SELECT 策略要求 (storage.foldername(name))[1] = auth.uid()::text，
-    //    两者不一致时 createSignedUrl 会返回 Object not found（而非 403），
-    //    极易被误判为「文件没上传成功」。
-    const pathOwner = objectPath.split('/')[0];
-    let sessionUid: string | null = null;
-    try {
-      const { data: sessionData } = await supabase!.auth.getSession();
-      sessionUid = sessionData?.session?.user?.id ?? null;
-    } catch {}
     console.warn(
-      `生成签名 URL 失败: ${(e as { message?: string } | null | undefined)?.message || e} | 路径归属 uid: ${pathOwner} | 当前会话 uid: ${sessionUid}`
-      + (pathOwner && sessionUid && pathOwner !== sessionUid
-        ? ' | ❗ 两者不一致，签名会被 RLS 拒绝（Object not found）'
-        : ''),
+      `生成签名 URL 失败: ${(e as { message?: string } | null | undefined)?.message || e}`,
     );
     return null;
   }
@@ -133,7 +124,7 @@ export async function uploadToSupabase(
 ): Promise<UploadResult | null> {
   if (!uri) return null;
   if (!userId) {
-    console.warn('媒体上传失败: 缺少 userId，无法生成带用户命名空间的对象路径');
+    console.warn('媒体上传失败: 缺少 userId');
     return null;
   }
   try {
@@ -149,43 +140,13 @@ export async function uploadToSupabase(
       else ext = 'jpg';
     }
 
-    const base64 = await readAsStringAsync(safeUri, { encoding: EncodingType.Base64 });
-    if (!base64) throw new Error('读取本地文件失败：内容为空');
-    const arrayBuffer = base64ToArrayBuffer(base64);
-    if (!arrayBuffer || arrayBuffer.byteLength === 0) {
-      throw new Error('读取本地文件失败：字节长度为 0');
-    }
-
-    const fileName = `${userId}/${prefix}_${Date.now()}_${Crypto.randomUUID()}.${ext}`;
-
-    // 🔐 RLS 对齐校验：chat_media 的存储策略要求
-    //    (storage.foldername(name))[1] = auth.uid()::text
-    //    即对象路径第一段必须严格等于当前用户 id，否则上传会被拒绝。
-    if (!fileName.startsWith(`${userId}/`)) {
-      throw new Error(`非法对象路径（未以 userId 开头）: ${fileName}`);
-    }
-
-    // 🔍 诊断日志 a：上传前
-    console.log(`[Storage Upload] 开始上传，目标桶: ${STORAGE_BUCKET}, 路径: ${fileName}`);
-
-    const { error } = await supabase!.storage
-      .from(STORAGE_BUCKET)
-      .upload(fileName, arrayBuffer, { contentType: guessContentType(ext) });
-
-    // 🔍 诊断日志 b：上传后
-    console.log(`[Storage Upload] 上传结果: ${error ? error.message : '成功'}`);
-    if (error) throw error;
-
-    // ⚠️ 签名失败不应阻断上传流程：
-    //    对象已成功落库，messages.media_url 存的是相对路径，
-    //    渲染时 useSignedMediaUrl 会按需重新签名。这里签名仅用于「首屏秒开」优化。
-    const signedUrl = await createSignedMediaUrl(fileName, SIGNED_URL_TTL);
-    if (!signedUrl) {
-      console.warn(`[Storage Upload] 对象已上传成功但签名失败，将依赖渲染期按需签名: ${fileName}`);
-    }
-    return { path: fileName, signedUrl };
+    const uploaded = await uploadLocalUriToConvex(safeUri, 'chat', guessContentType(ext));
+    return {
+      path: `convex:${uploaded.storageId}`,
+      signedUrl: uploaded.url,
+    };
   } catch (e) {
-    console.warn('媒体上传失败:', (e as { message?: string } | null | undefined)?.message || e);
+    console.warn('Convex 媒体上传失败:', (e as { message?: string } | null | undefined)?.message || e);
     return null;
   }
 }

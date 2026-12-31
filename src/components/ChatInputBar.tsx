@@ -14,32 +14,35 @@ import { File } from 'expo-file-system';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { useAppTheme } from '../context/ThemeContext';
 import { haptic } from '../constants/haptics';
-import { supabase } from '../services/supabase';
+import { api } from '../../convex/_generated/api';
+import { convexClient } from '../services/convex';
+import { uploadLocalUriToConvex } from '../services/convexMedia';
 import GlassSurface from './ui/GlassSurface';
 import SemanticIcon from './ui/SemanticIcon';
 import SpringGlassPressable from './ui/SpringGlassPressable';
 import { chatColors } from './chat/chatDesign';
 
-// 🔒 语音转写改由受鉴权的 Edge Function 代理：
-//    客户端不再持有 Groq API Key，也不再直连 api.groq.com。
-//    服务端负责身份校验、字节/格式/时长限制、配额与超时重试。
-const TRANSCRIBE_FN = 'transcribe-audio';
-
-/** 从本地 URI 推断扩展名（expo-audio 在 iOS 产出 .m4a，Android 可能是 .m4a / .3gp / .aac） */
-const inferAudioExt = (uri: string) => {
+// 🔒 语音转写由受鉴权的 Convex Action 代理 Groq Whisper：
+//    客户端不持有任何 API Key，服务端负责鉴权与每日配额控制。
+/** 从本地 URI 推断 MIME 类型 */
+const inferAudioMime = (uri: string) => {
   const clean = String(uri || '').split('?')[0]!.split('#')[0]!;
-  const ext = clean.includes('.') ? clean.split('.').pop()!.toLowerCase() : '';
-  return /^[a-z0-9]{2,5}$/.test(ext) ? ext : 'm4a';
+  const ext = clean.includes('.') ? clean.split('.').pop()!.toLowerCase() : 'm4a';
+  if (ext === 'aac') return 'audio/aac';
+  if (ext === 'wav') return 'audio/wav';
+  if (ext === 'mp3') return 'audio/mpeg';
+  return 'audio/mp4';
 };
 
 /** 服务端稳定错误码 → 用户可读文案 */
 const TRANSCRIBE_ERROR_TEXT: Partial<Record<string, string>> = {
   UNAUTHORIZED: '登录状态已失效，请重新登录后再试。',
+  SERVER_CONFIG: '语音识别服务暂未配置密钥，请联系管理员。',
   NOT_CONFIGURED: '语音识别服务暂未配置，请联系管理员。',
   INVALID_INPUT: '录音内容不合法，请重新录制。',
   PAYLOAD_TOO_LARGE: '录音文件过大，请缩短录音时长。',
   UNSUPPORTED_FORMAT: '不支持的音频格式，请重新录制。',
-  QUOTA_EXCEEDED: '识别次数已达上限，请稍后再试。',
+  QUOTA_EXCEEDED: '今日识别次数已达上限，请明天再试。',
   QUOTA_UNAVAILABLE: '识别服务暂时不可用，请稍后再试。',
   UPSTREAM_TIMEOUT: '识别超时，请重试。',
   UPSTREAM_ERROR: '识别失败，请重试。',
@@ -53,37 +56,23 @@ type TranscribeOutcome =
 const transcribeAudioToText = async (audioUri: string): Promise<TranscribeOutcome> => {
   try {
     if (!audioUri) return { ok: false, message: '未获取到录音文件' };
+    if (!convexClient) return { ok: false, message: '转写服务未连接' };
 
     let safeUri = String(audioUri).trim();
     if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(safeUri)) {
       safeUri = 'file://' + safeUri;
     }
 
-    const ext = inferAudioExt(safeUri);
     const audioFile = new File(safeUri);
     if (!audioFile.exists) {
       return { ok: false, message: '录音文件不存在' };
     }
 
-    const formData = new FormData();
-    formData.append('file', audioFile, `voice.${ext}`);
-
-    const { data, error } = await supabase!.functions.invoke(TRANSCRIBE_FN, {
-      body: formData,
+    const uploaded = await uploadLocalUriToConvex(safeUri, 'chat', inferAudioMime(safeUri));
+    const data = await convexClient.action(api.transcribe.transcribeAudio, {
+      storageId: uploaded.storageId,
+      language: 'zh',
     });
-
-    if (error) {
-      let code = '';
-      try {
-        const ctx = error.context;
-        if (ctx && typeof ctx.json === 'function') {
-          const payload = await ctx.json();
-          code = payload?.error?.code || '';
-        }
-      } catch {}
-      console.warn('语音识别失败:', code || error.message);
-      return { ok: false, message: TRANSCRIBE_ERROR_TEXT[code] || '识别失败，录音仍保留' };
-    }
 
     const text = data && typeof data.text === 'string' ? data.text.trim() : '';
     if (!text) {
@@ -91,8 +80,9 @@ const transcribeAudioToText = async (audioUri: string): Promise<TranscribeOutcom
     }
     return { ok: true, text };
   } catch (error) {
-    console.warn('语音识别异常:', (error as { message?: unknown } | null)?.message || error);
-    return { ok: false, message: '识别失败，录音仍保留' };
+    const code = (error as { data?: { code?: string } } | null)?.data?.code ?? '';
+    console.warn('语音识别异常:', code || (error as { message?: unknown } | null)?.message || error);
+    return { ok: false, message: TRANSCRIBE_ERROR_TEXT[code] || '识别失败，录音仍保留' };
   }
 };
 

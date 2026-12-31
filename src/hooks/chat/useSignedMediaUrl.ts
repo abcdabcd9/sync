@@ -1,6 +1,11 @@
 // --- START OF FILE src/hooks/chat/useSignedMediaUrl.ts ---
 import { useEffect, useState } from 'react';
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
+import { convexClient } from '../../services/convex';
 import { supabase } from '../../services/supabase';
+
+const CONVEX_STORAGE_PREFIX = 'convex:';
 
 /**
  * 聊天媒体签名 URL（带 LRU 缓存 + 并发去重 + 身份代际防护）
@@ -240,15 +245,19 @@ export async function getSignedUrl(path: string, ttlSeconds: number = SIGNED_URL
   };
   const task = (async (): Promise<string | null> => {
     try {
-      // 🔍 诊断日志：确认真正发给 Supabase 的对象路径
-      console.log(`[Storage Sign] 尝试请求签名 URL，清洗后路径: ${objectPath}`);
-      // ⚠️ 同步抛错点：storage.from() / createSignedUrl() 均可能在返回 Promise 前抛错。
-      //    放在 try 内，确保同步异常也走 catch（旧实现会在此处产生 TDZ ReferenceError）。
-      const { data, error } = await supabase!.storage
-        .from(STORAGE_BUCKET)
-        .createSignedUrl(objectPath, ttlSeconds);
-      if (error) throw error;
-      const url = data?.signedUrl || null;
+      let url: string | null = null;
+      if (objectPath.startsWith(CONVEX_STORAGE_PREFIX)) {
+        const storageId = objectPath.slice(CONVEX_STORAGE_PREFIX.length) as Id<'_storage'>;
+        if (!convexClient || !storageId) return null;
+        url = await convexClient.query(api.storage.getSignedMediaUrl, { storageId });
+      } else {
+        if (!supabase) return null;
+        const { data, error } = await supabase.storage
+          .from(STORAGE_BUCKET)
+          .createSignedUrl(objectPath, ttlSeconds);
+        if (error) throw error;
+        url = data?.signedUrl || null;
+      }
       // 🛡️ 代际校验：身份已变化 → 绝不写入新账号缓存，也不返回给调用方
       if (!isIdentityStillValid(startOwnerId, startEpoch)) return null;
       if (url) cacheSet(cacheKey, url, ttlSeconds);

@@ -13,7 +13,13 @@ import { ThemeProvider, useAppTheme } from '../context/ThemeContext';
 import FloatingPlayer from '../components/FloatingPlayer';
 import { claimCinemaOrientation } from '../components/cinema/cinemaOrientation';
 import { usePushNotifications } from '../hooks/usePushNotifications';
-import { isSupabaseConfigured, supabaseConfigErrors } from '../services/supabase';
+import { ConvexAuthProvider } from '@convex-dev/auth/react';
+import {
+  convexAuthApi,
+  convexClient,
+  convexSecureStorage,
+  isConvexConfigured,
+} from '../services/convex';
 
 // 🔒 安全审计 #10：无需登录即可访问的公开路由白名单
 const PUBLIC_ROUTES = new Set<string | undefined>(['auth']);
@@ -221,38 +227,42 @@ function ConfigErrorView() {
       </View>
       <Text style={[styles.configErrorTitle, { color: '#F5F5F7' }]}>应用配置异常</Text>
       <Text style={[styles.configErrorText, { color: '#A6A6AE' }]}>
-        应用配置异常，暂时无法连接服务。请检查环境变量配置后重新启动应用。
+        应用配置异常，暂时无法连接服务。请检查 EXPO_PUBLIC_CONVEX_URL 环境变量配置后重新启动应用。
       </Text>
-      {supabaseConfigErrors.length > 0 ? (
-        <View style={[styles.errorCodePill, { backgroundColor: 'rgba(255, 255, 255, 0.08)' }]}>
-          <Text style={[styles.configErrorCode, { color: '#A6A6AE' }]}>
-            错误码：{supabaseConfigErrors.join(', ')}
-          </Text>
-        </View>
-      ) : null}
+      <View style={[styles.errorCodePill, { backgroundColor: 'rgba(255, 255, 255, 0.08)' }]}>
+        <Text style={[styles.configErrorCode, { color: '#A6A6AE' }]}>
+          错误码：CONVEX_URL_MISSING
+        </Text>
+      </View>
     </View>
   );
 }
 
 export default function RootLayout() {
-  // 🛡️ 启动期防御：配置校验失败时，在任何业务 Provider / hook 挂载之前直接拦截。
-  //    不创建 Supabase Client、不读写认证存储、不发网络请求、不进入登录页。
-  if (!isSupabaseConfigured) {
+  // 🛡️ 启动期防御：Convex 配置校验失败时，在任何业务 Provider / hook 挂载之前直接拦截。
+  if (!isConvexConfigured || !convexClient) {
     return <ConfigErrorView />;
   }
 
   return (
-    <ThemeProvider>
-      <AuthProvider>
-        <HealthProvider>
-          <CinemaProvider>
-            <BrowserSessionProvider>
-              <RootNavigation />
-            </BrowserSessionProvider>
-          </CinemaProvider>
-        </HealthProvider>
-      </AuthProvider>
-    </ThemeProvider>
+    <ConvexAuthProvider
+      client={convexClient}
+      api={convexAuthApi}
+      storage={convexSecureStorage}
+      ambientSignIns={[]}
+    >
+      <ThemeProvider>
+        <AuthProvider>
+          <HealthProvider>
+            <CinemaProvider>
+              <BrowserSessionProvider>
+                <RootNavigation />
+              </BrowserSessionProvider>
+            </CinemaProvider>
+          </HealthProvider>
+        </AuthProvider>
+      </ThemeProvider>
+    </ConvexAuthProvider>
   );
 }
 

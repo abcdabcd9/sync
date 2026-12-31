@@ -25,7 +25,6 @@ import { useAppTheme } from '../context/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import { useAccountSwitcher } from '../hooks/useAccountSwitcher';
 import { readProfileCache } from '../hooks/profile/useProfileCache';
-import { supabase } from '../services/supabase';
 import GlassSurface from '../components/ui/GlassSurface';
 import SemanticIcon from '../components/ui/SemanticIcon';
 import ActionSheetModal from '../components/ui/ActionSheetModal';
@@ -212,57 +211,17 @@ export default function AuthScreen() {
   };
 
   const handleOtpLogin = async () => {
-    const targetEmail = email.trim();
-    if (!targetEmail.includes('@')) {
-      triggerErrorShake('请先填写完整邮箱地址，再发送登录验证码');
-      return;
-    }
-    if (!supabase) {
-      triggerErrorShake('登录服务暂不可用');
-      return;
-    }
-    setLoading(true);
-    setErrorMsg('');
-    try {
-      const { error } = await supabase.auth.signInWithOtp({ email: targetEmail });
-      if (error) {
-        triggerErrorShake(mapAuthError({ code: error.code ?? '', message: error.message }, true));
-      } else {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        Alert.alert('登录验证邮件已发送', `已向 ${targetEmail} 发送登录验证邮件，请查收邮箱完成登录。`);
-      }
-    } catch {
-      triggerErrorShake('发送失败，请稍后重试');
-    } finally {
-      setLoading(false);
-    }
+    Alert.alert(
+      '暂未开启邮箱验证码登录',
+      '当前版本已升级至 Convex 极速直连认证，请直接使用邮箱与密码登录。',
+    );
   };
 
   const handleResetPassword = async () => {
-    const targetEmail = email.trim();
-    if (!targetEmail.includes('@')) {
-      triggerErrorShake('请先填写完整邮箱地址，再发送密码重置邮件');
-      return;
-    }
-    if (!supabase) {
-      triggerErrorShake('服务暂不可用');
-      return;
-    }
-    setLoading(true);
-    setErrorMsg('');
-    try {
-      const { error } = await supabase.auth.resetPasswordForEmail(targetEmail);
-      if (error) {
-        triggerErrorShake(mapAuthError({ code: error.code ?? '', message: error.message }, true));
-      } else {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        Alert.alert('重置邮件已发送', `已向 ${targetEmail} 发送找回密码邮件，请查收邮箱重设密码。`);
-      }
-    } catch {
-      triggerErrorShake('发送失败，请稍后重试');
-    } finally {
-      setLoading(false);
-    }
+    Alert.alert(
+      '找回密码',
+      '当前版本暂未开通邮件重置通道，请使用原密码登录或注册新账号。',
+    );
   };
 
   const handleClose = () => {
@@ -478,7 +437,7 @@ export default function AuthScreen() {
 
             <Text style={[styles.formSubHint, font('400'), { color: mutedText }]}>
               {isRegister
-                ? '注册后需前往邮箱点击验证链接激活账号'
+                ? '注册后自动登录，无需等待验证邮件'
                 : '上述邮箱与密码仅用于 Sync 登录验证'}
             </Text>
 

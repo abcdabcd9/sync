@@ -12,7 +12,10 @@ import { useHealthData } from '../../hooks/useHealthData';
 import { useChatFavorites } from '../../hooks/chat/useChatFavorites';
 import { useWatchHistory } from '../../hooks/browser/useWatchHistory';
 import { haptic } from '../../constants/haptics';
-import { supabase } from '../../services/supabase';
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
+import { convexClient } from '../../services/convex';
+import { uploadLocalUriToConvex } from '../../services/convexMedia';
 import ProfileMainView from '../../components/profile/ProfileMainView';
 import ChatMediaPickerSheet, { type PickedMediaAsset } from '../../components/chat/ChatMediaPickerSheet';
 import ActionSheetModal from '../../components/ui/ActionSheetModal';
@@ -67,12 +70,22 @@ export default function ProfileScreen() {
       // 本地缓存缺失时继续走轻量云端 count
     }
     try {
-      const { count } = await supabase!
-        .from('friends')
-        .select('*', { count: 'exact', head: true })
-        .eq('user_id', uid);
-      if (typeof count === 'number') {
-        setFriendsCountState({ ownerKey: ownerSnapshot, count });
+      if (convexClient) {
+        const list = await convexClient.query(api.friends.listFriends, {});
+        setFriendsCountState({ ownerKey: ownerSnapshot, count: list.length });
+        AsyncStorage.setItem(
+          `@friends_list_${uid}`,
+          JSON.stringify(
+            list.map((f) => ({
+              id: f.id,
+              sync_id: f.syncId,
+              nickname: f.nickname,
+              username: f.username,
+              avatar_url: f.avatarUrl,
+              remark: f.remark,
+            })),
+          ),
+        ).catch(() => {});
       }
     } catch {
       // 离线保留缓存计数
@@ -119,16 +132,15 @@ export default function ProfileScreen() {
   );
 
   useEffect(() => {
-    if (!user?.id || !partnerId) return undefined;
+    if (!user?.id || !partnerId || !convexClient) return undefined;
     let cancelled = false;
     (async () => {
       try {
-        const { data } = await supabase!
-          .from('profiles')
-          .select('nickname, username')
-          .eq('id', partnerId)
-          .maybeSingle();
+        const rows = await convexClient.query(api.users.getProfilesByIds, {
+          ids: [partnerId as Id<'users'>],
+        });
         if (cancelled) return;
+        const data = rows?.[0];
         const resolved = (data?.nickname || data?.username || '').trim();
         if (resolved) {
           setPartnerInfo({ ownerKey, partnerId, name: resolved });
@@ -184,6 +196,16 @@ export default function ProfileScreen() {
       }
       setLocalCoverUri(savedUri);
       await AsyncStorage.setItem(`@profile_cover_${userId}`, savedUri);
+      const client = convexClient;
+      if (client) {
+        uploadLocalUriToConvex(savedUri, 'cover', 'image/jpeg')
+          .then((uploaded) =>
+            client.mutation(api.users.updateProfile, {
+              coverStorageId: uploaded.storageId,
+            }),
+          )
+          .catch(() => {});
+      }
       haptic.success();
     } catch {
       Alert.alert('更换失败', '请稍后重试选择图片。');
@@ -217,7 +239,7 @@ export default function ProfileScreen() {
         isSignedIn={isSignedIn}
         loadingProfile={loadingProfile}
         avatarUrl={isSignedIn ? (localAvatarUri || profile?.avatar_url || null) : null}
-        coverUrl={isSignedIn ? localCoverUri : null}
+        coverUrl={isSignedIn ? (localCoverUri || profile?.cover_url || null) : null}
         nickname={nickname}
         syncIdText={syncIdText}
         bioText={bioText}

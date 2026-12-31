@@ -13,7 +13,8 @@ import {
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
-import { supabase } from '../../services/supabase';
+import { api } from '../../../convex/_generated/api';
+import { convexClient } from '../../services/convex';
 import { haptic } from '../../constants/haptics';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors, chatType } from '../../components/chat/chatDesign';
@@ -50,68 +51,66 @@ export default function ChatSearchScreen() {
     if (searchInFlightRef.current) return;
     if (keyword === lastQueriedRef.current) return;
 
+    if (!convexClient || !user?.id) {
+      Alert.alert('提示', '请先登录后再搜索好友。');
+      return;
+    }
+
     Keyboard.dismiss();
     setIsSearching(true);
     haptic.light();
     searchInFlightRef.current = true;
     lastQueriedRef.current = keyword;
 
-    let foundUsers = null;
+    let targetUser: {
+      id: typeof api.friends.sendRequest._args.toUserId;
+      syncId: string;
+      nickname: string;
+      avatarUrl: string | null;
+      allowFriendRequest: boolean;
+    } | null = null;
     try {
-      const { data } = await supabase!
-        .from('profiles')
-        .select('id, username, nickname')
-        .eq('sync_id', keyword)
-        .limit(1);
-      foundUsers = data;
+      targetUser = await convexClient.query(api.users.searchBySyncId, { keyword });
+    } catch {
+      targetUser = null;
     } finally {
       searchInFlightRef.current = false;
       setIsSearching(false);
     }
 
-    if (!foundUsers || foundUsers.length === 0) {
+    if (!targetUser) {
       lastQueriedRef.current = '';
       Alert.alert('未找到用户', '请确认对方的 Sync ID 是否正确');
       return;
     }
 
-    const targetUser = foundUsers[0]!;
-    if (targetUser.id === user?.id) {
-      Alert.alert('提示', '不能添加自己哦');
+    if (!targetUser.allowFriendRequest) {
+      Alert.alert('提示', '对方暂不接受好友申请');
       return;
     }
 
-    const { data: existing } = await supabase!
-      .from('friends')
-      .select('id')
-      .or(
-        `and(user_id.eq.${user!.id},friend_id.eq.${targetUser.id}),and(user_id.eq.${targetUser.id},friend_id.eq.${user!.id})`,
-      )
-      .limit(1);
-    if (existing && existing.length > 0) {
-      Alert.alert('提示', '已经是好友了');
-      return;
-    }
-
-    const targetName = targetUser.nickname || targetUser.username;
+    const targetName = targetUser.nickname || targetUser.syncId;
     Alert.alert('找到用户', `向 [${targetName}] 发送好友请求？`, [
       { text: '取消', style: 'cancel' },
       {
         text: '发送请求',
         onPress: async () => {
           haptic.success();
-          if (!user?.id) return;
-          const { error } = await supabase!
-            .from('friend_requests')
-            .insert({ sender_id: user.id, receiver_id: targetUser.id });
-          if (error && error.code === '23505') {
-            Alert.alert('提示', '请求已发送，等待对方通过。');
-          } else if (error) {
-            Alert.alert('发送失败', '好友请求发送失败，请稍后重试。');
-          } else {
-            Alert.alert('发送成功', '好友请求已发送，等待对方通过。');
-            setSearchQuery('');
-            lastQueriedRef.current = '';
+          if (!user?.id || !convexClient) return;
+          try {
+            const res = await convexClient.mutation(api.friends.sendRequest, {
+              toUserId: targetUser.id,
+            });
+            if ('alreadyFriends' in res && res.alreadyFriends) {
+              Alert.alert('提示', '已经是好友了');
+            } else {
+              Alert.alert('发送成功', '好友请求已发送，等待对方通过。');
+              setSearchQuery('');
+              lastQueriedRef.current = '';
+            }
+          } catch (e) {
+            const msg = (e as { data?: { message?: string } } | null)?.data?.message;
+            Alert.alert('发送失败', msg || '好友请求发送失败，请稍后重试。');
           }
         },
       },
@@ -137,7 +136,7 @@ export default function ChatSearchScreen() {
           returnKeyType="search"
           autoCapitalize="none"
           autoCorrect={false}
-          maxLength={15}
+          maxLength={24}
           autoFocus
         />
         <View style={styles.spinnerSlot}>

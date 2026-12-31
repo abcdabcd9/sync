@@ -22,7 +22,10 @@ import GlassSurface from '../components/ui/GlassSurface';
 import { useAppTheme } from '../context/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import { useHealthData } from '../hooks/useHealthData';
-import { supabase } from '../services/supabase';
+import { api } from '../../convex/_generated/api';
+import type { Id } from '../../convex/_generated/dataModel';
+import { convexClient } from '../services/convex';
+import { uploadLocalUriToConvex } from '../services/convexMedia';
 import {
   readProfileCache,
   writeProfileCache,
@@ -40,11 +43,11 @@ import ChatMediaPickerSheet, { type PickedMediaAsset } from '../components/chat/
 import { useSharedTypography } from '../components/ui/sharedTypography';
 import { getInitialChar, profileColors, profileType } from '../components/profile/profileDesign';
 
-// 🔒 安全审计 #18：输入长度与格式的硬性约束（与数据库 CHECK 约束保持一致）
-const NICKNAME_MAX = 20;
-const SYNC_ID_MIN = 3;
-const SYNC_ID_MAX = 15;
-const SYNC_ID_PATTERN = /^[A-Za-z0-9_]+$/;
+// 🔒 输入长度与格式的硬性约束（与 Convex 服务端保持一致）
+const NICKNAME_MAX = 32;
+const SYNC_ID_MIN = 4;
+const SYNC_ID_MAX = 24;
+const SYNC_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 // 云端 profiles 查询超时（毫秒）。超时即降级到本地缓存，绝不让界面永久转圈。
 const PROFILE_FETCH_TIMEOUT_MS = 8000;
@@ -62,7 +65,7 @@ const validateSyncId = (value: string) => {
   if (v.length < SYNC_ID_MIN || v.length > SYNC_ID_MAX) {
     return `Sync ID 长度需为 ${SYNC_ID_MIN}-${SYNC_ID_MAX} 个字符，当前 ${v.length} 个。`;
   }
-  if (!SYNC_ID_PATTERN.test(v)) return 'Sync ID 仅支持字母、数字与下划线（_），不能包含空格或特殊符号。';
+  if (!SYNC_ID_PATTERN.test(v)) return 'Sync ID 仅支持字母、数字、下划线（_）或短横线（-），不能包含空格。';
   return null;
 };
 
@@ -127,23 +130,33 @@ export default function AccountInfoScreen() {
         setLoadingProfile(false);
       }
 
-      // 2. 云端刷新（带超时保护）
+      // 2. 云端刷新（Convex + 超时保护）
+      let latestPartnerId: string | null = cached?.bound_partner_id ?? null;
       try {
-        const queryPromise = supabase!
-          .from('profiles')
-          .select('id, username, sync_id, nickname, last_id_modified_at')
-          .eq('id', user.id)
-          .single();
-
+        if (!convexClient) throw new Error('convex-not-configured');
         const timeoutPromise = new Promise<never>((_, reject) => {
           setTimeout(() => reject(new Error('profile-fetch-timeout')), PROFILE_FETCH_TIMEOUT_MS);
         });
 
-        const { data: myProfile, error } = await Promise.race([queryPromise, timeoutPromise]);
-        if (error) throw error;
+        const me = await Promise.race([
+          convexClient.query(api.users.getMe, {}),
+          timeoutPromise,
+        ]);
 
-        if (myProfile) {
-          const nextProfile = normalizeProfile(myProfile);
+        if (me) {
+          latestPartnerId = me.partnerId ?? null;
+          const nextProfile = normalizeProfile({
+            id: me.id,
+            username: me.username,
+            sync_id: me.syncId,
+            nickname: me.nickname,
+            avatar_url: me.avatarUrl ?? null,
+            cover_url: me.coverUrl ?? null,
+            bound_partner_id: me.partnerId ?? null,
+            last_id_modified_at: me.syncIdUpdatedAt
+              ? new Date(me.syncIdUpdatedAt).toISOString()
+              : null,
+          });
           if (isMounted) setProfile(nextProfile);
           writeProfileCache(nextProfile);
         }
@@ -154,24 +167,13 @@ export default function AccountInfoScreen() {
       // 3. 本地缓存优先恢复搭子昵称
       let cachedPartnerName = cached?.bound_partner_nickname || null;
       try {
-        const cachedPartnerId = cached?.bound_partner_id || null;
+        const cachedPartnerId = latestPartnerId || cached?.bound_partner_id || null;
         if (cachedPartnerId && !cachedPartnerName) {
           const friendsRaw = await AsyncStorage.getItem(`@friends_list_${user.id}`);
           const cachedFriends = friendsRaw ? JSON.parse(friendsRaw) : null;
           if (Array.isArray(cachedFriends)) {
             const hit = cachedFriends.find((f) => f && f.id === cachedPartnerId);
             if (hit) cachedPartnerName = hit.nickname || hit.username || null;
-          }
-
-          if (!cachedPartnerName) {
-            const chatListRaw = await AsyncStorage.getItem(`@chatList_${user.id}`);
-            const cachedChatList: {
-              friends?: Pick<ProfileCacheRecord, 'id' | 'nickname' | 'username'>[];
-            } | null = chatListRaw ? JSON.parse(chatListRaw) : null;
-            if (cachedChatList && Array.isArray(cachedChatList.friends)) {
-              const hit = cachedChatList.friends.find((f) => f && f.id === cachedPartnerId);
-              if (hit) cachedPartnerName = hit.nickname || hit.username || null;
-            }
           }
         }
       } catch (cacheError) {
@@ -183,17 +185,11 @@ export default function AccountInfoScreen() {
       }
 
       try {
-        const { data: partnerData } = await supabase!
-          .from('profiles')
-          .select('bound_partner_id')
-          .eq('id', user.id)
-          .single();
-        if (partnerData?.bound_partner_id && isMounted) {
-          const { data: pName } = await supabase!
-            .from('profiles')
-            .select('nickname, username')
-            .eq('id', partnerData.bound_partner_id)
-            .single();
+        if (latestPartnerId && convexClient && isMounted) {
+          const rows = await convexClient.query(api.users.getProfilesByIds, {
+            ids: [latestPartnerId as Id<'users'>],
+          });
+          const pName = rows?.[0];
           if (pName) {
             const partnerName = pName.nickname || pName.username;
             setBoundPartnerName(partnerName);
@@ -202,16 +198,13 @@ export default function AccountInfoScreen() {
                 ...(cached || {}),
                 ...(profileRef.current || {}),
                 id: user.id,
-                bound_partner_id: partnerData.bound_partner_id,
+                bound_partner_id: latestPartnerId,
                 bound_partner_nickname: partnerName,
               });
             }
           }
-        } else if (isMounted) {
-          const hasBoundPartner = Boolean(cached?.bound_partner_id || cachedPartnerName);
-          if (!hasBoundPartner) {
-            setBoundPartnerName('未绑定');
-          }
+        } else if (isMounted && !latestPartnerId) {
+          setBoundPartnerName('未绑定');
         }
       } catch {
         if (!cachedPartnerName) {
@@ -236,29 +229,33 @@ export default function AccountInfoScreen() {
   }, [user]);
 
   const syncPartner = useCallback(async () => {
-    if (!user?.id) return;
-    const currentUserId = user.id;
+    if (!user?.id || !convexClient) return;
 
     try {
-      const { data: mine } = await supabase!
-        .from('profiles')
-        .select('id, username, sync_id, nickname, last_id_modified_at, bound_partner_id')
-        .eq('id', currentUserId)
-        .single();
-
+      const mine = await convexClient.query(api.users.getMe, {});
       if (!mine) return;
 
-      const nextProfile = normalizeProfile(mine);
+      const nextProfile = normalizeProfile({
+        id: mine.id,
+        username: mine.username,
+        sync_id: mine.syncId,
+        nickname: mine.nickname,
+        avatar_url: mine.avatarUrl ?? null,
+        cover_url: mine.coverUrl ?? null,
+        bound_partner_id: mine.partnerId ?? null,
+        last_id_modified_at: mine.syncIdUpdatedAt
+          ? new Date(mine.syncIdUpdatedAt).toISOString()
+          : null,
+      });
       setProfile(nextProfile);
       writeProfileCache(nextProfile);
 
-      const { data: activePartnerId } = await supabase!.rpc('get_active_partner_id');
+      const activePartnerId = mine.partnerId ?? null;
       if (activePartnerId) {
-        const { data: partner } = await supabase!
-          .from('profiles')
-          .select('nickname, username')
-          .eq('id', activePartnerId)
-          .single();
+        const rows = await convexClient.query(api.users.getProfilesByIds, {
+          ids: [activePartnerId as Id<'users'>],
+        });
+        const partner = rows?.[0];
         const partnerName = partner?.nickname || partner?.username;
         if (partnerName) {
           setBoundPartnerName(partnerName);
@@ -300,8 +297,13 @@ export default function AccountInfoScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
     if (type === 'syncId' && profile?.last_id_modified_at) {
-      const { data: serverTimeStr, error } = await supabase!.rpc('get_server_time');
-      const now = error || !serverTimeStr ? Date.now() : new Date(serverTimeStr).getTime();
+      let now = Date.now();
+      try {
+        if (convexClient) {
+          const st = await convexClient.query(api.health.getServerTime, {});
+          if (st?.serverTimeMs) now = st.serverTimeMs;
+        }
+      } catch {}
 
       const lastModifiedDate = new Date(`${profile.last_id_modified_at}`).getTime();
       const diffMs = now - lastModifiedDate;
@@ -343,46 +345,41 @@ export default function AccountInfoScreen() {
       return;
     }
 
-    setIsSaving(true);
-
-    let updatePayload: Partial<Pick<ProfileCacheRecord, 'nickname' | 'sync_id' | 'last_id_modified_at'>> = {};
-    if (activeModal === 'nickname') {
-      updatePayload = { nickname: newValue };
-    } else if (activeModal === 'syncId') {
-      const { data: serverTimeStr } = await supabase!.rpc('get_server_time');
-      const nowUtc = serverTimeStr || new Date().toISOString();
-
-      updatePayload = {
-        sync_id: newValue,
-        last_id_modified_at: nowUtc,
-      };
+    if (!convexClient) {
+      Alert.alert('修改失败', '服务未连接，请稍后重试。');
+      return;
     }
 
-    const { error } = await supabase!.from('profiles').update(updatePayload).eq('id', user!.id);
-
-    setIsSaving(false);
-
-    if (error) {
-      const isSyncIdLimitError =
-        activeModal === 'syncId' &&
-        (error.code === '23514' || /sync.?id|一年|year/i.test(error.message || ''));
-
-      if (isSyncIdLimitError) {
+    setIsSaving(true);
+    let updatePayload: Partial<Pick<ProfileCacheRecord, 'nickname' | 'sync_id' | 'last_id_modified_at'>> = {};
+    try {
+      if (activeModal === 'nickname') {
+        await convexClient.mutation(api.users.updateProfile, { nickname: newValue });
+        updatePayload = { nickname: newValue };
+      } else {
+        await convexClient.mutation(api.users.updateSyncId, { newSyncId: newValue });
+        updatePayload = {
+          sync_id: newValue,
+          last_id_modified_at: new Date().toISOString(),
+        };
+      }
+    } catch (e) {
+      setIsSaving(false);
+      const data = (e as { data?: { code?: string; message?: string } } | null)?.data;
+      if (data?.code === 'RATE_LIMITED') {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
         Alert.alert('修改失败', 'Sync ID 每年仅可修改一次');
-        return;
-      } else if (error.code === '23505' && activeModal === 'syncId') {
+      } else if (data?.code === 'SYNC_ID_TAKEN') {
         Alert.alert('修改失败', '该 ID 已被其他用户占用！');
-      } else if (error.code === '23514' || error.code === '23502') {
-        Alert.alert('修改失败', '内容格式不符合要求，请检查后重试。');
-      } else if (error.code === '42501' || error.code === 'PGRST301') {
-        Alert.alert('修改失败', '登录状态已失效，请重新登录。');
+      } else if (data?.message) {
+        Alert.alert('修改失败', data.message);
       } else {
         Alert.alert('修改失败', '修改失败，请稍后重试。');
       }
       return;
     }
 
+    setIsSaving(false);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     const nextProfile = normalizeProfile({ ...profile, ...updatePayload });
     setProfile(nextProfile);
@@ -427,6 +424,17 @@ export default function AccountInfoScreen() {
       const savedUri = persistPickedImage(sourceUri, 'profile_avatar', user.id);
       setLocalAvatarUri(savedUri);
       await AsyncStorage.setItem(`@profile_avatar_${user.id}`, savedUri);
+      if (convexClient) {
+        const uploaded = await uploadLocalUriToConvex(savedUri, 'avatar', 'image/jpeg');
+        await convexClient.mutation(api.users.updateProfile, {
+          avatarStorageId: uploaded.storageId,
+        });
+        if (uploaded.url) {
+          const nextProfile = normalizeProfile({ ...profileRef.current, avatar_url: uploaded.url });
+          setProfile(nextProfile);
+          writeProfileCache(nextProfile);
+        }
+      }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       flashAvatarToast('success', '头像已更新', 2200);
     } catch {
@@ -477,6 +485,16 @@ export default function AccountInfoScreen() {
       const savedUri = persistPickedImage(picked.uri, 'profile_cover', user.id);
       setLocalCoverUri(savedUri);
       await AsyncStorage.setItem(`@profile_cover_${user.id}`, savedUri);
+      const client = convexClient;
+      if (client) {
+        uploadLocalUriToConvex(savedUri, 'cover', 'image/jpeg')
+          .then((uploaded) =>
+            client.mutation(api.users.updateProfile, {
+              coverStorageId: uploaded.storageId,
+            }),
+          )
+          .catch(() => {});
+      }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       Alert.alert('背景已更新', '新的个人主页背景图片已保存。');
     } catch {

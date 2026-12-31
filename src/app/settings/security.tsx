@@ -7,8 +7,9 @@ import { router } from 'expo-router';
 import { useAppTheme } from '../../context/ThemeContext';
 import { DEVICE_DATA_PROTECTION_NOTES } from '../../constants/security';
 import { haptic } from '../../constants/haptics';
+import { useMutation } from 'convex/react';
+import { api } from '../../../convex/_generated/api';
 import { useAuth } from '../../hooks/useAuth';
-import { supabase } from '../../services/supabase';
 import SettingsPage, { GroupTitle } from '../../components/settings/SettingsPage';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import { profileColors, profileType } from '../../components/profile/profileDesign';
@@ -17,7 +18,7 @@ import { profileColors, profileType } from '../../components/profile/profileDesi
 const SECURITY_SECTIONS = [
   {
     title: '登录与会话安全',
-    body: '账号使用邮箱 + 密码登录，密码要求至少 8 位且包含字母与数字。登录凭证由 Supabase Auth 托管，本地仅保存加密后的会话令牌。',
+    body: '账号使用邮箱 + 密码登录，密码要求至少 8 位且包含字母与数字。登录凭证由 Convex Auth 托管，本地仅通过系统硬件钥匙串保存加密后的会话令牌。',
   },
   {
     title: '推送通知安全',
@@ -160,6 +161,7 @@ export default function SecurityScreen() {
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const { signOut, user } = useAuth()!; // Settings are mounted inside AuthProvider.
+  const deleteMyAccountMutation = useMutation(api.users.deleteMyAccount);
   const [isDeleting, setIsDeleting] = useState(false);
 
   // 🔒 安全审计 #9：真正的注销执行体（仅在二次确认通过后调用）
@@ -170,10 +172,9 @@ export default function SecurityScreen() {
     // 必须在 signOut 之前捕获 user.id，否则会话清除后无法定位用户级 key
     const currentUserId = user?.id ?? null;
 
-    const { error } = await supabase!.rpc('delete_my_account');
-
-    // 🔒 安全审计 #12：不再透传 error.message，避免泄露数据库函数/表结构
-    if (error) {
+    try {
+      await deleteMyAccountMutation({});
+    } catch {
       Alert.alert('注销失败', '注销失败，请稍后重试。');
       setIsDeleting(false);
       return;

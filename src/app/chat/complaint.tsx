@@ -5,7 +5,9 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
-import { supabase } from '../../services/supabase';
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
+import { convexClient } from '../../services/convex';
 import { haptic } from '../../constants/haptics';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors, chatType } from '../../components/chat/chatDesign';
@@ -40,18 +42,16 @@ export default function ComplaintScreen() {
       Alert.alert('请选择原因', '请先选择一条投诉原因。');
       return;
     }
-    if (!user || !targetId) return;
+    if (!user || !targetId || !convexClient) return;
     haptic.medium();
     setSubmitting(true);
     try {
       const reasonLabel = REASONS.find((r) => r.key === selected)?.label || selected;
-      const { error } = await supabase!.from('complaints').insert({
-        reporter_id: user.id,
-        target_id: targetId,
-        reason: detail.trim() ? `${reasonLabel}：${detail.trim()}` : reasonLabel,
-        scope: scope || 'chat',
+      await convexClient.mutation(api.social.submitComplaint, {
+        targetUserId: targetId as Id<'users'>,
+        reason: `${scope || 'chat'}:${reasonLabel}`,
+        detail: detail.trim() || undefined,
       });
-      if (error) throw error;
       haptic.success();
       Alert.alert('已提交', '感谢你的反馈，我们会在 24 小时内核实处理。', [
         { text: '好的', onPress: () => router.back() },
