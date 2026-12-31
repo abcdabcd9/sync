@@ -1,0 +1,88 @@
+import 'react-native-url-polyfill/auto';
+import * as SecureStore from 'expo-secure-store';
+import { ConvexReactClient } from 'convex/react';
+import type { TokenStorage } from '@convex-dev/auth/react';
+import { api } from '../../convex/_generated/api';
+
+const convexUrl: string | undefined = process.env.EXPO_PUBLIC_CONVEX_URL;
+
+export const isConvexConfigured: boolean =
+  typeof convexUrl === 'string' && /^https:\/\/.+\.convex\.cloud\/?$/i.test(convexUrl.trim());
+
+/**
+ * 🍎 沿用 P0.2 硬件加密 Keychain 策略（AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY）：
+ * - 永不降级为明文 AsyncStorage；
+ * - 解决 iOS 锁屏/后台回前台瞬间的 `User interaction is not allowed` 瞬态报错。
+ */
+const KEYCHAIN_ACCESSIBLE =
+  typeof SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY === 'number'
+    ? SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY
+    : undefined;
+const KEYCHAIN_OPTIONS: SecureStore.SecureStoreOptions | undefined =
+  KEYCHAIN_ACCESSIBLE !== undefined
+    ? { keychainAccessible: KEYCHAIN_ACCESSIBLE }
+    : undefined;
+
+function isIosKeychainTransientError(err: unknown): boolean {
+  const msg =
+    typeof err === 'object' && err !== null && 'message' in err
+      ? String((err as { message?: unknown }).message ?? '')
+      : String(err ?? '');
+  return /user interaction is not allowed/i.test(msg);
+}
+
+/**
+ * SecureStore key 仅允许 `[A-Za-z0-9._-]`；Convex Auth 内部 key 可能包含冒号/斜杠，
+ * 这里做确定性安全编码，保证 iOS/Android SecureStore 永不因非法字符抛错。
+ */
+function sanitizeSecureStoreKey(rawKey: string): string {
+  return `cvx_${rawKey.replace(/[^A-Za-z0-9._-]/g, '_')}`;
+}
+
+export const convexSecureStorage: TokenStorage = {
+  async getItem(key: string): Promise<string | null> {
+    const safeKey = sanitizeSecureStoreKey(key);
+    const delays = [120, 250, 450];
+    for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+      try {
+        return KEYCHAIN_OPTIONS
+          ? await SecureStore.getItemAsync(safeKey, KEYCHAIN_OPTIONS)
+          : await SecureStore.getItemAsync(safeKey);
+      } catch (err) {
+        if (!isIosKeychainTransientError(err) || attempt === delays.length) {
+          return null;
+        }
+        await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+      }
+    }
+    return null;
+  },
+  async setItem(key: string, value: string): Promise<void> {
+    const safeKey = sanitizeSecureStoreKey(key);
+    if (KEYCHAIN_OPTIONS) {
+      await SecureStore.setItemAsync(safeKey, value, KEYCHAIN_OPTIONS);
+    } else {
+      await SecureStore.setItemAsync(safeKey, value);
+    }
+  },
+  async removeItem(key: string): Promise<void> {
+    const safeKey = sanitizeSecureStoreKey(key);
+    if (KEYCHAIN_OPTIONS) {
+      await SecureStore.deleteItemAsync(safeKey, KEYCHAIN_OPTIONS);
+    } else {
+      await SecureStore.deleteItemAsync(safeKey);
+    }
+  },
+};
+
+export const convexClient: ConvexReactClient | null = isConvexConfigured
+  ? new ConvexReactClient(convexUrl!.trim(), {
+      unsavedChangesWarning: false,
+    })
+  : null;
+
+export const convexAuthApi = {
+  refreshSession: api.auth.refreshSession,
+  signOut: api.auth.signOut,
+  isAuthenticated: api.auth.isAuthenticated,
+};

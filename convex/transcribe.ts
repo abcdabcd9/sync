@@ -1,0 +1,70 @@
+import { ConvexError, v } from "convex/values";
+import { action, internalMutation } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { requireUserId } from "./lib/authGuard";
+
+const DAILY_TRANSCRIBE_LIMIT = 60;
+
+export const reserveQuota = internalMutation({
+  args: { userId: v.id("users"), date: v.string() },
+  handler: async (ctx, { userId, date }) => {
+    const existing = await ctx.db
+      .query("transcribeQuota")
+      .withIndex("by_user_date", (q) => q.eq("userId", userId).eq("date", date))
+      .unique();
+    const now = Date.now();
+    if (existing) {
+      if (existing.count >= DAILY_TRANSCRIBE_LIMIT) {
+        return { allowed: false, count: existing.count };
+      }
+      await ctx.db.patch(existing._id, { count: existing.count + 1, updatedAt: now });
+      return { allowed: true, count: existing.count + 1 };
+    }
+    await ctx.db.insert("transcribeQuota", { userId, date, count: 1, updatedAt: now });
+    return { allowed: true, count: 1 };
+  },
+});
+
+/**
+ * 服务端代理语音转文字（Groq Whisper）
+ * GROQ_API_KEY 仅存放于 Convex 服务端环境变量，客户端零密钥。
+ */
+export const transcribeAudio = action({
+  args: {
+    storageId: v.id("_storage"),
+    language: v.optional(v.string()),
+  },
+  handler: async (ctx, { storageId, language }) => {
+    const userId = await requireUserId(ctx);
+    const apiKey = process.env.GROQ_API_KEY;
+    if (!apiKey) {
+      throw new ConvexError({ code: "SERVER_CONFIG", message: "服务端未配置语音转写密钥" });
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const quota = await ctx.runMutation(internal.transcribe.reserveQuota, { userId, date: today });
+    if (!quota.allowed) {
+      throw new ConvexError({ code: "QUOTA_EXCEEDED", message: "今日语音转写次数已达上限" });
+    }
+
+    const blob = await ctx.storage.get(storageId);
+    if (!blob) {
+      throw new ConvexError({ code: "NOT_FOUND", message: "音频文件不存在" });
+    }
+    const form = new FormData();
+    form.append("file", blob, "audio.m4a");
+    form.append("model", "whisper-large-v3-turbo");
+    form.append("language", language || "zh");
+    form.append("response_format", "json");
+
+    const resp = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form,
+    });
+    if (!resp.ok) {
+      throw new ConvexError({ code: "UPSTREAM_ERROR", message: `语音转写上游错误 (${resp.status})` });
+    }
+    const json = (await resp.json()) as { text?: string };
+    return { text: (json.text ?? "").trim() };
+  },
+});

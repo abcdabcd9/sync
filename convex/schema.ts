@@ -1,0 +1,227 @@
+import { defineSchema, defineTable } from "convex/server";
+import { v } from "convex/values";
+
+/**
+ * Sync 统一强类型后端 Schema（Convex · 欧洲 aws-eu-west-1）
+ * 彻底替代旧 34 个 SQL 迁移与 Postgres RLS，所有鉴权与隔离在函数层显式强制校验。
+ */
+export default defineSchema({
+  // 1. 用户档案与伴侣关系
+  users: defineTable({
+    username: v.string(),
+    email: v.optional(v.string()),
+    syncId: v.string(),
+    syncIdUpdatedAt: v.optional(v.number()),
+    nickname: v.string(),
+    bio: v.optional(v.string()),
+    avatarStorageId: v.optional(v.id("_storage")),
+    avatarUrl: v.optional(v.string()),
+    coverStorageId: v.optional(v.id("_storage")),
+    coverUrl: v.optional(v.string()),
+    partnerId: v.optional(v.id("users")),
+    allowSearch: v.optional(v.boolean()),
+    allowFriendRequest: v.optional(v.boolean()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_syncId", ["syncId"])
+    .index("by_username", ["username"]),
+
+  // 2. 双向规范化好友关系（始终 userLow < userHigh，防重复行）
+  friendships: defineTable({
+    userLow: v.id("users"),
+    userHigh: v.id("users"),
+    createdAt: v.number(),
+  })
+    .index("by_pair", ["userLow", "userHigh"])
+    .index("by_low", ["userLow"])
+    .index("by_high", ["userHigh"]),
+
+  // 3. 单边好友元信息（备注、星标、免打扰、拉黑、朋友圈权限——彻底替代旧 FIX-A）
+  friendMeta: defineTable({
+    ownerId: v.id("users"),
+    friendId: v.id("users"),
+    remark: v.optional(v.string()),
+    isStarred: v.optional(v.boolean()),
+    isMuted: v.optional(v.boolean()),
+    isBlocked: v.optional(v.boolean()),
+    hideMyMoments: v.optional(v.boolean()),
+    hideTheirMoments: v.optional(v.boolean()),
+    updatedAt: v.number(),
+  })
+    .index("by_owner", ["ownerId"])
+    .index("by_owner_friend", ["ownerId", "friendId"]),
+
+  // 4. 好友申请状态机
+  friendRequests: defineTable({
+    fromUserId: v.id("users"),
+    toUserId: v.id("users"),
+    message: v.optional(v.string()),
+    status: v.union(v.literal("pending"), v.literal("accepted"), v.literal("rejected")),
+    createdAt: v.number(),
+    respondedAt: v.optional(v.number()),
+  })
+    .index("by_to_status", ["toUserId", "status"])
+    .index("by_from_to", ["fromUserId", "toUserId"]),
+
+  // 5. 独立健康数据授权（granterId 授权 granteeId 查看指定健康分类）
+  healthAuthorizations: defineTable({
+    granterId: v.id("users"),
+    granteeId: v.id("users"),
+    allowedCategories: v.array(v.string()),
+    active: v.boolean(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_granter", ["granterId"])
+    .index("by_grantee", ["granteeId"])
+    .index("by_pair", ["granterId", "granteeId"]),
+
+  // 6. 健康中心 V2 每日核心记录（含传统饮水/三餐 + 9 大分类结构化数据）
+  healthRecordsV2: defineTable({
+    userId: v.id("users"),
+    date: v.string(), // YYYY-MM-DD
+    waterMl: v.number(),
+    waterGoalMl: v.number(),
+    meals: v.object({
+      breakfast: v.boolean(),
+      lunch: v.boolean(),
+      dinner: v.boolean(),
+    }),
+    steps: v.number(),
+    distanceKm: v.number(),
+    activeMinutes: v.number(),
+    sleepHours: v.number(),
+    sleepMinutes: v.number(),
+    bedTime: v.optional(v.string()),
+    wakeTime: v.optional(v.string()),
+    weightKg: v.optional(v.string()),
+    heightCm: v.optional(v.string()),
+    mood: v.optional(v.string()),
+    moodNote: v.optional(v.string()),
+    completedHabitIds: v.array(v.string()),
+    takenMedIds: v.array(v.string()),
+    cycleStatus: v.optional(v.string()),
+    cycleSymptoms: v.array(v.string()),
+    logsJson: v.optional(v.string()), // 细粒度流水 JSON（兼容前端 HealthLogEntry[]）
+    updatedAt: v.number(),
+  })
+    .index("by_user_date", ["userId", "date"]),
+
+  // 7. 健康中心 V2 长期计划与目标（习惯列表、用药计划、经期配置、共同目标）
+  healthPlans: defineTable({
+    userId: v.id("users"),
+    stepGoal: v.number(),
+    distanceGoalKm: v.number(),
+    activeMinutesGoal: v.number(),
+    sleepGoalHours: v.number(),
+    waterGoalMl: v.number(),
+    habitsJson: v.string(),
+    medsEnabled: v.boolean(),
+    medPlansJson: v.string(),
+    cycleEnabled: v.boolean(),
+    cycleDaysInMonth: v.array(v.number()),
+    dietMealsEnabledJson: v.string(),
+    dietNutritionGoalsJson: v.string(),
+    sharedGoalsJson: v.string(),
+    updatedAt: v.number(),
+  }).index("by_user", ["userId"]),
+
+  // 8. 同步放映厅持久化房间状态（彻底消除广播丢包失联）
+  cinemaRooms: defineTable({
+    roomId: v.string(),
+    hostUserId: v.id("users"),
+    mediaUrl: v.optional(v.string()),
+    pageUrl: v.optional(v.string()),
+    title: v.optional(v.string()),
+    episodeLabel: v.optional(v.string()),
+    positionSec: v.number(),
+    isPlaying: v.boolean(),
+    lastAction: v.string(), // PLAY | PAUSE | FORCE_SYNC | AUTO_SYNC | SEEK | INIT
+    lastActorId: v.id("users"),
+    stateSeq: v.number(),
+    endedAt: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_roomId", ["roomId"]),
+
+  // 9. 同步放映厅在线成员心跳
+  cinemaMembers: defineTable({
+    roomId: v.string(),
+    userId: v.id("users"),
+    deviceId: v.string(),
+    lastSeenAt: v.number(),
+  })
+    .index("by_room", ["roomId"])
+    .index("by_room_user", ["roomId", "userId"]),
+
+  // 10. 同步放映厅实时弹幕
+  cinemaDanmaku: defineTable({
+    roomId: v.string(),
+    userId: v.id("users"),
+    senderDeviceId: v.string(),
+    text: v.string(),
+    color: v.string(),
+    createdAt: v.number(),
+  }).index("by_room_time", ["roomId", "createdAt"]),
+
+  // 11. 朋友圈动态
+  moments: defineTable({
+    authorId: v.id("users"),
+    content: v.string(),
+    mediaStorageIds: v.array(v.id("_storage")),
+    visibility: v.union(v.literal("all"), v.literal("friends"), v.literal("self")),
+    createdAt: v.number(),
+  })
+    .index("by_author_time", ["authorId", "createdAt"])
+    .index("by_time", ["createdAt"]),
+
+  // 12. 朋友圈互动（点赞与评论）
+  momentInteractions: defineTable({
+    momentId: v.id("moments"),
+    userId: v.id("users"),
+    kind: v.union(v.literal("like"), v.literal("comment")),
+    content: v.optional(v.string()),
+    createdAt: v.number(),
+  })
+    .index("by_moment", ["momentId", "createdAt"])
+    .index("by_moment_user_kind", ["momentId", "userId", "kind"]),
+
+  // 13. 私密空间笔记（严格仅本人可读可写）
+  privateNotes: defineTable({
+    userId: v.id("users"),
+    title: v.string(),
+    content: v.string(),
+    pinned: v.optional(v.boolean()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_user_updated", ["userId", "updatedAt"]),
+
+  // 14. 举报记录
+  complaints: defineTable({
+    reporterId: v.id("users"),
+    targetUserId: v.optional(v.id("users")),
+    reason: v.string(),
+    detail: v.optional(v.string()),
+    createdAt: v.number(),
+  }).index("by_reporter", ["reporterId"]),
+
+  // 15. 语音转写每日配额（防止滥用 Groq API）
+  transcribeQuota: defineTable({
+    userId: v.id("users"),
+    date: v.string(), // YYYY-MM-DD
+    count: v.number(),
+    updatedAt: v.number(),
+  }).index("by_user_date", ["userId", "date"]),
+
+  // 16. 受控媒体索引（记录归属，校验访问权限后再返回签名 URL）
+  mediaObjects: defineTable({
+    ownerId: v.id("users"),
+    storageId: v.id("_storage"),
+    scope: v.union(v.literal("avatar"), v.literal("cover"), v.literal("moment"), v.literal("chat")),
+    mimeType: v.optional(v.string()),
+    createdAt: v.number(),
+  })
+    .index("by_storage", ["storageId"])
+    .index("by_owner", ["ownerId"]),
+});

@@ -1,0 +1,247 @@
+import { ConvexError, v } from "convex/values";
+import { mutation, query } from "./_generated/server";
+import { areFriends, isBlockedBetween, requireUserId } from "./lib/authGuard";
+
+// ──────────────────── 朋友圈 ────────────────────
+
+export const listMoments = query({
+  args: { authorId: v.optional(v.id("users")), limit: v.optional(v.number()) },
+  handler: async (ctx, { authorId, limit }) => {
+    const me = await requireUserId(ctx);
+    const cap = Math.min(Math.max(limit ?? 30, 1), 60);
+    const rows = authorId
+      ? await ctx.db
+          .query("moments")
+          .withIndex("by_author_time", (q) => q.eq("authorId", authorId))
+          .order("desc")
+          .take(cap)
+      : await ctx.db.query("moments").withIndex("by_time").order("desc").take(cap * 2);
+
+    const visible = [];
+    for (const m of rows) {
+      if (visible.length >= cap) break;
+      if (m.authorId !== me) {
+        if (m.visibility === "self") continue;
+        if (await isBlockedBetween(ctx, me, m.authorId)) continue;
+        if (m.visibility === "friends" && !(await areFriends(ctx, me, m.authorId))) continue;
+        const [authorMeta, myMeta] = await Promise.all([
+          ctx.db
+            .query("friendMeta")
+            .withIndex("by_owner_friend", (q) => q.eq("ownerId", m.authorId).eq("friendId", me))
+            .unique(),
+          ctx.db
+            .query("friendMeta")
+            .withIndex("by_owner_friend", (q) => q.eq("ownerId", me).eq("friendId", m.authorId))
+            .unique(),
+        ]);
+        if (authorMeta?.hideMyMoments || myMeta?.hideTheirMoments) continue;
+      }
+      const author = await ctx.db.get(m.authorId);
+      const authorAvatar = author?.avatarStorageId
+        ? (await ctx.storage.getUrl(author.avatarStorageId)) ?? author?.avatarUrl ?? null
+        : author?.avatarUrl ?? null;
+      const mediaUrls = (
+        await Promise.all(m.mediaStorageIds.map((sid) => ctx.storage.getUrl(sid)))
+      ).filter((u): u is string => typeof u === "string");
+      const interactions = await ctx.db
+        .query("momentInteractions")
+        .withIndex("by_moment", (q) => q.eq("momentId", m._id))
+        .collect();
+      const likes = interactions.filter((i) => i.kind === "like").map((i) => i.userId);
+      const comments = await Promise.all(
+        interactions
+          .filter((i) => i.kind === "comment")
+          .map(async (c) => {
+            const u = await ctx.db.get(c.userId);
+            return {
+              id: c._id,
+              userId: c.userId,
+              nickname: u?.nickname ?? "Sync 用户",
+              content: c.content ?? "",
+              createdAt: c.createdAt,
+            };
+          }),
+      );
+      visible.push({
+        id: m._id,
+        authorId: m.authorId,
+        authorName: author?.nickname ?? "Sync 用户",
+        authorAvatar,
+        content: m.content,
+        mediaUrls,
+        visibility: m.visibility,
+        likes,
+        likedByMe: likes.includes(me),
+        comments,
+        createdAt: m.createdAt,
+      });
+    }
+    return visible;
+  },
+});
+
+export const createMoment = mutation({
+  args: {
+    content: v.string(),
+    mediaStorageIds: v.optional(v.array(v.id("_storage"))),
+    visibility: v.union(v.literal("all"), v.literal("friends"), v.literal("self")),
+  },
+  handler: async (ctx, { content, mediaStorageIds, visibility }) => {
+    const me = await requireUserId(ctx);
+    const clean = content.trim().slice(0, 1000);
+    const ids = (mediaStorageIds ?? []).slice(0, 9);
+    if (!clean && ids.length === 0) {
+      throw new ConvexError({ code: "EMPTY", message: "动态内容不能为空" });
+    }
+    const id = await ctx.db.insert("moments", {
+      authorId: me,
+      content: clean,
+      mediaStorageIds: ids,
+      visibility,
+      createdAt: Date.now(),
+    });
+    return { ok: true, id };
+  },
+});
+
+export const deleteMoment = mutation({
+  args: { momentId: v.id("moments") },
+  handler: async (ctx, { momentId }) => {
+    const me = await requireUserId(ctx);
+    const m = await ctx.db.get(momentId);
+    if (!m || m.authorId !== me) {
+      throw new ConvexError({ code: "FORBIDDEN", message: "无权删除该动态" });
+    }
+    const interactions = await ctx.db
+      .query("momentInteractions")
+      .withIndex("by_moment", (q) => q.eq("momentId", momentId))
+      .collect();
+    for (const i of interactions) await ctx.db.delete(i._id);
+    await ctx.db.delete(momentId);
+    return { ok: true };
+  },
+});
+
+export const toggleMomentLike = mutation({
+  args: { momentId: v.id("moments") },
+  handler: async (ctx, { momentId }) => {
+    const me = await requireUserId(ctx);
+    const existing = await ctx.db
+      .query("momentInteractions")
+      .withIndex("by_moment_user_kind", (q) =>
+        q.eq("momentId", momentId).eq("userId", me).eq("kind", "like"),
+      )
+      .unique();
+    if (existing) {
+      await ctx.db.delete(existing._id);
+      return { liked: false };
+    }
+    await ctx.db.insert("momentInteractions", {
+      momentId,
+      userId: me,
+      kind: "like",
+      createdAt: Date.now(),
+    });
+    return { liked: true };
+  },
+});
+
+export const addMomentComment = mutation({
+  args: { momentId: v.id("moments"), content: v.string() },
+  handler: async (ctx, { momentId, content }) => {
+    const me = await requireUserId(ctx);
+    const clean = content.trim().slice(0, 300);
+    if (!clean) throw new ConvexError({ code: "EMPTY", message: "评论不能为空" });
+    const id = await ctx.db.insert("momentInteractions", {
+      momentId,
+      userId: me,
+      kind: "comment",
+      content: clean,
+      createdAt: Date.now(),
+    });
+    return { ok: true, id };
+  },
+});
+
+// ──────────────────── 私密空间笔记 ────────────────────
+
+export const listPrivateNotes = query({
+  args: {},
+  handler: async (ctx) => {
+    const me = await requireUserId(ctx);
+    return await ctx.db
+      .query("privateNotes")
+      .withIndex("by_user_updated", (q) => q.eq("userId", me))
+      .order("desc")
+      .collect();
+  },
+});
+
+export const upsertPrivateNote = mutation({
+  args: {
+    noteId: v.optional(v.id("privateNotes")),
+    title: v.string(),
+    content: v.string(),
+    pinned: v.optional(v.boolean()),
+  },
+  handler: async (ctx, { noteId, title, content, pinned }) => {
+    const me = await requireUserId(ctx);
+    const now = Date.now();
+    if (noteId) {
+      const existing = await ctx.db.get(noteId);
+      if (!existing || existing.userId !== me) {
+        throw new ConvexError({ code: "FORBIDDEN", message: "无权编辑该笔记" });
+      }
+      await ctx.db.patch(noteId, {
+        title: title.trim().slice(0, 80),
+        content: content.slice(0, 10000),
+        ...(pinned !== undefined ? { pinned } : {}),
+        updatedAt: now,
+      });
+      return { ok: true, id: noteId };
+    }
+    const id = await ctx.db.insert("privateNotes", {
+      userId: me,
+      title: title.trim().slice(0, 80),
+      content: content.slice(0, 10000),
+      pinned: Boolean(pinned),
+      createdAt: now,
+      updatedAt: now,
+    });
+    return { ok: true, id };
+  },
+});
+
+export const deletePrivateNote = mutation({
+  args: { noteId: v.id("privateNotes") },
+  handler: async (ctx, { noteId }) => {
+    const me = await requireUserId(ctx);
+    const existing = await ctx.db.get(noteId);
+    if (!existing || existing.userId !== me) {
+      throw new ConvexError({ code: "FORBIDDEN", message: "无权删除该笔记" });
+    }
+    await ctx.db.delete(noteId);
+    return { ok: true };
+  },
+});
+
+// ──────────────────── 举报 ────────────────────
+
+export const submitComplaint = mutation({
+  args: {
+    targetUserId: v.optional(v.id("users")),
+    reason: v.string(),
+    detail: v.optional(v.string()),
+  },
+  handler: async (ctx, { targetUserId, reason, detail }) => {
+    const me = await requireUserId(ctx);
+    await ctx.db.insert("complaints", {
+      reporterId: me,
+      targetUserId,
+      reason: reason.trim().slice(0, 100),
+      detail: detail?.trim().slice(0, 1000),
+      createdAt: Date.now(),
+    });
+    return { ok: true };
+  },
+});
