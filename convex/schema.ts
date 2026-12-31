@@ -280,4 +280,39 @@ export default defineSchema({
     .index("by_sender_created", ["senderId", "createdAt"])
     .index("by_receiver_created", ["receiverId", "createdAt"])
     .index("by_clientMsgId", ["clientMsgId"]),
+
+  // 19. 多端登录设备注册与同步偏好（支持微信/WhatsApp 式“登录时自选是否同步手机数据到平板”）
+  userDevices: defineTable({
+    userId: v.id("users"),
+    deviceId: v.string(),
+    deviceName: v.string(),
+    platform: v.union(v.literal("ios"), v.literal("android"), v.literal("web")),
+    formFactor: v.union(v.literal("phone"), v.literal("tablet"), v.literal("desktop")),
+    syncEnabled: v.boolean(),
+    syncedScopes: v.array(v.string()),
+    chatSyncRangeDays: v.optional(v.number()), // 0 = 全部历史；7 / 30 / 90 = 最近 N 天
+    lastSyncedAt: v.optional(v.number()),
+    lastActiveAt: v.number(),
+    revokedAt: v.optional(v.number()),
+    createdAt: v.number(),
+  })
+    .index("by_user", ["userId"])
+    .index("by_user_device", ["userId", "deviceId"]),
+
+  // 20. 多端可选同步的客户端偏好快照（聊天置顶/免打扰/背景、收藏夹、观影记录、App 设置）
+  userSyncSnapshots: defineTable({
+    userId: v.id("users"),
+    scope: v.union(
+      v.literal("chat_prefs"),
+      v.literal("favorites"),
+      v.literal("watch_history"),
+      v.literal("settings"),
+    ),
+    payloadJson: v.string(),
+    revision: v.number(),
+    sourceDeviceId: v.string(),
+    updatedAt: v.number(),
+  })
+    .index("by_user", ["userId"])
+    .index("by_user_scope", ["userId", "scope"]),
 });

@@ -1,6 +1,7 @@
 import type { FriendSettingsParams } from '../../types/navigation';
 import React, { useState } from 'react';
 import { Platform, Alert, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
 import * as Clipboard from 'expo-clipboard';
@@ -177,9 +178,14 @@ export default function FriendSettingsScreen() {
           onPress: async () => {
             const res = await deleteFriend(id);
             if (res.ok) {
+              if (user?.id && id) {
+                AsyncStorage.multiRemove([
+                  `@chatMessages_${user.id}_${id}`,
+                  `@deletedMsgIds_${user.id}_${id}`,
+                ]).catch(() => {});
+              }
               haptic.success();
-              if (router.canGoBack()) router.back();
-              else router.replace('/chat/contacts');
+              router.replace('/(tabs)/chat');
             } else {
               haptic.error();
               Alert.alert('删除失败', res.error || '请稍后重试。');

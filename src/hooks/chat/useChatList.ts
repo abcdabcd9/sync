@@ -156,11 +156,14 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
 
   // 维护 agoraUserId -> convexUserId 反查表，便于 Agora 实时回调精准定位会话
   const agoraToConvexRef = useRef<Map<string, string>>(new Map());
+  // 仅在首次挂载 / 切号时读一次本地缓存，避免后续实时刷新被旧缓存回弹覆盖（杜绝删好友后鬼影闪现）
+  const cacheHydratedOwnerRef = useRef<string | null>(null);
 
   const prevOwnerKeyRef = useRef<string>(ownerKey);
   useEffect(() => {
     if (prevOwnerKeyRef.current === ownerKey) return;
     prevOwnerKeyRef.current = ownerKey;
+    cacheHydratedOwnerRef.current = null;
     agoraToConvexRef.current.clear();
     setFriends([]);
     setRequests([]);
@@ -172,7 +175,7 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
     setDataOwnerKey(ownerKey);
   }, [ownerKey, user?.id]);
 
-  const fetchAll = useCallback(async (): Promise<void> => {
+  const fetchAll = useCallback(async (skipCacheHydration = false): Promise<void> => {
     const currentUserId = user?.id ?? null;
     if (!currentUserId) {
       setLoading(false);
@@ -182,24 +185,27 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
     const ownerKeySnapshot = ownerKey;
     const isStale = (): boolean => !isOwnerKeyCurrent(ownerKeySnapshot);
 
-    // 1️⃣ 本地缓存秒开
-    const cached = await readChatListCache(currentUserId);
-    if (isStale()) return;
-    if (cached) {
-      if (Array.isArray(cached.friends)) setFriends(cached.friends);
-      if (cached.friendsMap && typeof cached.friendsMap === 'object') setFriendsMap(cached.friendsMap);
-      if (Array.isArray(cached.requests)) setRequests(cached.requests);
-      if (cached.latestMessages && typeof cached.latestMessages === 'object') setLatestMessages(cached.latestMessages);
-      if (cached.lastMsgTimes && typeof cached.lastMsgTimes === 'object') setLastMsgTimes(cached.lastMsgTimes);
-      if (cached.unreadCounts && typeof cached.unreadCounts === 'object') setUnreadCounts(cached.unreadCounts);
-      setLoading(false);
-    }
+    // 1️⃣ 仅首屏 / 切号后读一次本地缓存秒开，实时更新阶段不再用旧缓存回写状态
+    if (!skipCacheHydration && cacheHydratedOwnerRef.current !== ownerKeySnapshot) {
+      cacheHydratedOwnerRef.current = ownerKeySnapshot;
+      const cached = await readChatListCache(currentUserId);
+      if (isStale()) return;
+      if (cached) {
+        if (Array.isArray(cached.friends)) setFriends(cached.friends);
+        if (cached.friendsMap && typeof cached.friendsMap === 'object') setFriendsMap(cached.friendsMap);
+        if (Array.isArray(cached.requests)) setRequests(cached.requests);
+        if (cached.latestMessages && typeof cached.latestMessages === 'object') setLatestMessages(cached.latestMessages);
+        if (cached.lastMsgTimes && typeof cached.lastMsgTimes === 'object') setLastMsgTimes(cached.lastMsgTimes);
+        if (cached.unreadCounts && typeof cached.unreadCounts === 'object') setUnreadCounts(cached.unreadCounts);
+        setLoading(false);
+      }
 
-    const cachedFriends = await readFriendsListCache(currentUserId);
-    if (isStale()) return;
-    if (cachedFriends) {
-      setFriends(cachedFriends);
-      setLoading(false);
+      const cachedFriends = await readFriendsListCache(currentUserId);
+      if (isStale()) return;
+      if (cachedFriends) {
+        setFriends(cachedFriends);
+        setLoading(false);
+      }
     }
 
     if (!convexClient) {
@@ -337,16 +343,22 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
     });
   }, [user?.id, ownerKey, isOwnerKeyCurrent, fetchAll]);
 
-  // 订阅 Convex 好友关系变更（watchQuery 零轮询）
+  // 订阅 Convex 好友关系 + 好友申请实时变更（watchQuery 零轮询，删除/通过/收到申请毫秒级同步）
   useEffect(() => {
     if (!user?.id || !convexClient) return undefined;
     const ownerKeySnapshot = ownerKey;
-    const watch = convexClient.watchQuery(api.friends.listFriends, {});
-    const unsub = watch.onUpdate(() => {
+    const watchFriends = convexClient.watchQuery(api.friends.listFriends, {});
+    const watchRequests = convexClient.watchQuery(api.friends.listPendingRequests, {});
+    const onLiveChange = () => {
       if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
-      void fetchAll();
-    });
-    return unsub;
+      void fetchAll(true);
+    };
+    const unsubFriends = watchFriends.onUpdate(onLiveChange);
+    const unsubRequests = watchRequests.onUpdate(onLiveChange);
+    return () => {
+      unsubFriends();
+      unsubRequests();
+    };
   }, [user?.id, ownerKey, isOwnerKeyCurrent, fetchAll]);
 
   const conversations = [...friends].sort((a, b) => {

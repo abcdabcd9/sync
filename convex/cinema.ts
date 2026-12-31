@@ -30,6 +30,19 @@ export const joinOrCreateRoom = mutation({
         updatedAt: now,
       });
       room = await ctx.db.get(id);
+    } else if (room.endedAt && now - room.endedAt > 5_000) {
+      // 复用已结束的房间号开启新一轮放映：自动清除旧结束标记，确保新场次可正常同步
+      await ctx.db.patch(room._id, {
+        hostUserId: me,
+        endedAt: undefined,
+        isPlaying: false,
+        positionSec: 0,
+        lastAction: "INIT",
+        lastActorId: me,
+        stateSeq: 0,
+        updatedAt: now,
+      });
+      room = await ctx.db.get(room._id);
     }
     const existingMember = await ctx.db
       .query("cinemaMembers")

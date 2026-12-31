@@ -114,6 +114,7 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
       .then(() => {
         if (!isCurrentRoom()) return;
         setRemoteCommand(null);
+        setDanmakuList([]);
         setPartnerStatus((prev) => (prev === '对方已加入房间' ? prev : '等待对方加入...'));
       })
       .catch((err) => {

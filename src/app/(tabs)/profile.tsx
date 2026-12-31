@@ -3,6 +3,7 @@ import { Alert } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { File, Paths } from 'expo-file-system';
 import { useFocusEffect, useRouter } from 'expo-router';
+import { useQuery } from 'convex/react';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
@@ -33,6 +34,8 @@ export default function ProfileScreen() {
   const { ownerKey } = useOwnerKey();
 
   const { profile, loading: loadingProfile, refresh, updateLocalProfile } = useProfileCache(user);
+  const liveMe = useQuery(api.users.getMe, user ? {} : 'skip');
+  const liveFriends = useQuery(api.friends.listFriends, user ? {} : 'skip');
   const health = useHealthData();
   const { count: favoritesCount } = useChatFavorites(user);
   const { watchList } = useWatchHistory(user?.id);
@@ -52,7 +55,7 @@ export default function ProfileScreen() {
     name: string;
   } | null>(null);
 
-  const partnerId = health?.partnerId ?? profile?.bound_partner_id ?? null;
+  const partnerId = liveMe?.partnerId ?? health?.partnerId ?? profile?.bound_partner_id ?? null;
 
   const refreshFriendsCount = useCallback(async () => {
     const uid = user?.id;
@@ -159,15 +162,19 @@ export default function ProfileScreen() {
       ? partnerInfo.name
       : profile?.bound_partner_nickname || null;
 
-  const friendsCount = friendsCountState.ownerKey === ownerKey ? friendsCountState.count : 0;
+  const friendsCount = Array.isArray(liveFriends)
+    ? liveFriends.length
+    : friendsCountState.ownerKey === ownerKey
+      ? friendsCountState.count
+      : 0;
 
   const isSignedIn = Boolean(user);
-  const nickname = isSignedIn ? profile?.nickname || '我的昵称' : '本地账户';
+  const nickname = isSignedIn ? liveMe?.nickname || profile?.nickname || '我的昵称' : '本地账户';
   const syncIdText = isSignedIn
-    ? `Sync ID: ${profile?.sync_id || '加载中...'}`
+    ? `Sync ID: ${liveMe?.syncId || profile?.sync_id || '加载中...'}`
     : '点击连接云端账号';
   const bioText = isSignedIn
-    ? health?.motto || '记录生活中的每一个瞬间。'
+    ? liveMe?.bio?.trim() || health?.motto || profile?.motto || '记录生活中的每一个瞬间。'
     : '登录后同步健康打卡、影院与聊天记录。';
 
   const partnerBound = Boolean(isSignedIn && partnerId);
@@ -243,8 +250,8 @@ export default function ProfileScreen() {
         dark={isDark}
         isSignedIn={isSignedIn}
         loadingProfile={loadingProfile}
-        avatarUrl={isSignedIn ? (localAvatarUri || profile?.avatar_url || null) : null}
-        coverUrl={isSignedIn ? (localCoverUri || profile?.cover_url || null) : null}
+        avatarUrl={isSignedIn ? (localAvatarUri || liveMe?.avatarUrl || profile?.avatar_url || null) : null}
+        coverUrl={isSignedIn ? (localCoverUri || liveMe?.coverUrl || profile?.cover_url || null) : null}
         nickname={nickname}
         syncIdText={syncIdText}
         bioText={bioText}

@@ -37,13 +37,16 @@ export default function ContactProfileScreen() {
     api.users.getProfilesByIds,
     id ? { ids: [id as Id<'users'>] } : 'skip',
   );
+  const liveFriends = useQuery(api.friends.listFriends, id ? {} : 'skip');
   const liveProfile = liveProfiles?.[0] ?? null;
+  const liveFriendEntry = liveFriends?.find((f) => f.id === id) ?? null;
 
-  const liveNickname = liveProfile?.nickname || nickname || username || '';
-  const displayName = remark || liveNickname || '未知用户';
-  const displayId = liveProfile?.syncId || sync_id || username || '';
-  const avatarUrl = liveProfile?.avatarUrl ?? null;
-  const bioText = liveProfile?.bio?.trim() || '';
+  const liveRemark = liveFriendEntry ? (liveFriendEntry.remark || '') : (remark || '');
+  const liveNickname = liveProfile?.nickname || liveFriendEntry?.nickname || nickname || username || '';
+  const displayName = liveRemark || liveNickname || '未知用户';
+  const displayId = liveProfile?.syncId || liveFriendEntry?.syncId || sync_id || username || '';
+  const avatarUrl = liveProfile?.avatarUrl ?? liveFriendEntry?.avatarUrl ?? null;
+  const bioText = liveProfile?.bio?.trim() || liveFriendEntry?.bio?.trim() || '';
   const isBoundPartner = Boolean(id && health?.partnerId === id);
 
   const handleOpenFriendSettings = () => {
@@ -55,8 +58,8 @@ export default function ContactProfileScreen() {
         id,
         nickname: nickname || '',
         username: username || '',
-        sync_id: sync_id || '',
-        remark: remark || '',
+        sync_id: displayId,
+        remark: liveRemark,
       },
     });
   };
@@ -139,7 +142,7 @@ export default function ContactProfileScreen() {
             Sync ID {displayId}
           </Text>
         )}
-        {remark && liveNickname ? (
+        {liveRemark && liveNickname ? (
           <Text style={[chatType.timestamp, font('400'), { color: palette.mutedText }]}>
             原昵称 {liveNickname}
           </Text>

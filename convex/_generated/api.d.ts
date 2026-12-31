@@ -13,6 +13,7 @@ import type * as auth from "../auth.js";
 import type * as calls from "../calls.js";
 import type * as chat from "../chat.js";
 import type * as cinema from "../cinema.js";
+import type * as deviceSync from "../deviceSync.js";
 import type * as friends from "../friends.js";
 import type * as health from "../health.js";
 import type * as lib_authGuard from "../lib/authGuard.js";
@@ -35,6 +36,7 @@ declare const fullApi: ApiFromModules<{
   calls: typeof calls;
   chat: typeof chat;
   cinema: typeof cinema;
+  deviceSync: typeof deviceSync;
   friends: typeof friends;
   health: typeof health;
   "lib/authGuard": typeof lib_authGuard;

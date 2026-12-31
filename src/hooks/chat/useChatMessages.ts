@@ -160,13 +160,18 @@ export function useChatMessages(
 
     const loadCachedMessages = async (): Promise<void> => {
       if (isStale()) return;
-      setMessages([]);
-      setLoading(Boolean(user && targetId));
       try {
         const cachedStr = await AsyncStorage.getItem(CACHE_MSG_KEY);
-        if (!cachedStr || isStale()) return;
+        if (isStale()) return;
+        if (!cachedStr) {
+          setMessages([]);
+          return;
+        }
         const cachedMsgs = JSON.parse(cachedStr);
-        if (!Array.isArray(cachedMsgs) || cachedMsgs.length === 0) return;
+        if (!Array.isArray(cachedMsgs) || cachedMsgs.length === 0) {
+          setMessages([]);
+          return;
+        }
 
         const deletedStr = await AsyncStorage.getItem(CACHE_DEL_KEY);
         const deletedSet = new Set<string>(deletedStr ? JSON.parse(deletedStr) : []);
