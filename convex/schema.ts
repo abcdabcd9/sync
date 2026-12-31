@@ -19,6 +19,7 @@ export default defineSchema({
     coverStorageId: v.optional(v.id("_storage")),
     coverUrl: v.optional(v.string()),
     partnerId: v.optional(v.id("users")),
+    expoPushToken: v.optional(v.string()),
     allowSearch: v.optional(v.boolean()),
     allowFriendRequest: v.optional(v.boolean()),
     createdAt: v.number(),
@@ -154,7 +155,8 @@ export default defineSchema({
     lastSeenAt: v.number(),
   })
     .index("by_room", ["roomId"])
-    .index("by_room_user", ["roomId", "userId"]),
+    .index("by_room_user", ["roomId", "userId"])
+    .index("by_room_device", ["roomId", "deviceId"]),
 
   // 10. 同步放映厅实时弹幕
   cinemaDanmaku: defineTable({
@@ -171,7 +173,13 @@ export default defineSchema({
     authorId: v.id("users"),
     content: v.string(),
     mediaStorageIds: v.array(v.id("_storage")),
-    visibility: v.union(v.literal("all"), v.literal("friends"), v.literal("self")),
+    mediaR2Keys: v.optional(v.array(v.string())),
+    visibility: v.union(
+      v.literal("all"),
+      v.literal("friends"),
+      v.literal("partner"),
+      v.literal("self"),
+    ),
     createdAt: v.number(),
   })
     .index("by_author_time", ["authorId", "createdAt"])
@@ -215,14 +223,16 @@ export default defineSchema({
     updatedAt: v.number(),
   }).index("by_user_date", ["userId", "date"]),
 
-  // 16. 受控媒体索引（记录归属，校验访问权限后再返回签名 URL）
+  // 16. 受控媒体索引（同时支持 Cloudflare R2 对象键与 Convex Storage，校验归属与好友关系后再签发访问链接）
   mediaObjects: defineTable({
     ownerId: v.id("users"),
-    storageId: v.id("_storage"),
+    storageId: v.optional(v.id("_storage")),
+    r2Key: v.optional(v.string()),
     scope: v.union(v.literal("avatar"), v.literal("cover"), v.literal("moment"), v.literal("chat")),
     mimeType: v.optional(v.string()),
     createdAt: v.number(),
   })
     .index("by_storage", ["storageId"])
+    .index("by_r2Key", ["r2Key"])
     .index("by_owner", ["ownerId"]),
 });

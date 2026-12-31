@@ -132,10 +132,21 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
 
     const consumeSnapshot = (forcePull: boolean = false) => {
       if (!isCurrentRoom()) return;
-      const snap = watch.localQueryResult();
+      let snap: ReturnType<typeof watch.localQueryResult>;
+      try {
+        snap = watch.localQueryResult();
+      } catch {
+        return;
+      }
       if (!snap) return;
 
-      // 在线人数判定（基于 35s TTL 的活跃成员）
+      const room = snap.room;
+      if (room?.endedAt) {
+        setPartnerStatus('放映已结束');
+        return;
+      }
+
+      // 在线人数判定（基于 35s TTL 的活跃成员，精确支持同账号多设备测试）
       const onlineCount = snap.members?.length ?? 0;
       const hasOtherDevice =
         onlineCount > 1 ||
@@ -148,8 +159,7 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
       }
 
       // 房间播放权威状态同步
-      const room = snap.room;
-      if (!room || room.endedAt) return;
+      if (!room) return;
 
       const isFirstSnapshot = lastSeenSeqRef.current < 0;
       const seqAdvanced = room.stateSeq > lastSeenSeqRef.current;
@@ -194,7 +204,7 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
       clearTimeout(initialTimer);
       clearInterval(heartbeatTimer);
       unsub();
-      client.mutation(api.cinema.leaveRoom, { roomId }).catch(() => {});
+      client.mutation(api.cinema.leaveRoom, { roomId, deviceId }).catch(() => {});
     };
   }, [roomId, deviceId, ownerKey, isOwnerKeyCurrent, reconnectSignal]);
 

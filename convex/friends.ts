@@ -231,6 +231,17 @@ export const bindPartner = mutation({
     if (!(await areFriends(ctx, me, partnerId))) {
       throw new ConvexError({ code: "FORBIDDEN", message: "请先成为好友后再绑定健康搭子" });
     }
+    const [myDoc, targetDoc] = await Promise.all([ctx.db.get(me), ctx.db.get(partnerId)]);
+    if (!myDoc || !targetDoc) {
+      throw new ConvexError({ code: "NOT_FOUND", message: "用户不存在" });
+    }
+    // 🔒 防三角悬空绑定：若任一方已绑定其他搭子，必须先解绑
+    if (myDoc.partnerId && myDoc.partnerId !== partnerId) {
+      throw new ConvexError({ code: "ALREADY_BOUND", message: "你已绑定其他搭子，请先解除现有绑定" });
+    }
+    if (targetDoc.partnerId && targetDoc.partnerId !== me) {
+      throw new ConvexError({ code: "PARTNER_BUSY", message: "对方已绑定其他健康搭子" });
+    }
     const now = Date.now();
     await ctx.db.patch(me, { partnerId, updatedAt: now });
     await ctx.db.patch(partnerId, { partnerId: me, updatedAt: now });

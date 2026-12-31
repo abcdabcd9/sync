@@ -139,7 +139,7 @@ export const saveMyPlans = mutation({
     distanceGoalKm: v.number(),
     activeMinutesGoal: v.number(),
     sleepGoalHours: v.number(),
-    waterGoalMl: v.number(),
+    waterGoalMl: v.optional(v.number()),
     habitsJson: v.string(),
     medsEnabled: v.boolean(),
     medPlansJson: v.string(),
@@ -157,11 +157,36 @@ export const saveMyPlans = mutation({
       .unique();
     const now = Date.now();
     if (existing) {
-      await ctx.db.patch(existing._id, { ...args, updatedAt: now });
+      await ctx.db.patch(existing._id, {
+        ...args,
+        waterGoalMl: args.waterGoalMl ?? existing.waterGoalMl,
+        updatedAt: now,
+      });
       return { ok: true };
     }
-    await ctx.db.insert("healthPlans", { userId: me, ...args, updatedAt: now });
+    await ctx.db.insert("healthPlans", {
+      userId: me,
+      ...args,
+      waterGoalMl: args.waterGoalMl ?? 2000,
+      updatedAt: now,
+    });
     return { ok: true };
+  },
+});
+
+export const getMyAuthorization = query({
+  args: { granteeId: v.id("users") },
+  handler: async (ctx, { granteeId }) => {
+    const me = await requireUserId(ctx);
+    const auth = await ctx.db
+      .query("healthAuthorizations")
+      .withIndex("by_pair", (q) => q.eq("granterId", me).eq("granteeId", granteeId))
+      .unique();
+    if (!auth) return { active: false, allowedCategories: [] as string[] };
+    return {
+      active: auth.active,
+      allowedCategories: auth.active ? auth.allowedCategories : ([] as string[]),
+    };
   },
 });
 

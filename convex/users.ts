@@ -168,33 +168,70 @@ export const updateSyncId = mutation({
   },
 });
 
+export const savePushToken = mutation({
+  args: { expoPushToken: v.optional(v.union(v.string(), v.null())) },
+  handler: async (ctx, { expoPushToken }) => {
+    const userId = await requireUserId(ctx);
+    const clean = typeof expoPushToken === "string" ? expoPushToken.trim() : "";
+    await ctx.db.patch(userId, {
+      expoPushToken: clean || undefined,
+      updatedAt: Date.now(),
+    });
+    return { ok: true };
+  },
+});
+
 export const deleteMyAccount = mutation({
   args: {},
   handler: async (ctx) => {
     const userId = await requireUserId(ctx);
     const me = await ctx.db.get(userId);
+    const now = Date.now();
     if (me?.partnerId) {
       const partner = await ctx.db.get(me.partnerId);
       if (partner && partner.partnerId === userId) {
-        await ctx.db.patch(partner._id, { partnerId: undefined, updatedAt: Date.now() });
+        await ctx.db.patch(partner._id, { partnerId: undefined, updatedAt: now });
       }
     }
-    // 清理个人私密笔记、健康计划与健康授权
+    // 清理个人私密笔记、健康记录、健康计划与健康授权
     const notes = await ctx.db.query("privateNotes").withIndex("by_user_updated", (q) => q.eq("userId", userId)).collect();
     for (const n of notes) await ctx.db.delete(n._id);
+    const healthRows = await ctx.db.query("healthRecordsV2").withIndex("by_user_date", (q) => q.eq("userId", userId)).collect();
+    for (const h of healthRows) await ctx.db.delete(h._id);
     const plans = await ctx.db.query("healthPlans").withIndex("by_user", (q) => q.eq("userId", userId)).collect();
     for (const p of plans) await ctx.db.delete(p._id);
     const grants = await ctx.db.query("healthAuthorizations").withIndex("by_granter", (q) => q.eq("granterId", userId)).collect();
     for (const g of grants) await ctx.db.delete(g._id);
     const receivedGrants = await ctx.db.query("healthAuthorizations").withIndex("by_grantee", (q) => q.eq("granteeId", userId)).collect();
     for (const g of receivedGrants) await ctx.db.delete(g._id);
-    // 清理双向好友关系
+    // 清理朋友圈动态及其互动
+    const myMoments = await ctx.db.query("moments").withIndex("by_author_time", (q) => q.eq("authorId", userId)).collect();
+    for (const m of myMoments) {
+      const inters = await ctx.db.query("momentInteractions").withIndex("by_moment", (q) => q.eq("momentId", m._id)).collect();
+      for (const i of inters) await ctx.db.delete(i._id);
+      await ctx.db.delete(m._id);
+    }
+    // 清理双向好友关系、好友元信息与好友申请
     const lowFriends = await ctx.db.query("friendships").withIndex("by_low", (q) => q.eq("userLow", userId)).collect();
     for (const f of lowFriends) await ctx.db.delete(f._id);
     const highFriends = await ctx.db.query("friendships").withIndex("by_high", (q) => q.eq("userHigh", userId)).collect();
     for (const f of highFriends) await ctx.db.delete(f._id);
     const metas = await ctx.db.query("friendMeta").withIndex("by_owner", (q) => q.eq("ownerId", userId)).collect();
     for (const m of metas) await ctx.db.delete(m._id);
+    const sentReqs = await ctx.db.query("friendRequests").withIndex("by_from_to", (q) => q.eq("fromUserId", userId)).collect();
+    for (const r of sentReqs) await ctx.db.delete(r._id);
+    const recvReqs = await ctx.db.query("friendRequests").withIndex("by_to_status", (q) => q.eq("toUserId", userId)).collect();
+    for (const r of recvReqs) await ctx.db.delete(r._id);
+    // 清理转写配额与媒体索引
+    const quotas = await ctx.db.query("transcribeQuota").withIndex("by_user_date", (q) => q.eq("userId", userId)).collect();
+    for (const qt of quotas) await ctx.db.delete(qt._id);
+    const mediaRows = await ctx.db.query("mediaObjects").withIndex("by_owner", (q) => q.eq("ownerId", userId)).collect();
+    for (const mr of mediaRows) {
+      if (mr.storageId) {
+        try { await ctx.storage.delete(mr.storageId); } catch {}
+      }
+      await ctx.db.delete(mr._id);
+    }
     await ctx.db.delete(userId);
     return { ok: true };
   },

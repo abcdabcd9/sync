@@ -148,6 +148,20 @@ export function AuthProvider({ children }: AuthProviderProps) {
     }
   }, []);
 
+  const waitForAuthenticatedMe = useCallback(async () => {
+    if (!convexClient) return null;
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      try {
+        const fetched = await convexClient.query(api.users.getMe, {});
+        if (fetched?.id) return fetched;
+      } catch {
+        // 新签发的 JWT 同步到 WebSocket 可能需要 50~300ms
+      }
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    }
+    return null;
+  }, []);
+
   const signIn = useCallback(
     async (email: string, password: string): Promise<AuthCredentialsResult> => {
       const normalized = email.trim().toLowerCase();
@@ -164,20 +178,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
           accessToken?: string;
           userId?: string;
         } | undefined;
-        let fetchedMe: {
-          id: string;
-          email?: string;
-          username?: string;
-          nickname?: string;
-          syncId?: string;
-        } | null = null;
-        if (convexClient) {
-          try {
-            fetchedMe = await convexClient.query(api.users.getMe, {});
-          } catch {
-            // 新会话 JWT 可能在下一帧生效，使用 tokens.userId 兜底
-          }
-        }
+        const fetchedMe = await waitForAuthenticatedMe();
         const uid = fetchedMe?.id ?? rawTokens?.userId ?? '';
         if (!uid) {
           return {
@@ -217,7 +218,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         };
       }
     },
-    [convexSignIn, bumpAuthEpoch],
+    [convexSignIn, waitForAuthenticatedMe, bumpAuthEpoch],
   );
 
   const signUp = useCallback(
@@ -236,30 +237,26 @@ export function AuthProvider({ children }: AuthProviderProps) {
           accessToken?: string;
           userId?: string;
         } | undefined;
-        // 将注册邮箱写入 users.email，同时把默认 nickname 设为邮箱前缀（更友好）
+        // 先等待新会话 JWT 在 Convex WebSocket 侧生效，再写入 email 与默认昵称，避免 UNAUTHORIZED 竞态
+        const fetchedMe = await waitForAuthenticatedMe();
         const defaultNick = normalized.split('@')[0]?.slice(0, 20) || 'Sync 用户';
-        updateProfile({ email: normalized, username: normalized, nickname: defaultNick }).catch(
-          () => {},
-        );
-
-        let fetchedMe: {
-          id: string;
-          nickname?: string;
-          syncId?: string;
-        } | null = null;
-        if (convexClient) {
-          try {
-            fetchedMe = await convexClient.query(api.users.getMe, {});
-          } catch {
-            // 新会话 JWT 同步中
-          }
+        if (fetchedMe?.id) {
+          await updateProfile({ email: normalized, username: normalized, nickname: defaultNick }).catch(
+            () => {},
+          );
         }
         const uid = fetchedMe?.id ?? rawTokens?.userId ?? '';
+        if (!uid) {
+          return {
+            data: { user: null, session: null },
+            error: { code: 'AUTH_NO_USER', message: '注册已完成但会话同步超时，请直接登录' },
+          };
+        }
         const nextUser: AuthUser = {
           id: uid,
           email: normalized,
           user_metadata: {
-            nickname: fetchedMe?.nickname ?? defaultNick,
+            nickname: defaultNick,
             sync_id: fetchedMe?.syncId ?? '',
           },
         };
@@ -280,7 +277,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         };
       }
     },
-    [convexSignUp, updateProfile],
+    [convexSignUp, waitForAuthenticatedMe, updateProfile],
   );
 
   const signOut = useCallback(async (): Promise<SignOutResult> => {
@@ -291,6 +288,10 @@ export function AuthProvider({ children }: AuthProviderProps) {
     setIsIdentityTransitioning(true);
     setSignOutError(null);
     try {
+      // 退出登录前先抹除云端设备推送令牌，彻底切断幽灵推送
+      if (convexClient && ownerIdRef.current) {
+        await convexClient.mutation(api.users.savePushToken, { expoPushToken: null }).catch(() => {});
+      }
       await convexSignOut();
       bumpAuthEpoch();
       setSignedUrlOwner(null);

@@ -390,7 +390,6 @@ export function useHealthV2Store(userId: string | null | undefined) {
             distanceGoalKm: snapshot.distanceGoalKm,
             activeMinutesGoal: snapshot.activeMinutesGoal,
             sleepGoalHours: snapshot.sleepGoalHours,
-            waterGoalMl: 2000,
             habitsJson: JSON.stringify(snapshot.habits),
             medsEnabled: snapshot.medsEnabled,
             medPlansJson: JSON.stringify(snapshot.medPlans),

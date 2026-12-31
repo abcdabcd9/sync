@@ -20,9 +20,11 @@ export const listMoments = query({
     const visible = [];
     for (const m of rows) {
       if (visible.length >= cap) break;
+      const author = await ctx.db.get(m.authorId);
       if (m.authorId !== me) {
         if (m.visibility === "self") continue;
         if (await isBlockedBetween(ctx, me, m.authorId)) continue;
+        if (m.visibility === "partner" && author?.partnerId !== me) continue;
         if (m.visibility === "friends" && !(await areFriends(ctx, me, m.authorId))) continue;
         const [authorMeta, myMeta] = await Promise.all([
           ctx.db
@@ -36,7 +38,6 @@ export const listMoments = query({
         ]);
         if (authorMeta?.hideMyMoments || myMeta?.hideTheirMoments) continue;
       }
-      const author = await ctx.db.get(m.authorId);
       const authorAvatar = author?.avatarStorageId
         ? (await ctx.storage.getUrl(author.avatarStorageId)) ?? author?.avatarUrl ?? null
         : author?.avatarUrl ?? null;
@@ -84,19 +85,27 @@ export const createMoment = mutation({
   args: {
     content: v.string(),
     mediaStorageIds: v.optional(v.array(v.id("_storage"))),
-    visibility: v.union(v.literal("all"), v.literal("friends"), v.literal("self")),
+    mediaR2Keys: v.optional(v.array(v.string())),
+    visibility: v.union(
+      v.literal("all"),
+      v.literal("friends"),
+      v.literal("partner"),
+      v.literal("self"),
+    ),
   },
-  handler: async (ctx, { content, mediaStorageIds, visibility }) => {
+  handler: async (ctx, { content, mediaStorageIds, mediaR2Keys, visibility }) => {
     const me = await requireUserId(ctx);
     const clean = content.trim().slice(0, 1000);
     const ids = (mediaStorageIds ?? []).slice(0, 9);
-    if (!clean && ids.length === 0) {
+    const r2Keys = (mediaR2Keys ?? []).slice(0, 9);
+    if (!clean && ids.length === 0 && r2Keys.length === 0) {
       throw new ConvexError({ code: "EMPTY", message: "动态内容不能为空" });
     }
     const id = await ctx.db.insert("moments", {
       authorId: me,
       content: clean,
       mediaStorageIds: ids,
+      ...(r2Keys.length > 0 ? { mediaR2Keys: r2Keys } : {}),
       visibility,
       createdAt: Date.now(),
     });

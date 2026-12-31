@@ -188,7 +188,7 @@ export default function MomentsScreen() {
     return remoteRows.map((row) => {
       const isMe = row.authorId === currentUserId;
       const vis: MomentVisibility =
-        row.visibility === 'self' ? 'self' : 'friends';
+        row.visibility === 'self' || row.visibility === 'partner' ? row.visibility : 'friends';
       return {
         id: row.id,
         authorId: row.authorId,
@@ -310,8 +310,8 @@ export default function MomentsScreen() {
           const uploaded = await uploadLocalUriToConvex(uri, 'moment', 'image/jpeg');
           mediaStorageIds.push(uploaded.storageId);
         }
-        const convexVis: 'all' | 'friends' | 'self' =
-          visToSave === 'self' ? 'self' : 'friends';
+        const convexVis: 'all' | 'friends' | 'partner' | 'self' =
+          visToSave === 'self' || visToSave === 'partner' ? visToSave : 'friends';
         const res = await createMomentMutation({
           content,
           mediaStorageIds,

@@ -759,7 +759,14 @@ export function HealthProvider({ children }: HealthProviderProps) {
     }
   }, [user, partnerId, clearPartner, bindPartner, fetchPartnerRecord, applyPartnerRecord, getDateStr, originSnapshot, isIdentityCurrent]);
 
-  const updateMaxWater = useCallback((val: number) => { setMaxWater(val); }, [setMaxWater]);
+  const updateMaxWater = useCallback((val: number) => {
+    setMaxWater(val);
+    if (user?.id && convexClient && Number.isFinite(val) && val > 0) {
+      convexClient
+        .mutation(api.health.upsertMyDay, { date: todayStr, waterGoalMl: Math.round(val) })
+        .catch(() => {});
+    }
+  }, [setMaxWater, user?.id, todayStr]);
   const updateMotto = useCallback((text: string) => { setMotto(text); }, [setMotto]);
   const updateMealGuide = useCallback((meal: MealName, text: string) => { setMealGuide(meal, text); }, [setMealGuide]);
 

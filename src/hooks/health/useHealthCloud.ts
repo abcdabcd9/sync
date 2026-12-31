@@ -875,7 +875,12 @@ export function useHealthCloud(
       let revokedFired = false;
       const unsub = watch.onUpdate(() => {
         if (isStale() || revokedFired) return;
-        const me = watch.localQueryResult();
+        let me: ReturnType<typeof watch.localQueryResult>;
+        try {
+          me = watch.localQueryResult();
+        } catch {
+          return;
+        }
         if (me === undefined) return;
         if (!me || me.partnerId !== pId) {
           revokedFired = true;
@@ -909,7 +914,12 @@ export function useHealthCloud(
         if (partnerIdRef.current !== pId) return;
         if (epoch !== authEpochRef.current) return;
         if (gen !== authGenerationRef.current) return;
-        const res = watch.localQueryResult();
+        let res: ReturnType<typeof watch.localQueryResult>;
+        try {
+          res = watch.localQueryResult();
+        } catch {
+          return;
+        }
         if (res?.authorized && res.record) {
           const newData: PartnerHealthData = {
             waterAmount: res.record.waterMl || 0,

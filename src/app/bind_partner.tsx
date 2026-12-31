@@ -424,19 +424,36 @@ export default function BindPartnerScreen() {
 
   useEffect(() => {
     let cancelled = false;
-    AsyncStorage.getItem(prefsStorageKey)
-      .then((raw) => {
-        if (cancelled || !raw) return;
-        const parsed = JSON.parse(raw) as { sharingPerms?: Record<string, boolean> };
-        if (parsed?.sharingPerms) {
-          setSharingPerms({ ...DEFAULT_SHARING_PERMS, ...parsed.sharingPerms });
+    (async () => {
+      try {
+        const raw = await AsyncStorage.getItem(prefsStorageKey);
+        if (!cancelled && raw) {
+          const parsed = JSON.parse(raw) as { sharingPerms?: Record<string, boolean> };
+          if (parsed?.sharingPerms) {
+            setSharingPerms({ ...DEFAULT_SHARING_PERMS, ...parsed.sharingPerms });
+          }
         }
-      })
-      .catch(() => {});
+      } catch {}
+      if (!cancelled && visibleBoundPartnerId && convexClient) {
+        try {
+          const cloudAuth = await convexClient.query(api.health.getMyAuthorization, {
+            granteeId: visibleBoundPartnerId as Id<'users'>,
+          });
+          if (!cancelled && cloudAuth) {
+            const allowed = new Set(cloudAuth.allowedCategories ?? []);
+            const synced: Record<string, boolean> = {};
+            for (const mod of PARTNER_SHARING_MODULES) {
+              synced[mod.key] = cloudAuth.active && allowed.has(mod.key);
+            }
+            setSharingPerms(synced);
+          }
+        } catch {}
+      }
+    })();
     return () => {
       cancelled = true;
     };
-  }, [prefsStorageKey]);
+  }, [prefsStorageKey, visibleBoundPartnerId]);
 
   const handleSaveSharingPerms = async (nextPerms: Record<string, boolean>) => {
     setSharingPerms(nextPerms);

@@ -33,10 +33,10 @@ export const joinOrCreateRoom = mutation({
     }
     const existingMember = await ctx.db
       .query("cinemaMembers")
-      .withIndex("by_room_user", (q) => q.eq("roomId", roomId).eq("userId", me))
+      .withIndex("by_room_device", (q) => q.eq("roomId", roomId).eq("deviceId", deviceId))
       .unique();
     if (existingMember) {
-      await ctx.db.patch(existingMember._id, { deviceId, lastSeenAt: now });
+      await ctx.db.patch(existingMember._id, { userId: me, lastSeenAt: now });
     } else {
       await ctx.db.insert("cinemaMembers", { roomId, userId: me, deviceId, lastSeenAt: now });
     }
@@ -54,10 +54,10 @@ export const heartbeatMember = mutation({
     const now = Date.now();
     const existing = await ctx.db
       .query("cinemaMembers")
-      .withIndex("by_room_user", (q) => q.eq("roomId", roomId).eq("userId", me))
+      .withIndex("by_room_device", (q) => q.eq("roomId", roomId).eq("deviceId", deviceId))
       .unique();
     if (existing) {
-      await ctx.db.patch(existing._id, { deviceId, lastSeenAt: now });
+      await ctx.db.patch(existing._id, { userId: me, lastSeenAt: now });
     } else {
       await ctx.db.insert("cinemaMembers", { roomId, userId: me, deviceId, lastSeenAt: now });
     }
@@ -66,14 +66,22 @@ export const heartbeatMember = mutation({
 });
 
 export const leaveRoom = mutation({
-  args: { roomId: v.string() },
-  handler: async (ctx, { roomId }) => {
+  args: { roomId: v.string(), deviceId: v.optional(v.string()) },
+  handler: async (ctx, { roomId, deviceId }) => {
     const me = await requireUserId(ctx);
-    const existing = await ctx.db
+    if (deviceId) {
+      const existing = await ctx.db
+        .query("cinemaMembers")
+        .withIndex("by_room_device", (q) => q.eq("roomId", roomId).eq("deviceId", deviceId))
+        .unique();
+      if (existing && existing.userId === me) await ctx.db.delete(existing._id);
+      return { ok: true };
+    }
+    const rows = await ctx.db
       .query("cinemaMembers")
       .withIndex("by_room_user", (q) => q.eq("roomId", roomId).eq("userId", me))
-      .unique();
-    if (existing) await ctx.db.delete(existing._id);
+      .collect();
+    for (const r of rows) await ctx.db.delete(r._id);
     return { ok: true };
   },
 });
@@ -156,11 +164,11 @@ export const endRoom = mutation({
     if (room && room.hostUserId === me) {
       await ctx.db.patch(room._id, { endedAt: Date.now(), isPlaying: false, updatedAt: Date.now() });
     }
-    const existingMember = await ctx.db
+    const existingMembers = await ctx.db
       .query("cinemaMembers")
       .withIndex("by_room_user", (q) => q.eq("roomId", roomId).eq("userId", me))
-      .unique();
-    if (existingMember) await ctx.db.delete(existingMember._id);
+      .collect();
+    for (const m of existingMembers) await ctx.db.delete(m._id);
     return { ok: true };
   },
 });
