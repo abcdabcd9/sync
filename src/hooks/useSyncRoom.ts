@@ -92,6 +92,8 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
   const [reconnectTick, setReconnectTick] = useState(0);
   const reconnectAttemptsRef = useRef(0);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevRoomIdRef = useRef<string | null>(roomId);
+  const prevReconnectSignalRef = useRef<number>(reconnectSignal);
 
   // 🆔 C2：身份作用域令牌。切号时旧 channel 回调一律丢弃，并强制重建 channel。
   const { ownerKey, isOwnerKeyCurrent } = useOwnerKey();
@@ -142,6 +144,12 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
   // 2️⃣ 设备 ID 就绪后才建立 Realtime Channel
   //    必须等 deviceId，否则 presence.key 会是 null，导致自己收到自己的广播
   useEffect(() => {
+    // 切换房间或外部显式触发回前台重连时，重置退避计数，避免沿用旧房间/后台耗尽的次数
+    if (prevRoomIdRef.current !== roomId || prevReconnectSignalRef.current !== reconnectSignal) {
+      prevRoomIdRef.current = roomId;
+      prevReconnectSignalRef.current = reconnectSignal;
+      reconnectAttemptsRef.current = 0;
+    }
     if (!roomId || !deviceId) return;
 
     // 🆔 C2-③：捕获本次订阅的 ownerKey 快照，回调内比对

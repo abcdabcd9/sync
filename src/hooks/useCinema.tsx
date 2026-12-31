@@ -175,6 +175,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   const [episodeListRequest, setEpisodeListRequest] = useState<EpisodeListRequest | null>(null);
 
   const [cinemaRoomId, setCinemaRoomId] = useState<string | null>(null);
+  const cinemaRoomIdRef = useRef<string | null>(null);
   const [syncReconnectSignal, setSyncReconnectSignal] = useState(0);
   // 🆔 R1-D3：useSyncRoom 返回的 ownerKey 是「数据所属身份」（dataOwnerKey），
   //    用于消费端渲染期遮罩；与下方 useOwnerKey() 的「当前渲染身份」是两个不同概念。
@@ -185,6 +186,12 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   // 🛡️ P2.3：标记本端是否刚经历断线/重连恢复。恢复后应向在线对端发起 SYNC_REQUEST 拉取最新进度，
   //    绝不把本端滞后的旧进度推给对方导致房主被倒拉。
   const needsPullAfterReconnectRef = useRef(false);
+  useEffect(() => {
+    if (cinemaRoomIdRef.current !== cinemaRoomId) {
+      cinemaRoomIdRef.current = cinemaRoomId;
+      needsPullAfterReconnectRef.current = false;
+    }
+  }, [cinemaRoomId]);
 
   // 🆔 C2：身份作用域令牌（当前渲染身份）。切号时清空放映厅全部内存态。
   //    注意：清理 effect 必须用「当前身份」检测切换，不能用 dataOwnerKey（它滞后一帧）。
@@ -580,7 +587,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       if (nextState === 'active') {
         startPolling();
         // 🔄 P2.3：回前台时若房间 Realtime 处于断线态，触发一次安全重连并标记重连后拉取权威进度
-        if (cinemaRoomId && partnerStatusRef.current.includes('已断开')) {
+        if (cinemaRoomIdRef.current && partnerStatusRef.current.includes('已断开')) {
           needsPullAfterReconnectRef.current = true;
           setSyncReconnectSignal((n) => n + 1);
         }
@@ -659,7 +666,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       subscription?.remove();
       stopPolling();
     };
-  }, [startPolling, stopPolling, player, recoverCurrentSource, clearForegroundTimers, cinemaRoomId]);
+  }, [startPolling, stopPolling, player, recoverCurrentSource, clearForegroundTimers]);
 
   // 🐞 修复「最小化后点悬浮窗/影院卡回到影院，视频从 0 秒重播」：
   //    remoteCommand 由 useSyncRoom 持有（CinemaProvider 内），影院页卸载后仍残留。
@@ -1133,6 +1140,14 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     // 重置同步基准，避免新账号首帧误判漂移
     lastVideoTime.current = null;
     lastPlayingState.current = false;
+    lastForceSyncTime.current = 0;
+    localSwitchLockUntilRef.current = 0;
+    seekLockTimer.current = 0;
+    manualPauseRef.current = false;
+    needsPullAfterReconnectRef.current = false;
+    stallStateRef.current.stuckSince = null;
+    stallStateRef.current.nudged = false;
+    stallStateRef.current.lastPos = -1;
     lastPartnerBroadcastRef.current = null;
     handledRemoteCommandRef.current = null;
   }, [ownerKey, player, publishLocalLoad]);
