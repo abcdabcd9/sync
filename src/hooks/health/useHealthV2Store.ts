@@ -61,6 +61,8 @@ export interface DietNutritionGoals {
 }
 
 export interface HealthV2StoreData {
+  // 上次活跃本地日期（YYYY-MM-DD），用于跨日自动归零每日计数与打卡态
+  lastActiveDate?: string;
   // 活动
   steps: number;
   stepGoal: number;
@@ -162,6 +164,38 @@ export function formatNowClock(): string {
   return `今天 ${hh}:${mm}`;
 }
 
+export function getLocalDateKey(now: Date = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function rolloverIfNewDay(data: HealthV2StoreData, todayKey: string): { data: HealthV2StoreData; rolled: boolean } {
+  if (!data.lastActiveDate || data.lastActiveDate === todayKey) {
+    if (data.lastActiveDate === todayKey) return { data, rolled: false };
+    return { data: { ...data, lastActiveDate: todayKey }, rolled: true };
+  }
+  return {
+    rolled: true,
+    data: {
+      ...data,
+      lastActiveDate: todayKey,
+      steps: 0,
+      distanceKm: 0,
+      activeMinutes: 0,
+      sleepHours: 0,
+      sleepMinutes: 0,
+      bedTime: '--:--',
+      wakeTime: '--:--',
+      mood: '',
+      moodNote: '',
+      habits: data.habits.map((h) => ({ ...h, done: false })),
+      medPlans: data.medPlans.map((m) => ({ ...m, taken: false, status: 'pending' as const })),
+    },
+  };
+}
+
 function hydrateHealthV2(parsed: Partial<HealthV2StoreData>): HealthV2StoreData {
   return {
     ...DEFAULT_HEALTH_V2_STORE,
@@ -174,7 +208,7 @@ function hydrateHealthV2(parsed: Partial<HealthV2StoreData>): HealthV2StoreData 
       ...DEFAULT_HEALTH_V2_STORE.dietNutritionGoals,
       ...(parsed.dietNutritionGoals || {}),
     },
-    habits: Array.isArray(parsed.habits) && parsed.habits.length > 0
+    habits: Array.isArray(parsed.habits)
       ? parsed.habits.map((h) => ({
           frequency: '每天',
           targetCount: 1,
@@ -184,7 +218,7 @@ function hydrateHealthV2(parsed: Partial<HealthV2StoreData>): HealthV2StoreData 
           ...h,
         }))
       : DEFAULT_HEALTH_V2_STORE.habits,
-    medPlans: Array.isArray(parsed.medPlans) && parsed.medPlans.length > 0
+    medPlans: Array.isArray(parsed.medPlans)
       ? parsed.medPlans.map((m) => ({
           enabled: true,
           status: m.taken ? 'taken' : 'pending',
@@ -197,57 +231,80 @@ function hydrateHealthV2(parsed: Partial<HealthV2StoreData>): HealthV2StoreData 
 
 export function useHealthV2Store(userId: string | null | undefined) {
   const storageKey = `@health_v2_store_${userId || 'guest'}`;
-  const [data, setData] = useState<HealthV2StoreData>(DEFAULT_HEALTH_V2_STORE);
+  const [scopedState, setScopedState] = useState<{ key: string; data: HealthV2StoreData }>({
+    key: storageKey,
+    data: DEFAULT_HEALTH_V2_STORE,
+  });
+
+  const loadForKey = useCallback(async (targetKey: string): Promise<HealthV2StoreData> => {
+    const todayKey = getLocalDateKey();
+    try {
+      const raw = await AsyncStorage.getItem(targetKey);
+      if (!raw) {
+        return { ...DEFAULT_HEALTH_V2_STORE, lastActiveDate: todayKey };
+      }
+      const hydrated = hydrateHealthV2(JSON.parse(raw) as Partial<HealthV2StoreData>);
+      const { data: resolved, rolled } = rolloverIfNewDay(hydrated, todayKey);
+      if (rolled) {
+        AsyncStorage.setItem(targetKey, JSON.stringify(resolved)).catch(() => {});
+      }
+      return resolved;
+    } catch {
+      return { ...DEFAULT_HEALTH_V2_STORE, lastActiveDate: todayKey };
+    }
+  }, []);
 
   const reload = useCallback(async () => {
-    try {
-      const raw = await AsyncStorage.getItem(storageKey);
-      if (!raw) {
-        setData(DEFAULT_HEALTH_V2_STORE);
-        return;
-      }
-      setData(hydrateHealthV2(JSON.parse(raw) as Partial<HealthV2StoreData>));
-    } catch {
-      setData(DEFAULT_HEALTH_V2_STORE);
-    }
-  }, [storageKey]);
+    const targetKey = storageKey;
+    const next = await loadForKey(targetKey);
+    setScopedState((prev) => (prev.key === targetKey ? { key: targetKey, data: next } : prev));
+  }, [storageKey, loadForKey]);
 
   useEffect(() => {
     let cancelled = false;
+    const targetKey = storageKey;
     (async () => {
-      try {
-        const raw = await AsyncStorage.getItem(storageKey);
-        if (cancelled) return;
-        if (!raw) {
-          setData(DEFAULT_HEALTH_V2_STORE);
-          return;
-        }
-        setData(hydrateHealthV2(JSON.parse(raw) as Partial<HealthV2StoreData>));
-      } catch {
-        // 忽略本地扩展存储读取异常
+      const next = await loadForKey(targetKey);
+      if (!cancelled) {
+        setScopedState({ key: targetKey, data: next });
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [storageKey]);
+  }, [storageKey, loadForKey]);
 
   useFocusEffect(
     useCallback(() => {
-      reload();
-    }, [reload]),
+      let cancelled = false;
+      const targetKey = storageKey;
+      (async () => {
+        const next = await loadForKey(targetKey);
+        if (!cancelled) {
+          setScopedState({ key: targetKey, data: next });
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }, [storageKey, loadForKey]),
   );
 
   const updateData = useCallback(
     (updater: (prev: HealthV2StoreData) => HealthV2StoreData) => {
-      setData((prev) => {
-        const next = updater(prev);
+      const todayKey = getLocalDateKey();
+      setScopedState((prev) => {
+        const base = prev.key === storageKey ? prev.data : DEFAULT_HEALTH_V2_STORE;
+        const next: HealthV2StoreData = { ...updater(base), lastActiveDate: todayKey };
         AsyncStorage.setItem(storageKey, JSON.stringify(next)).catch(() => {});
-        return next;
+        return { key: storageKey, data: next };
       });
     },
     [storageKey],
   );
+
+  // 🛡️ 跨账号首帧隔离：userId 切换瞬间立即遮蔽上一账号数据，不等异步加载完成
+  const data = scopedState.key === storageKey ? scopedState.data : DEFAULT_HEALTH_V2_STORE;
 
   return { data, updateData, reload };
 }

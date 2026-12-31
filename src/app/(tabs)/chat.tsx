@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
@@ -68,6 +68,27 @@ export default function ChatMainScreen() {
   const isOwnerMismatch = listOwnerKey !== currentOwnerKey;
 
   const prefs = useChatPrefs(user);
+  const [showMessagePreview, setShowMessagePreview] = useState(true);
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      AsyncStorage.getItem('@app_settings')
+        .then((raw) => {
+          if (!active) return;
+          if (!raw) {
+            setShowMessagePreview(true);
+            return;
+          }
+          const parsed = JSON.parse(raw) as { messagePreview?: unknown };
+          setShowMessagePreview(typeof parsed?.messagePreview === 'boolean' ? parsed.messagePreview : true);
+        })
+        .catch(() => {});
+      return () => {
+        active = false;
+      };
+    }, []),
+  );
 
   const [selectedChatState, setSelectedChatState] = useState<{
     ownerKey: string;
@@ -300,12 +321,20 @@ export default function ChatMainScreen() {
               visibleConversations.map((item, idx) => {
                 if (!item) return null;
                 const unreadNum = readIds.includes(item.id) ? 0 : unreadCounts[item.id] || 0;
+                const rawPreview = latestMessages[item.id];
+                const previewText = showMessagePreview
+                  ? rawPreview || '点击进入会话'
+                  : unreadNum > 0
+                    ? `[${unreadNum}条新消息]`
+                    : rawPreview
+                      ? '消息预览已关闭'
+                      : '点击进入会话';
                 return (
                   <ConversationRow
                     key={item.id}
                     item={item}
                     displayName={getDisplayName(item)!}
-                    previewText={latestMessages[item.id] || '点击进入会话'}
+                    previewText={previewText}
                     lastMsgTime={lastMsgTimes[item.id]}
                     unreadNum={unreadNum}
                     isMuted={!!friendsMap[item.id]?.is_muted || prefs.isMuted(item.id)}
