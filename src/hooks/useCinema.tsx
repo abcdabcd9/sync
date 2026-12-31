@@ -845,6 +845,11 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
             }
           }
         }
+      } else if (type === 'SEEK') {
+        if (Platform.OS === 'ios') cancelIOSRateTransition(player);
+        safeSeek(safeTime);
+        lastVideoTime.current = safeTime;
+        seekLockTimer.current = now;
       } else {
         if (type === 'PLAY') {
           if (!player.playing) { player.play(); applySyncPlayState(true); }
@@ -972,6 +977,11 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
           if (player.playing) { player.pause(); applySyncPlayState(false); }
         }
       }
+    } else if (type === 'SEEK') {
+      if (Platform.OS === 'ios') cancelIOSRateTransition(player);
+      safeSeek(safeTime);
+      lastVideoTime.current = safeTime;
+      seekLockTimer.current = now;
     } else if (type === 'AUTO_SYNC') {
       if (needsSync && !isSeekLocked) { safeSeek(safeTime); lastVideoTime.current = safeTime; seekLockTimer.current = now; }
     }
