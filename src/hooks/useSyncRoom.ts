@@ -144,11 +144,20 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
   // 2️⃣ 设备 ID 就绪后才建立 Realtime Channel
   //    必须等 deviceId，否则 presence.key 会是 null，导致自己收到自己的广播
   useEffect(() => {
+    const prevRoomId = prevRoomIdRef.current;
     // 切换房间或外部显式触发回前台重连时，重置退避计数，避免沿用旧房间/后台耗尽的次数
-    if (prevRoomIdRef.current !== roomId || prevReconnectSignalRef.current !== reconnectSignal) {
+    if (prevRoomId !== roomId || prevReconnectSignalRef.current !== reconnectSignal) {
       prevRoomIdRef.current = roomId;
       prevReconnectSignalRef.current = reconnectSignal;
       reconnectAttemptsRef.current = 0;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      // 离开房间（非空 → null）时复位连接文案，防止下次进房短暂闪现旧断线状态
+      if (prevRoomId !== null && !roomId) {
+        setPartnerStatus('等待建立连接...');
+      }
     }
     if (!roomId || !deviceId) return;
 
@@ -251,6 +260,7 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
       if (meta?.title) payload.title = meta.title;
       if (meta?.episodeLabel) payload.episodeLabel = meta.episodeLabel;
       if (typeof meta?.playing === 'boolean') payload.playing = meta.playing;
+      if (typeof meta?.sentAt === 'number' && Number.isFinite(meta.sentAt)) payload.sentAt = meta.sentAt;
       channelRef.current.send({
         type: 'broadcast',
         event: 'sync_command',

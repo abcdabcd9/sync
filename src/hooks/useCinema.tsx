@@ -151,6 +151,24 @@ const PRE_SNIFF_TTL_MS = 15 * 60 * 1000;
 const STALL_NUDGE_MS = 7000;
 const STALL_REBUILD_MS = 16000;
 const STALL_REBUILD_COOLDOWN_MS = 30000;
+// 🌐 P2.3 跨大洲（如西班牙 ↔ 中国）同步保护参数：
+// - 远端静音锁 2000ms：覆盖 300–700ms 跨境 RTT + 原生 seek 回调，防双端回环互拉
+// - 低频校准心跳 15000ms + 缓冲后 10000ms 冷静期：防丢包/缓冲后永久错位，且绝不让卡顿端倒拉流畅端
+// - 飞行时间补偿窗口 (0.15s, 4.0s]：仅在双方时钟正常且存在跨境传输耗时时补偿，免疫设备时钟偏差
+const REMOTE_SILENCE_MS = 2000;
+const HEARTBEAT_SYNC_INTERVAL_MS = 15000;
+const HEARTBEAT_STALL_COOLDOWN_MS = 10000;
+const MIN_TRANSIT_COMPENSATION_SEC = 0.15;
+const MAX_TRANSIT_COMPENSATION_SEC = 4.0;
+
+function compensateCrossOceanTime(baseTime: number, sentAt: unknown, shouldCompensate: boolean): number {
+  if (!shouldCompensate || typeof sentAt !== 'number' || !Number.isFinite(sentAt)) return baseTime;
+  const transitSec = (Date.now() - sentAt) / 1000;
+  if (transitSec > MIN_TRANSIT_COMPENSATION_SEC && transitSec <= MAX_TRANSIT_COMPENSATION_SEC) {
+    return baseTime + transitSec;
+  }
+  return baseTime;
+}
 
 export function CinemaProvider({ children }: CinemaProviderProps) {
   const [currentUrl, setCurrentUrl] = useState<string | null>(null);
@@ -256,6 +274,8 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   const lastVideoTime = useRef<number | null>(null);
   const lastGoodTimeRef = useRef(0);
   const lastForceSyncTime = useRef(0);
+  const lastSyncActivityAtRef = useRef(0);
+  const lastStallEndedAtRef = useRef(0);
   // 🛡️ 本地主动切集/换源优先锁：切集嗅探与换源缓冲期间，忽略对方滞后的旧集同步指令，防止被拉回原集数同秒数
   const localSwitchLockUntilRef = useRef(0);
   const seekLockTimer = useRef(0);
@@ -281,8 +301,10 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         title: meta?.title ?? customTitleRef.current ?? null,
         episodeLabel: meta?.episodeLabel ?? currentEpisodeLabelRef.current ?? null,
         ...(typeof meta?.playing === 'boolean' ? { playing: meta.playing } : {}),
+        ...(type !== 'SYNC_REQUEST' ? { sentAt: meta?.sentAt ?? Date.now() } : {}),
       };
       const targetUrl = type === 'SYNC_REQUEST' ? null : (url ?? currentUrlRef.current);
+      lastSyncActivityAtRef.current = Date.now();
       rawEmitCommandRef.current(type, time, targetUrl, mergedMeta);
     },
     [],
@@ -433,6 +455,11 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         }
       }
 
+      // 记录缓冲态结束时刻：供跨洋低频心跳冷静期判断，避免刚卡顿恢复的一端把流畅端倒拉
+      if (player.status === 'loading') {
+        lastStallEndedAtRef.current = Date.now();
+      }
+
       // 播放中卡死看门狗（仅针对远程流，且非拖动/远端同步态）：
       // 连续停留在 loading 且播放位置不推进时，7s 轻推一次，16s 自动重建连接（30s 冷却）
       const stall = stallStateRef.current;
@@ -502,12 +529,23 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       if (lastVideoTime.current !== null && !isLocalMediaRef.current) {
         const videoDelta = currentVideoTime - lastVideoTime.current;
         const expectedDelta = currentPlaying ? 0.5 : 0;
+        const now = Date.now();
         if (Math.abs(videoDelta - expectedDelta) > SYNC_THRESHOLD) {
-          const now = Date.now();
           if (now - lastForceSyncTime.current > 2000) {
             emitCommandRef.current('AUTO_SYNC', currentVideoTime, currentUrl);
             lastForceSyncTime.current = now;
           }
+        } else if (
+          currentPlaying &&
+          player.status === 'readyToPlay' &&
+          cinemaRoomIdRef.current &&
+          partnerStatusRef.current.includes('已加入') &&
+          now - lastSyncActivityAtRef.current >= HEARTBEAT_SYNC_INTERVAL_MS &&
+          now - lastStallEndedAtRef.current >= HEARTBEAT_STALL_COOLDOWN_MS
+        ) {
+          // 🌐 P2.3 跨洋低频校准心跳：仅在流畅播放且近 10s 未缓冲时每 15s 轻推一次，
+          //    差距 <= 2.5s 时对端静默忽略（零抖动），丢包或长缓冲后自动重新对齐。
+          emitCommandRef.current('AUTO_SYNC', currentVideoTime, currentUrl);
         }
       }
       lastVideoTime.current = currentVideoTime;
@@ -691,8 +729,10 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       title: remoteTitle,
       episodeLabel: incomingEpisodeLabel,
       playing: remotePlaying,
+      sentAt: remoteSentAt,
     } = remoteCommand;
     const now = Date.now();
+    lastSyncActivityAtRef.current = now;
 
     // 🔄 被邀请方尚未加载视频时发起「请求同步」：已有片源的一方回推当前片源、剧名、集数、进度与播放态，绝不把房主拉回 00:00
     if (type === 'SYNC_REQUEST') {
@@ -781,7 +821,12 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
 
     const applySameSourceCommand = () => {
       if (!player) return;
-      const safeTime = isNaN(time) ? 0 : time;
+      const baseTime = isNaN(time) ? 0 : time;
+      const shouldCompensate =
+        type === 'PLAY' ||
+        type === 'AUTO_SYNC' ||
+        (type === 'FORCE_SYNC' && remotePlaying === true);
+      const safeTime = compensateCrossOceanTime(baseTime, remoteSentAt, shouldCompensate);
       if (type === 'FORCE_SYNC') {
         if (Platform.OS === 'ios') cancelIOSRateTransition(player);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
@@ -815,7 +860,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
           seekLockTimer.current = now;
         }
       }
-      silenceTimer.current = setTimeout(() => { isHandlingRemote.current = false; }, 1200);
+      silenceTimer.current = setTimeout(() => { isHandlingRemote.current = false; }, REMOTE_SILENCE_MS);
     };
 
     if (url && url === currentUrlRef.current) {
@@ -871,11 +916,12 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         }
         silenceTimer.current = setTimeout(() => {
           if (localLoadRef.current.generation !== generation) return;
-          const safeTime = isNaN(time) ? 0 : time;
-          safeSeek(safeTime);
+          const baseTime = isNaN(time) ? 0 : time;
           const shouldPlayAfterSync =
             type === 'PLAY' ||
             (type === 'FORCE_SYNC' && remotePlaying !== false);
+          const safeTime = compensateCrossOceanTime(baseTime, remoteSentAt, shouldPlayAfterSync);
+          safeSeek(safeTime);
           if (shouldPlayAfterSync) {
             manualPauseRef.current = false;
             player.play();
@@ -894,7 +940,12 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     }
 
     if (!player) return;
-    const safeTime = isNaN(time) ? 0 : time;
+    const baseTime = isNaN(time) ? 0 : time;
+    const shouldCompensate =
+      type === 'PLAY' ||
+      type === 'AUTO_SYNC' ||
+      (type === 'FORCE_SYNC' && remotePlaying === true);
+    const safeTime = compensateCrossOceanTime(baseTime, remoteSentAt, shouldCompensate);
     const diff = Math.abs(player.currentTime - safeTime);
     const needsSync = diff > SYNC_THRESHOLD;
     const isSeekLocked = (now - seekLockTimer.current) < 3000;
@@ -924,7 +975,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     } else if (type === 'AUTO_SYNC') {
       if (needsSync && !isSeekLocked) { safeSeek(safeTime); lastVideoTime.current = safeTime; seekLockTimer.current = now; }
     }
-    silenceTimer.current = setTimeout(() => { isHandlingRemote.current = false; }, 1200);
+    silenceTimer.current = setTimeout(() => { isHandlingRemote.current = false; }, REMOTE_SILENCE_MS);
   }, [remoteCommand, player, publishLocalLoad]);
 
   // 📺 loadUrl(url, pageUrl?, options?)
@@ -1021,6 +1072,8 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     isLocalMediaRef.current = false;
     lastGoodTimeRef.current = 0;
     lastForceSyncTime.current = 0;
+    lastSyncActivityAtRef.current = 0;
+    lastStallEndedAtRef.current = 0;
     localSwitchLockUntilRef.current = 0;
     seekLockTimer.current = 0;
     manualPauseRef.current = false;
@@ -1141,6 +1194,8 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     lastVideoTime.current = null;
     lastPlayingState.current = false;
     lastForceSyncTime.current = 0;
+    lastSyncActivityAtRef.current = 0;
+    lastStallEndedAtRef.current = 0;
     localSwitchLockUntilRef.current = 0;
     seekLockTimer.current = 0;
     manualPauseRef.current = false;

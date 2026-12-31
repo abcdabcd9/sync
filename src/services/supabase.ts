@@ -186,6 +186,11 @@ export const supabase: SupabaseClient | null = config.ok
         persistSession: true,
         detectSessionInUrl: false,
       },
+      // 🌐 P2.3 跨大洲链路优化：缩短心跳以更快感知半开死连接（15s），放宽握手超时避免跨境高延迟误判（15s）
+      realtime: {
+        heartbeatIntervalMs: 15000,
+        timeout: 15000,
+      },
     })
   : null;
 

@@ -35,6 +35,8 @@ export interface SyncCommandMeta {
   episodeLabel?: string | null;
   /** 发送方当前播放状态（供 FORCE_SYNC 同时校准播放 / 暂停与跨集自动起播） */
   playing?: boolean;
+  /** 发送时刻 UTC 毫秒时间戳（可选，用于跨大洲高延迟链路的有限飞行时间补偿） */
+  sentAt?: number;
 }
 
 export interface SyncCommandPayload extends SyncCommandMeta {
