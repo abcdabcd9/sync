@@ -175,10 +175,16 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   const [episodeListRequest, setEpisodeListRequest] = useState<EpisodeListRequest | null>(null);
 
   const [cinemaRoomId, setCinemaRoomId] = useState<string | null>(null);
+  const [syncReconnectSignal, setSyncReconnectSignal] = useState(0);
   // 🆔 R1-D3：useSyncRoom 返回的 ownerKey 是「数据所属身份」（dataOwnerKey），
   //    用于消费端渲染期遮罩；与下方 useOwnerKey() 的「当前渲染身份」是两个不同概念。
   const { partnerStatus, remoteCommand, emitCommand, danmakuList, emitDanmaku, ownerKey: dataOwnerKey } =
-    useSyncRoom(cinemaRoomId) as SyncRoomLike;
+    useSyncRoom(cinemaRoomId, syncReconnectSignal) as SyncRoomLike;
+  const partnerStatusRef = useRef<PartnerPresenceStatus>(partnerStatus);
+  useEffect(() => { partnerStatusRef.current = partnerStatus; }, [partnerStatus]);
+  // 🛡️ P2.3：标记本端是否刚经历断线/重连恢复。恢复后应向在线对端发起 SYNC_REQUEST 拉取最新进度，
+  //    绝不把本端滞后的旧进度推给对方导致房主被倒拉。
+  const needsPullAfterReconnectRef = useRef(false);
 
   // 🆔 C2：身份作用域令牌（当前渲染身份）。切号时清空放映厅全部内存态。
   //    注意：清理 effect 必须用「当前身份」检测切换，不能用 dataOwnerKey（它滞后一帧）。
@@ -363,13 +369,23 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   //      ② 用 ref 记录已广播过的房间状态，同一状态不重复广播。
   const lastPartnerBroadcastRef = useRef<string | null>(null);
   useEffect(() => {
+    if (partnerStatus.includes('已断开')) {
+      needsPullAfterReconnectRef.current = true;
+      lastPartnerBroadcastRef.current = null;
+      return;
+    }
     if (!partnerStatus.includes('已加入')) {
       lastPartnerBroadcastRef.current = null;
       return;
     }
-    if (!currentUrlRef.current || !player) return;
     if (lastPartnerBroadcastRef.current === partnerStatus) return;
     lastPartnerBroadcastRef.current = partnerStatus;
+    if (needsPullAfterReconnectRef.current) {
+      needsPullAfterReconnectRef.current = false;
+      emitCommandRef.current('SYNC_REQUEST', 0, null);
+      return;
+    }
+    if (!currentUrlRef.current || !player) return;
     const t = player.currentTime;
     // 位置无效（NaN / 负数）时不广播，避免把 0 当成「从头开始」的指令发出去
     if (typeof t !== 'number' || !isFinite(t) || t < 0) return;
@@ -563,6 +579,11 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       clearForegroundTimers();
       if (nextState === 'active') {
         startPolling();
+        // 🔄 P2.3：回前台时若房间 Realtime 处于断线态，触发一次安全重连并标记重连后拉取权威进度
+        if (cinemaRoomId && partnerStatusRef.current.includes('已断开')) {
+          needsPullAfterReconnectRef.current = true;
+          setSyncReconnectSignal((n) => n + 1);
+        }
         const url = currentUrlRef.current;
         if (!player || !url) return;
         const snap = backgroundSnapshotRef.current;
@@ -638,7 +659,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       subscription?.remove();
       stopPolling();
     };
-  }, [startPolling, stopPolling, player, recoverCurrentSource, clearForegroundTimers]);
+  }, [startPolling, stopPolling, player, recoverCurrentSource, clearForegroundTimers, cinemaRoomId]);
 
   // 🐞 修复「最小化后点悬浮窗/影院卡回到影院，视频从 0 秒重播」：
   //    remoteCommand 由 useSyncRoom 持有（CinemaProvider 内），影院页卸载后仍残留。
@@ -743,13 +764,21 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       queueMicrotask(() => setIsPlaying(playing));
     };
 
+    const safeSeek = (target: number) => {
+      try {
+        setPlayerCurrentTime(player, target);
+      } catch {
+        // 原生播放器处于切换过渡态时 seek 可能抛错，不阻断 silenceTimer 复位
+      }
+    };
+
     const applySameSourceCommand = () => {
       if (!player) return;
       const safeTime = isNaN(time) ? 0 : time;
       if (type === 'FORCE_SYNC') {
         if (Platform.OS === 'ios') cancelIOSRateTransition(player);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-        setPlayerCurrentTime(player, safeTime);
+        safeSeek(safeTime);
         lastVideoTime.current = safeTime;
         seekLockTimer.current = now;
         if (typeof remotePlaying === 'boolean') {
@@ -774,7 +803,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
           }
         }
         if (Math.abs(player.currentTime - safeTime) > SYNC_THRESHOLD) {
-          setPlayerCurrentTime(player, safeTime);
+          safeSeek(safeTime);
           lastVideoTime.current = safeTime;
           seekLockTimer.current = now;
         }
@@ -836,7 +865,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         silenceTimer.current = setTimeout(() => {
           if (localLoadRef.current.generation !== generation) return;
           const safeTime = isNaN(time) ? 0 : time;
-          setPlayerCurrentTime(player, safeTime);
+          safeSeek(safeTime);
           const shouldPlayAfterSync =
             type === 'PLAY' ||
             (type === 'FORCE_SYNC' && remotePlaying !== false);
@@ -865,17 +894,17 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
 
     if (type === 'PLAY') {
       if (!player.playing) { player.play(); applySyncPlayState(true); }
-      if (needsSync && !isSeekLocked) { setPlayerCurrentTime(player, safeTime); lastVideoTime.current = safeTime; seekLockTimer.current = now; }
+      if (needsSync && !isSeekLocked) { safeSeek(safeTime); lastVideoTime.current = safeTime; seekLockTimer.current = now; }
     } else if (type === 'PAUSE') {
       if (player.playing || (Platform.OS === 'ios' && isIOSRateTransitionActive(player))) {
         if (Platform.OS === 'ios') cancelIOSRateTransition(player);
         player.pause(); applySyncPlayState(false);
       }
-      if (needsSync && !isSeekLocked) { setPlayerCurrentTime(player, safeTime); lastVideoTime.current = safeTime; seekLockTimer.current = now; }
+      if (needsSync && !isSeekLocked) { safeSeek(safeTime); lastVideoTime.current = safeTime; seekLockTimer.current = now; }
     } else if (type === 'FORCE_SYNC') {
       if (Platform.OS === 'ios') cancelIOSRateTransition(player);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-      setPlayerCurrentTime(player, safeTime); lastVideoTime.current = safeTime; seekLockTimer.current = now;
+      safeSeek(safeTime); lastVideoTime.current = safeTime; seekLockTimer.current = now;
       if (typeof remotePlaying === 'boolean') {
         if (remotePlaying) {
           manualPauseRef.current = false;
@@ -886,7 +915,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         }
       }
     } else if (type === 'AUTO_SYNC') {
-      if (needsSync && !isSeekLocked) { setPlayerCurrentTime(player, safeTime); lastVideoTime.current = safeTime; seekLockTimer.current = now; }
+      if (needsSync && !isSeekLocked) { safeSeek(safeTime); lastVideoTime.current = safeTime; seekLockTimer.current = now; }
     }
     silenceTimer.current = setTimeout(() => { isHandlingRemote.current = false; }, 1200);
   }, [remoteCommand, player, publishLocalLoad]);
@@ -984,6 +1013,14 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     currentUrlRef.current = null;
     isLocalMediaRef.current = false;
     lastGoodTimeRef.current = 0;
+    lastForceSyncTime.current = 0;
+    localSwitchLockUntilRef.current = 0;
+    seekLockTimer.current = 0;
+    manualPauseRef.current = false;
+    needsPullAfterReconnectRef.current = false;
+    stallStateRef.current.stuckSince = null;
+    stallStateRef.current.nudged = false;
+    stallStateRef.current.lastPos = -1;
     backgroundSnapshotRef.current = null;
     if (player) {
       try { player.pause(); } catch {}
