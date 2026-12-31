@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Animated,
@@ -19,6 +19,9 @@ import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useMutation, useQuery } from 'convex/react';
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
@@ -31,6 +34,7 @@ import { profileColors, profileType } from '../../components/profile/profileDesi
 
 interface PrivateNote {
   id: string;
+  cloudId?: Id<'privateNotes'>;
   title: string;
   body: string;
   updatedAt: number;
@@ -238,6 +242,10 @@ export default function PrivateSpaceScreen() {
   const [vault, setVault] = useState<PrivateVaultData>({ notes: [], photos: [] });
   const [swipedNoteId, setSwipedNoteId] = useState<string | null>(null);
 
+  const cloudNotes = useQuery(api.social.listPrivateNotes, user ? {} : 'skip');
+  const upsertCloudNote = useMutation(api.social.upsertPrivateNote);
+  const deleteCloudNote = useMutation(api.social.deletePrivateNote);
+
   const [editingNote, setEditingNote] = useState<PrivateNote | null>(null);
   const [noteModalOpen, setNoteModalOpen] = useState(false);
   const [noteTitle, setNoteTitle] = useState('');
@@ -261,6 +269,21 @@ export default function PrivateSpaceScreen() {
       cancelled = true;
     };
   }, [storageKey]);
+
+  // 纯派生合并 Convex 云端笔记与本机未同步笔记（避免 effect 内同步 setState）
+  const visibleNotes = useMemo<PrivateNote[]>(() => {
+    if (!cloudNotes || !user?.id) return vault.notes;
+    const cloudMapped: PrivateNote[] = cloudNotes.map((cn) => ({
+      id: cn._id,
+      cloudId: cn._id,
+      title: cn.title || '无标题笔记',
+      body: cn.content,
+      updatedAt: cn.updatedAt,
+    }));
+    const cloudIdSet = new Set(cloudMapped.map((n) => n.id));
+    const unsyncedLocal = vault.notes.filter((n) => !n.cloudId && !cloudIdSet.has(n.id));
+    return [...cloudMapped, ...unsyncedLocal].sort((a, b) => b.updatedAt - a.updatedAt);
+  }, [cloudNotes, user, vault.notes]);
 
   const commitVault = useCallback(
     (updater: (prev: PrivateVaultData) => PrivateVaultData) => {
@@ -289,13 +312,15 @@ export default function PrivateSpaceScreen() {
     setNoteModalOpen(true);
   };
 
-  const handleSaveNote = () => {
+  const handleSaveNote = async () => {
     const t = noteTitle.trim() || '无标题笔记';
     const b = noteBody.trim();
     if (!noteTitle.trim() && !b) {
       Alert.alert('请输入内容', '笔记标题和正文不能同时为空。');
       return;
     }
+    const localTempId = editingNote ? editingNote.id : `pn_${Date.now()}`;
+    const existingCloudId = editingNote?.cloudId;
     if (editingNote) {
       commitVault((prev) => ({
         ...prev,
@@ -305,7 +330,7 @@ export default function PrivateSpaceScreen() {
       }));
     } else {
       const nextNote: PrivateNote = {
-        id: `pn_${Date.now()}`,
+        id: localTempId,
         title: t,
         body: b,
         updatedAt: Date.now(),
@@ -314,9 +339,28 @@ export default function PrivateSpaceScreen() {
     }
     setNoteModalOpen(false);
     haptic.success();
+
+    if (user?.id) {
+      try {
+        const res = await upsertCloudNote({
+          noteId: existingCloudId,
+          title: t,
+          content: b,
+        });
+        if (res?.id && !existingCloudId) {
+          commitVault((prev) => ({
+            ...prev,
+            notes: prev.notes.filter((n) => n.id !== localTempId),
+          }));
+        }
+      } catch {
+        // 离线保留在本地
+      }
+    }
   };
 
   const handleDeleteNote = (noteId: string) => {
+    const target = visibleNotes.find((n) => n.id === noteId);
     haptic.warning();
     Alert.alert('删除私密笔记', '删除后无法恢复，确定删除吗？', [
       { text: '取消', style: 'cancel' },
@@ -326,6 +370,9 @@ export default function PrivateSpaceScreen() {
         onPress: () => {
           commitVault((prev) => ({ ...prev, notes: prev.notes.filter((n) => n.id !== noteId) }));
           setNoteModalOpen(false);
+          if (target?.cloudId && user?.id) {
+            deleteCloudNote({ noteId: target.cloudId }).catch(() => {});
+          }
           haptic.success();
         },
       },
@@ -395,7 +442,7 @@ export default function PrivateSpaceScreen() {
       <View style={[styles.segmentBar, { backgroundColor: palette.cardBg }]}>
         {(
           [
-            { key: 'notes', label: `私密笔记 (${vault.notes.length})` },
+            { key: 'notes', label: `私密笔记 (${visibleNotes.length})` },
             { key: 'photos', label: `私密相册 (${vault.photos.length})` },
           ] as const
         ).map((item) => {
@@ -427,7 +474,7 @@ export default function PrivateSpaceScreen() {
       </View>
 
       {tab === 'notes' ? (
-        vault.notes.length === 0 ? (
+        visibleNotes.length === 0 ? (
           <View style={styles.emptyOpenWrap}>
             <SemanticIcon name="lock" size={38} color={palette.mutedText} />
             <Text style={[profileType.tileTitle, font('500'), styles.title, { color: palette.primaryText }]}>
@@ -449,7 +496,7 @@ export default function PrivateSpaceScreen() {
           </View>
         ) : (
           <View style={styles.noteListOpen}>
-            {vault.notes.map((note, index) => (
+            {visibleNotes.map((note, index) => (
               <SwipeablePrivateNoteRow
                 key={note.id}
                 note={note}
@@ -528,7 +575,9 @@ export default function PrivateSpaceScreen() {
               </GlassSurface>
             </Pressable>
             <Pressable
-              onPress={handleSaveNote}
+              onPress={() => {
+                void handleSaveNote();
+              }}
               accessibilityRole="button"
               accessibilityLabel="保存笔记"
               style={({ pressed }) => [pressed && styles.pressed]}

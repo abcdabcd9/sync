@@ -25,7 +25,10 @@ import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { useAppSettings } from '../../hooks/useAppSettings';
 import { useProfileCache } from '../../hooks/profile/useProfileCache';
-import { supabase } from '../../services/supabase';
+import { useMutation, useQuery } from 'convex/react';
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
+import { uploadLocalUriToConvex } from '../../services/convexMedia';
 import { haptic } from '../../constants/haptics';
 import GlassSurface from '../../components/ui/GlassSurface';
 import SemanticIcon from '../../components/ui/SemanticIcon';
@@ -132,9 +135,13 @@ export default function MomentsScreen() {
   const selfAvatarUrl = profile?.avatar_url ?? null;
 
   const [localPosts, setLocalPosts] = useState<LocalMomentPost[]>([]);
-  const [remotePosts, setRemotePosts] = useState<MomentFeedPost[]>([]);
   const [likedIds, setLikedIds] = useState<Record<string, boolean>>({});
   const [refreshing, setRefreshing] = useState(false);
+
+  const remoteRows = useQuery(api.social.listMoments, user ? { limit: 60 } : 'skip');
+  const createMomentMutation = useMutation(api.social.createMoment);
+  const deleteMomentMutation = useMutation(api.social.deleteMoment);
+  const toggleLikeMutation = useMutation(api.social.toggleMomentLike);
 
   const [coverUri, setCoverUri] = useState<string | null>(null);
   const [coverSheetOpen, setCoverSheetOpen] = useState(false);
@@ -174,98 +181,29 @@ export default function MomentsScreen() {
     };
   }, [storageKey, likesKey, coverKey]);
 
-  // 2. Load aggregated remote moments (self + all friends)
-  const userId = user?.id;
-  const loadAggregatedRemote = useCallback(async () => {
-    if (!userId || !supabase) return;
-    try {
-      const { data: fRows } = await supabase
-        .from('friends')
-        .select('user_id, friend_id')
-        .or(`user_id.eq.${userId},friend_id.eq.${userId}`);
-
-      const friendIds = new Set<string>();
-      for (const r of fRows || []) {
-        if (r.user_id && r.user_id !== userId) friendIds.add(r.user_id);
-        if (r.friend_id && r.friend_id !== userId) friendIds.add(r.friend_id);
-      }
-      const authorIds = [userId, ...Array.from(friendIds)];
-
-      const [{ data: mRows, error: mErr }, { data: pRows }] = await Promise.all([
-        supabase
-          .from('moments')
-          .select('id, author_id, content, images, visibility, created_at')
-          .in('author_id', authorIds)
-          .order('created_at', { ascending: false })
-          .limit(60),
-        supabase
-          .from('profiles')
-          .select('id, nickname, username, avatar_url')
-          .in('id', authorIds),
-      ]);
-      if (mErr || !mRows) return;
-
-      const profileMap = new Map<string, { name: string; avatar: string | null }>();
-      for (const pr of pRows || []) {
-        profileMap.set(pr.id, {
-          name: pr.nickname?.trim() || pr.username?.trim() || '好友',
-          avatar: pr.avatar_url ?? null,
-        });
-      }
-
-      const mapped: MomentFeedPost[] = [];
-      for (const row of mRows) {
-        const aid = row.author_id || '';
-        const isMe = aid === userId;
-        const vis = (row.visibility === 'self' || row.visibility === 'partner' ? row.visibility : 'friends') as MomentVisibility;
-        if (!isMe && vis === 'self') continue;
-        const prof = profileMap.get(aid);
-        const imgs = Array.isArray(row.images)
-          ? row.images.filter((x): x is string => typeof x === 'string' && x.length > 0)
-          : [];
-        mapped.push({
-          id: row.id,
-          authorId: aid,
-          authorName: isMe ? selfDisplayName : prof?.name || '好友',
-          authorAvatarUrl: isMe ? selfAvatarUrl : prof?.avatar ?? null,
-          isMe,
-          content: row.content || '',
-          imageUris: imgs,
-          visibility: vis,
-          liked: false,
-          createdAt: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
-          source: 'remote',
-        });
-      }
-      setRemotePosts(mapped);
-    } catch {
-      // 静默降级为本机动态，不阻塞页面
-    }
-  }, [userId, selfDisplayName, selfAvatarUrl]);
-
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      if (active) await loadAggregatedRemote();
-    })();
-    return () => {
-      active = false;
-    };
-  }, [loadAggregatedRemote]);
-
-  // Realtime refresh when any moment changes
-  useEffect(() => {
-    if (!user?.id || !supabase) return undefined;
-    const ch = supabase
-      .channel(`moments_feed_${user.id}_${Date.now()}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'moments' }, () => {
-        void loadAggregatedRemote();
-      })
-      .subscribe();
-    return () => {
-      supabase?.removeChannel(ch);
-    };
-  }, [user?.id, loadAggregatedRemote]);
+  // 2. Convex 实时响应的朋友圈动态流（自动包含本人 + 全部好友，遵循可见性与屏蔽设置）
+  const currentUserId = user?.id ?? null;
+  const remotePosts = useMemo<MomentFeedPost[]>(() => {
+    if (!remoteRows || !currentUserId) return [];
+    return remoteRows.map((row) => {
+      const isMe = row.authorId === currentUserId;
+      const vis: MomentVisibility =
+        row.visibility === 'self' ? 'self' : 'friends';
+      return {
+        id: row.id,
+        authorId: row.authorId,
+        authorName: isMe ? selfDisplayName : row.authorName || '好友',
+        authorAvatarUrl: isMe ? selfAvatarUrl : row.authorAvatar ?? null,
+        isMe,
+        content: row.content || '',
+        imageUris: row.mediaUrls ?? [],
+        visibility: vis,
+        liked: Boolean(row.likedByMe),
+        createdAt: row.createdAt,
+        source: 'remote',
+      };
+    });
+  }, [remoteRows, currentUserId, selfDisplayName, selfAvatarUrl]);
 
   const feedPosts = useMemo<MomentFeedPost[]>(() => {
     const remoteIds = new Set(remotePosts.map((p) => p.id));
@@ -285,7 +223,10 @@ export default function MomentsScreen() {
         source: 'local',
       }));
     const merged = [
-      ...remotePosts.map((rp) => ({ ...rp, liked: Boolean(likedIds[rp.id]) })),
+      ...remotePosts.map((rp) => ({
+        ...rp,
+        liked: rp.id in likedIds ? Boolean(likedIds[rp.id]) : rp.liked,
+      })),
       ...localMapped,
     ];
     return merged.sort((a, b) => b.createdAt - a.createdAt);
@@ -302,13 +243,17 @@ export default function MomentsScreen() {
     [storageKey],
   );
 
-  const toggleLike = (postId: string) => {
+  const toggleLike = (post: MomentFeedPost) => {
     haptic.selection();
+    const nextLiked = !post.liked;
     setLikedIds((prev) => {
-      const next = { ...prev, [postId]: !prev[postId] };
+      const next = { ...prev, [post.id]: nextLiked };
       AsyncStorage.setItem(likesKey, JSON.stringify(next)).catch(() => {});
       return next;
     });
+    if (post.source === 'remote' && user?.id) {
+      toggleLikeMutation({ momentId: post.id as Id<'moments'> }).catch(() => {});
+    }
   };
 
   const handlePickedMomentAssets = (assets: PickedMediaAsset[]) => {
@@ -336,7 +281,9 @@ export default function MomentsScreen() {
 
   const handlePublish = async () => {
     const content = draftText.trim();
-    if (!content && draftImages.length === 0) {
+    const imagesToUpload = [...draftImages];
+    const visToSave = draftVis;
+    if (!content && imagesToUpload.length === 0) {
       Alert.alert('请输入内容', '至少输入一段文字或选择一张照片。');
       return;
     }
@@ -344,8 +291,8 @@ export default function MomentsScreen() {
     const entry: LocalMomentPost = {
       id: localId,
       content,
-      imageUris: draftImages,
-      visibility: draftVis,
+      imageUris: imagesToUpload,
+      visibility: visToSave,
       liked: false,
       createdAt: Date.now(),
     };
@@ -356,22 +303,22 @@ export default function MomentsScreen() {
     setComposerOpen(false);
     haptic.success();
 
-    // Sync to cloud moments table if authenticated (best-effort)
-    if (user?.id && supabase) {
+    if (user?.id) {
       try {
-        const { data } = await supabase
-          .from('moments')
-          .insert({
-            author_id: user.id,
-            content,
-            images: draftImages,
-            visibility: draftVis,
-          })
-          .select('id')
-          .single();
-        if (data?.id) {
+        const mediaStorageIds: Id<'_storage'>[] = [];
+        for (const uri of imagesToUpload) {
+          const uploaded = await uploadLocalUriToConvex(uri, 'moment', 'image/jpeg');
+          mediaStorageIds.push(uploaded.storageId);
+        }
+        const convexVis: 'all' | 'friends' | 'self' =
+          visToSave === 'self' ? 'self' : 'friends';
+        const res = await createMomentMutation({
+          content,
+          mediaStorageIds,
+          visibility: convexVis,
+        });
+        if (res?.id) {
           commitLocalPosts((prev) => prev.filter((p) => p.id !== localId));
-          void loadAggregatedRemote();
         }
       } catch {
         // 离线保留本地记录
@@ -389,10 +336,9 @@ export default function MomentsScreen() {
         style: 'destructive',
         onPress: async () => {
           commitLocalPosts((prev) => prev.filter((p) => p.id !== post.id));
-          setRemotePosts((prev) => prev.filter((p) => p.id !== post.id));
-          if (post.source === 'remote' && supabase) {
+          if (post.source === 'remote') {
             try {
-              await supabase.from('moments').delete().eq('id', post.id);
+              await deleteMomentMutation({ momentId: post.id as Id<'moments'> });
             } catch {}
           }
           haptic.success();
@@ -403,8 +349,7 @@ export default function MomentsScreen() {
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    await loadAggregatedRemote();
-    setRefreshing(false);
+    setTimeout(() => setRefreshing(false), 350);
   };
 
   const handleBack = () => {
@@ -618,7 +563,7 @@ export default function MomentsScreen() {
                             </Pressable>
                           ) : null}
                           <Pressable
-                            onPress={() => toggleLike(post.id)}
+                            onPress={() => toggleLike(post)}
                             hitSlop={10}
                             accessibilityRole="button"
                             accessibilityLabel={post.liked ? '取消点赞' : '点赞'}

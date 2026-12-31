@@ -12,8 +12,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 
+import { useQuery } from 'convex/react';
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useHealthData } from '../../hooks/useHealthData';
+import { getLocalDateKey } from '../../hooks/health/useHealthV2Store';
 import { haptic } from '../../constants/haptics';
 import GlassSurface from '../../components/ui/GlassSurface';
 import SemanticIcon from '../../components/ui/SemanticIcon';
@@ -63,11 +67,28 @@ export default function PartnerHealthDetailScreen() {
   const geo = getHealthLayoutGeometry(layout, width);
   const horizontalInset = Math.max(geo.inset, insets.left + 12, insets.right + 12);
 
-  const { maxWater, partnerData } = useHealthData()!;
-  const safeMaxWater = Math.max(1, maxWater || 2000);
-  const partnerWater = partnerData?.waterAmount ?? 0;
-  const partnerMeals = partnerData?.mealsStatus || {};
-  const partnerMealsDone = MEALS.filter((m) => Boolean(partnerMeals[m])).length;
+  const { maxWater, partnerData, partnerId } = useHealthData()!;
+  const todayKey = getLocalDateKey();
+  const partnerRemote = useQuery(
+    api.health.getPartnerDay,
+    partnerId ? { partnerId: partnerId as Id<'users'>, date: todayKey } : 'skip',
+  );
+  const allowedSet = new Set(partnerRemote?.allowedCategories ?? []);
+  const remoteRec = partnerRemote?.authorized ? partnerRemote.record : null;
+
+  const safeMaxWater = Math.max(1, remoteRec?.waterGoalMl || maxWater || 2000);
+  const waterAllowed = partnerRemote ? allowedSet.has('water') : true;
+  const dietAllowed = partnerRemote ? allowedSet.has('diet') : true;
+  const sleepAllowed = Boolean(partnerRemote?.authorized && allowedSet.has('sleep'));
+  const activityAllowed = Boolean(partnerRemote?.authorized && allowedSet.has('activity'));
+
+  const partnerWater = remoteRec ? remoteRec.waterMl : (partnerData?.waterAmount ?? 0);
+  const partnerMealsDone = remoteRec
+    ? [remoteRec.meals.breakfast, remoteRec.meals.lunch, remoteRec.meals.dinner].filter(Boolean).length
+    : MEALS.filter((m) => Boolean((partnerData?.mealsStatus || {})[m])).length;
+  const partnerSleepHours = remoteRec?.sleepHours ?? 0;
+  const partnerSleepMinutes = remoteRec?.sleepMinutes ?? 0;
+  const partnerSteps = remoteRec?.steps ?? 0;
 
   const sleepColor = isDark ? '#8e8cf0' : '#5856d6';
   const sleepSoft = isDark ? 'rgba(142,140,240,0.22)' : 'rgba(88,86,214,0.16)';
@@ -76,45 +97,49 @@ export default function PartnerHealthDetailScreen() {
     {
       id: 'water',
       title: '饮水',
-      value: partnerWater.toLocaleString(),
-      unit: 'mL',
+      value: waterAllowed ? partnerWater.toLocaleString() : '待对方授权',
+      unit: waterAllowed ? 'mL' : '',
       footer: `目标 ${safeMaxWater.toLocaleString()} mL`,
       color: palette.water,
       soft: palette.waterSoft,
-      ratio: partnerWater / safeMaxWater,
+      ratio: waterAllowed ? partnerWater / safeMaxWater : 0.15,
       bars: [20, 26, 16, 36, 32, 40] as const,
     },
     {
       id: 'diet',
       title: '饮食',
-      value: `${partnerMealsDone} / ${MEALS.length}`,
-      unit: '餐',
+      value: dietAllowed ? `${partnerMealsDone} / ${MEALS.length}` : '待对方授权',
+      unit: dietAllowed ? '餐' : '',
       footer: '今日三餐打卡',
       color: palette.diet,
       soft: palette.dietSoft,
-      ratio: partnerMealsDone / 3,
+      ratio: dietAllowed ? partnerMealsDone / 3 : 0.15,
       bars: [18, 30, 22, 34, 24, 38] as const,
     },
     {
       id: 'sleep',
       title: '睡眠',
-      value: '待对方授权',
+      value: sleepAllowed
+        ? partnerSleepHours > 0 || partnerSleepMinutes > 0
+          ? `${partnerSleepHours}h ${partnerSleepMinutes}m`
+          : '未记录'
+        : '待对方授权',
       unit: '',
-      footer: '过去7天',
+      footer: '今日睡眠',
       color: sleepColor,
       soft: sleepSoft,
-      ratio: 0.2,
+      ratio: sleepAllowed ? (partnerSleepHours + partnerSleepMinutes / 60) / 8 : 0.15,
       bars: [22, 28, 24, 32, 26, 20] as const,
     },
     {
       id: 'exercise',
       title: '运动',
-      value: '待对方授权',
-      unit: '',
-      footer: '过去7天',
+      value: activityAllowed ? partnerSteps.toLocaleString() : '待对方授权',
+      unit: activityAllowed ? '步' : '',
+      footer: '今日步数',
       color: palette.streak,
       soft: palette.streakSoft,
-      ratio: 0.2,
+      ratio: activityAllowed ? partnerSteps / 10000 : 0.15,
       bars: [16, 26, 18, 34, 24, 28] as const,
     },
   ];

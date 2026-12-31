@@ -1,6 +1,7 @@
 // --- START OF FILE src/hooks/health/useTimeSync.ts ---
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { supabase } from '../../services/supabase';
+import { api } from '../../../convex/_generated/api';
+import { convexClient } from '../../services/convex';
 import { formatDateStr } from './dateUtils';
 
 /**
@@ -48,17 +49,14 @@ export function useTimeSync(): UseTimeSyncResult {
    */
   const calibrate = useCallback(async (): Promise<boolean> => {
     try {
-      const { data: serverTimeStr, error } = await supabase!.rpc('get_server_time');
-      if (error) throw error;
-      if (!serverTimeStr) return false;
+      if (!convexClient) return false;
+      const result = await convexClient.query(api.health.getServerTime, {});
+      if (!result?.serverTimeMs) return false;
 
-      const nextOffset = new Date(serverTimeStr as string).getTime() - Date.now();
+      const nextOffset = result.serverTimeMs - Date.now();
       if (!Number.isFinite(nextOffset)) return false;
 
-      // ref 始终写入最新值（保证 getDateStr 立刻准确）
       offsetRef.current = nextOffset;
-
-      // state 仅在偏移量发生"有意义"的变化时才更新，避免毫秒级抖动引发无谓重渲染
       setOffsetMs(prev => (Math.abs(prev - nextOffset) < 1000 ? prev : nextOffset));
       setIsSynced(true);
       refreshToday();

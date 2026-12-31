@@ -9,10 +9,16 @@ import { useAuth } from '../../hooks/useAuth';
 import { useOwnerKey } from '../../hooks/useOwnerKey';
 import { useHealthData } from '../../hooks/useHealthData';
 import { useWatchHistory } from '../../hooks/browser/useWatchHistory';
-import { supabase } from '../../services/supabase';
-import type { ProfilesRow } from '../../types/database';
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
+import { convexClient } from '../../services/convex';
 
-type PartnerProfileSummary = Pick<ProfilesRow, 'id' | 'nickname' | 'username' | 'avatar_url'>;
+interface PartnerProfileSummary {
+  id: string;
+  nickname: string | null;
+  username: string | null;
+  avatar_url: string | null;
+}
 
 export default function HomeScreen() {
   const { isDark } = useAppTheme();
@@ -40,23 +46,29 @@ export default function HomeScreen() {
     const targetPartnerId = partnerId;
 
     (async () => {
-      if (!targetPartnerId || !supabase) {
+      if (!targetPartnerId || !convexClient) {
         if (active && isOwnerKeyCurrent(ownerSnapshot)) {
           setPartnerState({ ownerKey: ownerSnapshot, partnerId: null, profile: null });
         }
         return;
       }
       try {
-        const { data } = await supabase
-          .from('profiles')
-          .select('id, nickname, username, avatar_url')
-          .eq('id', targetPartnerId)
-          .maybeSingle();
+        const rows = await convexClient.query(api.users.getProfilesByIds, {
+          ids: [targetPartnerId as Id<'users'>],
+        });
+        const hit = rows?.[0];
         if (active && isOwnerKeyCurrent(ownerSnapshot)) {
           setPartnerState({
             ownerKey: ownerSnapshot,
             partnerId: targetPartnerId,
-            profile: (data as PartnerProfileSummary | null) ?? null,
+            profile: hit
+              ? {
+                  id: hit.id,
+                  nickname: hit.nickname,
+                  username: hit.username,
+                  avatar_url: hit.avatarUrl,
+                }
+              : null,
           });
         }
       } catch {

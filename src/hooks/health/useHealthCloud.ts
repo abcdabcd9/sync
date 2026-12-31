@@ -1,14 +1,28 @@
 // --- START OF FILE src/hooks/health/useHealthCloud.ts ---
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { supabase } from '../../services/supabase';
-import {
-  createRevokeVerifier,
-  isAuthEventRelevant,
-  shouldRevokeOnAuthChange,
-} from './authRevokeLogic';
-import type { AuthEventPayload, AuthRevokeRpcResult } from './authRevokeLogic';
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
+import { convexClient } from '../../services/convex';
 import type { HealthPendingEntry, MealsStatus } from '../../types/health';
+
+function toConvexMeals(meals: MealsStatus) {
+  return {
+    breakfast: Boolean(meals?.['早餐']),
+    lunch: Boolean(meals?.['午餐']),
+    dinner: Boolean(meals?.['晚餐']),
+  };
+}
+
+function fromConvexMeals(
+  meals: { breakfast: boolean; lunch: boolean; dinner: boolean } | null | undefined,
+): MealsStatus {
+  return {
+    '早餐': Boolean(meals?.breakfast),
+    '午餐': Boolean(meals?.lunch),
+    '晚餐': Boolean(meals?.dinner),
+  };
+}
 
 /**
  * 云端数据 Hook（health_records 相关网络 IO 与双镜像离线持久化）。
@@ -529,22 +543,15 @@ export function useHealthCloud(
     const submittedOpId = payload.opId ?? null;
     const submittedRef = payload;
     try {
-      const { error } = await supabase!.from('health_records').upsert(
-        {
-          user_id: payload.ownerId || currentUser.id,
-          record_date: payload.recordDate,
-          water_amount: payload.water,
-          meals_status: payload.meals,
-        },
-        { onConflict: 'user_id, record_date' }
-      );
-      if (error) {
-        console.warn('⚠️ health_records 云端写入失败(保留待重试)', (error as { message?: string } | null)?.message || error);
-        return false;
-      }
+      if (!convexClient) return false;
+      await convexClient.mutation(api.health.upsertMyDay, {
+        date: payload.recordDate,
+        waterMl: payload.water,
+        meals: toConvexMeals(payload.meals),
+      });
       return true;
     } catch (e) {
-      console.warn('⚠️ health_records 云端写入异常(保留待重试)', (e as { message?: string } | null)?.message || e);
+      console.warn('⚠️ Convex 健康记录写入异常(保留待重试)', (e as { message?: string } | null)?.message || e);
       return false;
     } finally {
       inflightKeysRef.current.delete(key);
@@ -729,25 +736,23 @@ export function useHealthCloud(
   }, [user, enqueuePending, scheduleFlush]);
 
   const fetchMyRecord = useCallback(async (date: string): Promise<HealthRecordLike | null> => {
-    if (!user) return null;
+    if (!user || !convexClient) return null;
     try {
-      const { data, error } = await supabase!
-        .from('health_records')
-        .select('*')
-        .eq('user_id', user.id)
-        .eq('record_date', date)
-        .single();
-      // PGRST116 代表没有数据（用户今天还没打卡），属于正常情况不抛错
-      if (error && (error as { code?: string }).code !== 'PGRST116') throw error;
-      return (data as HealthRecordLike | null) || null;
+      const res = await convexClient.query(api.health.getMyDay, { date });
+      if (!res?.record) return null;
+      return {
+        record_date: res.record.date,
+        water_amount: res.record.waterMl,
+        meals_status: fromConvexMeals(res.record.meals),
+      };
     } catch (e) {
-      console.warn('⚠️ 拉取本人 health_records 失败(离线状态)', (e as { message?: string } | null)?.message || e);
+      console.warn('⚠️ 拉取本人健康记录失败(离线状态)', (e as { message?: string } | null)?.message || e);
       return null;
     }
   }, [user]);
 
   /**
-   * ⚡ 核心修复：拉取伴侣的今日记录 (Cache-First 离线秒开架构)
+   * ⚡ 核心修复：拉取伴侣的今日记录 (Cache-First 离线秒开架构 + Convex 服务端字段级授权裁剪)
    */
   const fetchPartnerRecord = useCallback(async (
     pId: string | null | undefined,
@@ -756,13 +761,7 @@ export function useHealthCloud(
     if (!pId) return null;
     const cacheKey = `@partner_health_${pId}_${date}`;
 
-    // 🛡️ T6/A06：进入时快照当前授权代际。
-    //    任何 await 之后写回 state 前都必须比对；不一致说明授权已变更
-    //    （解绑 / 换绑 / 权威空结果），本次结果必须整体丢弃，绝不写回缓存。
     const gen = authGenerationRef.current;
-    // 🛡️ TASK-P0.3 / B3-02：同时快照会话代际（authEpoch）。
-    //    仅比对 authGeneration 无法覆盖「同账号新会话」——若新会话尚未发生
-    //    bind/clear（authGeneration 未变），旧会话的迟到请求仍会通过校验。
     const epoch = authEpochRef.current;
     const isStale = (): boolean => gen !== authGenerationRef.current || epoch !== authEpochRef.current;
 
@@ -770,41 +769,37 @@ export function useHealthCloud(
     try {
       const cachedStr = await AsyncStorage.getItem(cacheKey);
       if (cachedStr && !isStale()) {
-        // 合法写入：归属身份推进到当前会话，否则新会话数据会被渲染期遮蔽。
         claimStateOwner();
         setPartnerData(JSON.parse(cachedStr) as PartnerHealthData);
       }
     } catch {}
 
-    // 2. 网络请求非阻塞与错误降级
+    // 2. Convex 网络查询（服务端自动校验好友/授权/字段裁剪）
     try {
-      const { data, error } = await supabase!
-        .from('health_records')
-        .select('*')
-        .eq('user_id', pId)
-        .eq('record_date', date)
-        .single();
+      if (!convexClient) return null;
+      const res = await convexClient.query(api.health.getPartnerDay, {
+        partnerId: pId as Id<'users'>,
+        date,
+      });
 
-      if (error && (error as { code?: string }).code !== 'PGRST116') throw error;
-
-      // 🛡️ 网络往返期间授权可能已被撤销 / 会话已切换 → 丢弃过期结果
       if (isStale()) return null;
 
-      if (data) {
-        const row = data as HealthRecordLike;
+      if (res?.authorized && res.record) {
+        const row: HealthRecordLike = {
+          record_date: res.record.date,
+          water_amount: res.record.waterMl,
+          meals_status: fromConvexMeals(res.record.meals),
+        };
         const newData: PartnerHealthData = {
           waterAmount: row.water_amount || 0,
           mealsStatus: row.meals_status || EMPTY_MEALS,
         };
-        // 合法写入：归属身份推进到当前会话。
         claimStateOwner();
-        // 更新内存并回写本地磁盘镜像
         setPartnerData(newData);
         AsyncStorage.setItem(cacheKey, JSON.stringify(newData)).catch(() => {});
         return row;
       }
     } catch (e) {
-      // 🚨 断网降级保护：绝对禁止重置为 0，保持本地缓存数据！
       console.warn('离线状态，使用本地缓存的搭子健康数据', (e as { message?: string } | null)?.message || e);
     }
     return null;
@@ -862,178 +857,70 @@ export function useHealthCloud(
   }, [bumpAuthGeneration, claimStateOwner]);
 
   /**
-   * 🔔 T6.1/FIX-05：订阅「授权关系变更」，用于实时感知对方解绑。
-   *
-   * 为什么需要单独订阅：
-   *   迁移 16 的 Realtime 白名单原本不含 partner_authorizations，
-   *   对方解绑时本端收不到任何事件，只能等切前台复验或冷启动。
-   *   迁移 27 已把该表加入白名单，且 RLS 限定订阅者只能收到
-   *   「自己参与的行」，因此这里可以安全订阅。
-   *
-   * ⚠️ FIX-05 关键约束：**绝不依赖 `payload.old.status`**。
-   *   Supabase Realtime 的 postgres_changes UPDATE 事件，只有在表设置了
-   *   `REPLICA IDENTITY FULL` 时才会在 `payload.old` 里带上旧列值；否则
-   *   `payload.old` 只包含主键（id）。本表（迁移 20）并未设置 FULL，
-   *   因此旧实现里 `prev.status === 'accepted'` 恒为 false，撤销事件被
-   *   静默丢弃 —— 这正是 FIX-05 要修复的缺陷。
-   *
-   *   正确做法：收到任何「与本端当前搭子相关」的 UPDATE 事件后，
-   *   **重新向服务端权威复验**（get_active_partner_id RPC），以服务端
-   *   返回的有效搭子为准：
-   *     · 服务端仍返回同一 pId → 授权仍有效，忽略该事件；
-   *     · 服务端返回 null 或不同的 id → 授权已撤销/变更，调用 onRevoked()。
-   *   这样既不依赖 payload.old，也不依赖 payload.new 的字段完整性，
-   *   一切以服务端权威状态为准。
-   *
-   * 账号切换隔离：
-   *   · 订阅建立时快照授权代际 gen；回调触发时若代际已变（本端主动解绑/
-   *     换绑/账号切换），直接丢弃，避免旧账号的异步结果写回。
-   *   · 复验 RPC 是异步的，await 之后再次比对代际，防止复验期间发生切换。
-   *
-   * @param pId 当前搭子 id（用于过滤，避免无关授权事件触发清空）
-   * @param onRevoked 撤销回调
+   * 🔔 授权关系实时感知（Convex watchQuery 订阅 `users.getMe`）：
+   * 对方解绑时 `me.partnerId` 变为 undefined，本端毫秒级收到推送并触发 onRevoked。
    */
   const subscribeAuthorization = useCallback((
     pId: string | null | undefined,
     onRevoked?: (() => void) | null
   ): (() => void) => {
-    if (!pId) return () => {};
+    if (!pId || !convexClient) return () => {};
 
-    const channelName = `partner_auth_${pId}_${Date.now()}`;
     const gen = authGenerationRef.current;
-    // 🛡️ TASK-P0.3 / B3-03：会话代际快照。同账号新会话（epoch 变化）时，
-    //    旧订阅的复验结果必须整体作废，绝不能触发 onRevoked 清空新会话状态。
     const epoch = authEpochRef.current;
     const isStale = (): boolean => gen !== authGenerationRef.current || epoch !== authEpochRef.current;
 
-    // 🔒 T6.2 收尾：复验协调器（verifying / pending 状态机）。
-    //   复验期间若又收到新事件，不能直接丢弃 —— 因为当前这次复验的 RPC 可能
-    //   早于「新事件所代表的状态变更」发出，其返回结果无法反映最新状态。
-    //   协调器会标记 pending，待当前复验结束后**再复验一次**，确保最终以
-    //   最新服务端状态为准（否则可能漏掉撤销）。
-    //   状态机抽到 authRevokeLogic.createRevokeVerifier，生产与测试共用同一实现。
-    const verifier = createRevokeVerifier({
-      // 代际已变更（本端已主动解绑/换绑/账号切换/同账号新会话）→ 丢弃结果且不再复验
-      isStale,
-      // 🔒 以服务端权威状态为准，不信任 payload.old / payload.new
-      verify: () => supabase!.rpc('get_active_partner_id') as unknown as Promise<AuthRevokeRpcResult>,
-      onResult: (rpcResult) => {
-        // 网络异常 → 保持现状，绝不清空（避免抖动误删搭子）
-        if (rpcResult?.error) {
-          console.warn('⚠️ 授权复验失败，保持现状:', (rpcResult.error as { message?: string } | null)?.message ?? rpcResult.error);
-          return;
-        }
-        // 纯函数决策：服务端仍确认当前搭子有效 → 忽略；否则触发撤销
-        if (shouldRevokeOnAuthChange(rpcResult, pId)) {
-          console.log('🔔 授权复验确认搭子已失效，触发撤销:', rpcResult?.data ?? null);
+    try {
+      const watch = convexClient.watchQuery(api.users.getMe, {});
+      let revokedFired = false;
+      const unsub = watch.onUpdate(() => {
+        if (isStale() || revokedFired) return;
+        const me = watch.localQueryResult();
+        if (me === undefined) return;
+        if (!me || me.partnerId !== pId) {
+          revokedFired = true;
           onRevoked?.();
         }
-      },
-    });
-
-    const verifyAndMaybeRevoke = (): void => {
-      // 协调器内部已捕获 verify 异常语义（onResult 不抛），此处仅触发
-      verifier.trigger().catch((e) => {
-        console.warn('⚠️ 授权复验异常，保持现状:', (e as { message?: string } | null)?.message ?? e);
       });
-    };
-
-    try {
-      supabase!
-        .getChannels()
-        .filter((ch) => ch.topic === `realtime:${channelName}`)
-        .forEach((ch) => supabase!.removeChannel(ch));
-
-      const channel = supabase!
-        .channel(channelName)
-        .on(
-          'postgres_changes',
-          { event: 'UPDATE', schema: 'public', table: 'partner_authorizations' },
-          (payload: AuthEventPayload) => {
-            // 授权代际 / 会话代际已变更（本端已主动解绑/换绑/切号/同账号新会话）
-            // → 无需重复处理
-            if (isStale()) return;
-
-            // 只处理与本端当前搭子相关的关系（纯函数，绝不读 payload.old.status）。
-            // 无法排除相关性时交给服务端复验兜底（宁可多查一次）。
-            if (!isAuthEventRelevant(payload, pId)) return;
-
-            // 不依赖 payload.old.status：直接向服务端复验权威状态
-            verifyAndMaybeRevoke();
-          }
-        )
-        .subscribe();
-
-      return () => supabase!.removeChannel(channel);
+      return unsub;
     } catch (e) {
       console.warn('搭子授权订阅离线失败，静默降级', (e as { message?: string } | null)?.message || e);
       return () => {};
     }
   }, []);
 
-  /** ⚡ 核心修复：订阅伴侣变更（支持离线防崩与缓存回写） */
+  /** ⚡ 伴侣健康数据实时推送订阅（Convex watchQuery） */
   const subscribePartner = useCallback((
     pId: string | null | undefined,
     date: string
   ): (() => void) => {
-    if (!pId) return () => {};
+    if (!pId || !convexClient) return () => {};
 
-    const channelName = `partner_health_${pId}_${Date.now()}`;
     const cacheKey = `@partner_health_${pId}_${date}`;
-    // 🛡️ TASK-P0.3 / B3-04：会话代际快照。同账号新会话（epoch 变化）时，
-    //    旧订阅的迟到事件必须丢弃，绝不能把上一会话的搭子健康数据写进新会话。
     const epoch = authEpochRef.current;
-    // 🛡️ TASK-P0.3 / B3-L4-R1（缺陷 4）：**授权代际快照**。
-    //
-    //    T7-H22 曾移除代际判断，因为「重绑同一搭子」时 partnerId 值不变、
-    //    旧订阅已被 cleanup 移除、而 effect 不重建 → 订阅永久失效。
-    //    但完全移除代际判断会留下另一个缺口：重绑同一搭子（partnerId 与
-    //    authEpoch 都不变，只有 authGeneration 自增）时，旧 channel 上残留的
-    //    回调仍能通过 partnerId + epoch 双重校验，把旧授权周期的数据写回。
-    //
-    //    正确做法：**恢复代际闸门，同时保证订阅会重建**。
-    //      · 本函数快照 gen，回调内比对 gen —— 授权代际一变，旧回调立即失效；
-    //      · useHealthData 的订阅 effect 依赖已包含 authGeneration（T7-H22 已加），
-    //        因此 bindPartner 自增代际后 effect 必然重建订阅，不会出现
-    //        「无订阅存活」的回归。
-    //    两者缺一不可：只加闸门不重建 → 永久失效；只重建不加闸门 → 旧回调可写回。
     const gen = authGenerationRef.current;
 
     try {
-      supabase!
-        .getChannels()
-        .filter((ch) => ch.topic === `realtime:${channelName}`)
-        .forEach((ch) => supabase!.removeChannel(ch));
-
-      const channel = supabase!
-        .channel(channelName)
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'health_records', filter: `user_id=eq.${pId}` },
-          (payload: { new?: HealthRecordLike | null }) => {
-            // 当前搭子已变更（解绑 / 换人）→ 忽略过期实时事件
-            if (partnerIdRef.current !== pId) return;
-            // 🛡️ TASK-P0.3 / B3-04：会话代际已变更（同账号新会话）→ 丢弃旧订阅事件
-            if (epoch !== authEpochRef.current) return;
-            // 🛡️ TASK-P0.3 / B3-L4-R1：授权代际已变更（重绑同一搭子 / 解绑）
-            //    → 旧授权周期的回调必须立即失效，即使 partnerId 与 epoch 都相同。
-            if (gen !== authGenerationRef.current) return;
-            if (payload.new && payload.new.record_date === date) {
-              const newData: PartnerHealthData = {
-                waterAmount: payload.new.water_amount || 0,
-                mealsStatus: payload.new.meals_status || EMPTY_MEALS,
-              };
-              // 合法写入：归属身份推进到当前会话（经 ref，保持依赖数组形状）。
-              claimStateOwnerRef.current?.();
-              // 实时更新内存并同步存入本地磁盘
-              setPartnerData(newData);
-              AsyncStorage.setItem(cacheKey, JSON.stringify(newData)).catch(() => {});
-            }
-          }
-        )
-        .subscribe();
-
-      return () => supabase!.removeChannel(channel);
+      const watch = convexClient.watchQuery(api.health.getPartnerDay, {
+        partnerId: pId as Id<'users'>,
+        date,
+      });
+      const unsub = watch.onUpdate(() => {
+        if (partnerIdRef.current !== pId) return;
+        if (epoch !== authEpochRef.current) return;
+        if (gen !== authGenerationRef.current) return;
+        const res = watch.localQueryResult();
+        if (res?.authorized && res.record) {
+          const newData: PartnerHealthData = {
+            waterAmount: res.record.waterMl || 0,
+            mealsStatus: fromConvexMeals(res.record.meals),
+          };
+          claimStateOwnerRef.current?.();
+          setPartnerData(newData);
+          AsyncStorage.setItem(cacheKey, JSON.stringify(newData)).catch(() => {});
+        }
+      });
+      return unsub;
     } catch (e) {
       console.warn('搭子健康订阅离线失败，静默降级', (e as { message?: string } | null)?.message || e);
       return () => {};

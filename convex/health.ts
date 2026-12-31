@@ -59,28 +59,30 @@ export const listMyHistory = query({
 export const upsertMyDay = mutation({
   args: {
     date: v.string(),
-    waterMl: v.number(),
-    waterGoalMl: v.number(),
-    meals: v.object({
-      breakfast: v.boolean(),
-      lunch: v.boolean(),
-      dinner: v.boolean(),
-    }),
-    steps: v.number(),
-    distanceKm: v.number(),
-    activeMinutes: v.number(),
-    sleepHours: v.number(),
-    sleepMinutes: v.number(),
+    waterMl: v.optional(v.number()),
+    waterGoalMl: v.optional(v.number()),
+    meals: v.optional(
+      v.object({
+        breakfast: v.boolean(),
+        lunch: v.boolean(),
+        dinner: v.boolean(),
+      }),
+    ),
+    steps: v.optional(v.number()),
+    distanceKm: v.optional(v.number()),
+    activeMinutes: v.optional(v.number()),
+    sleepHours: v.optional(v.number()),
+    sleepMinutes: v.optional(v.number()),
     bedTime: v.optional(v.string()),
     wakeTime: v.optional(v.string()),
     weightKg: v.optional(v.string()),
     heightCm: v.optional(v.string()),
     mood: v.optional(v.string()),
     moodNote: v.optional(v.string()),
-    completedHabitIds: v.array(v.string()),
-    takenMedIds: v.array(v.string()),
+    completedHabitIds: v.optional(v.array(v.string())),
+    takenMedIds: v.optional(v.array(v.string())),
     cycleStatus: v.optional(v.string()),
-    cycleSymptoms: v.array(v.string()),
+    cycleSymptoms: v.optional(v.array(v.string())),
     logsJson: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -94,12 +96,37 @@ export const upsertMyDay = mutation({
       .unique();
     const now = Date.now();
     if (existing) {
-      await ctx.db.patch(existing._id, { ...args, updatedAt: now });
+      const patch: Record<string, unknown> = { updatedAt: now };
+      for (const [k, val] of Object.entries(args)) {
+        if (k !== "date" && val !== undefined) {
+          patch[k] = val;
+        }
+      }
+      await ctx.db.patch(existing._id, patch);
       return { ok: true, id: existing._id };
     }
     const id = await ctx.db.insert("healthRecordsV2", {
       userId: me,
-      ...args,
+      date: args.date,
+      waterMl: args.waterMl ?? 0,
+      waterGoalMl: args.waterGoalMl ?? 2000,
+      meals: args.meals ?? { breakfast: false, lunch: false, dinner: false },
+      steps: args.steps ?? 0,
+      distanceKm: args.distanceKm ?? 0,
+      activeMinutes: args.activeMinutes ?? 0,
+      sleepHours: args.sleepHours ?? 0,
+      sleepMinutes: args.sleepMinutes ?? 0,
+      bedTime: args.bedTime,
+      wakeTime: args.wakeTime,
+      weightKg: args.weightKg,
+      heightCm: args.heightCm,
+      mood: args.mood,
+      moodNote: args.moodNote,
+      completedHabitIds: args.completedHabitIds ?? [],
+      takenMedIds: args.takenMedIds ?? [],
+      cycleStatus: args.cycleStatus,
+      cycleSymptoms: args.cycleSymptoms ?? [],
+      logsJson: args.logsJson,
       updatedAt: now,
     });
     return { ok: true, id };

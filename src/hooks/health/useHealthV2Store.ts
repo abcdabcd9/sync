@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect } from 'expo-router';
+import { api } from '../../../convex/_generated/api';
+import { convexClient } from '../../services/convex';
 
 export type HealthCategoryKey =
   | 'water'
@@ -235,6 +237,8 @@ export function useHealthV2Store(userId: string | null | undefined) {
     key: storageKey,
     data: DEFAULT_HEALTH_V2_STORE,
   });
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const localDirtyRef = useRef(false);
 
   const loadForKey = useCallback(async (targetKey: string): Promise<HealthV2StoreData> => {
     const todayKey = getLocalDateKey();
@@ -254,25 +258,183 @@ export function useHealthV2Store(userId: string | null | undefined) {
     }
   }, []);
 
+  const hydrateFromConvex = useCallback(
+    async (targetKey: string, uid: string | null | undefined) => {
+      if (!uid || !convexClient) return;
+      const todayKey = getLocalDateKey();
+      try {
+        const res = await convexClient.query(api.health.getMyDay, { date: todayKey });
+        if (!res || localDirtyRef.current) return;
+        setScopedState((prev) => {
+          if (prev.key !== targetKey) return prev;
+          const base = prev.data;
+          let next: HealthV2StoreData = { ...base, lastActiveDate: todayKey };
+
+          if (res.plans) {
+            const p = res.plans;
+            let parsedHabits = next.habits;
+            let parsedMeds = next.medPlans;
+            let parsedDietEnabled = next.dietMealsEnabled;
+            let parsedDietGoals = next.dietNutritionGoals;
+            let parsedShared = next.sharedGoals;
+            try { parsedHabits = JSON.parse(p.habitsJson) as HabitItem[]; } catch {}
+            try { parsedMeds = JSON.parse(p.medPlansJson) as MedPlanItem[]; } catch {}
+            try { parsedDietEnabled = JSON.parse(p.dietMealsEnabledJson); } catch {}
+            try { parsedDietGoals = JSON.parse(p.dietNutritionGoalsJson); } catch {}
+            try { parsedShared = JSON.parse(p.sharedGoalsJson) as SharedGoalItem[]; } catch {}
+            next = {
+              ...next,
+              stepGoal: p.stepGoal,
+              distanceGoalKm: p.distanceGoalKm,
+              activeMinutesGoal: p.activeMinutesGoal,
+              sleepGoalHours: p.sleepGoalHours,
+              habits: Array.isArray(parsedHabits) ? parsedHabits : next.habits,
+              medsEnabled: p.medsEnabled,
+              medPlans: Array.isArray(parsedMeds) ? parsedMeds : next.medPlans,
+              cycleEnabled: p.cycleEnabled,
+              cycleDaysInMonth: Array.isArray(p.cycleDaysInMonth) ? p.cycleDaysInMonth : next.cycleDaysInMonth,
+              dietMealsEnabled: parsedDietEnabled,
+              dietNutritionGoals: parsedDietGoals,
+              sharedGoals: Array.isArray(parsedShared) ? parsedShared : next.sharedGoals,
+            };
+          }
+
+          if (res.record) {
+            const r = res.record;
+            const doneHabitSet = new Set(r.completedHabitIds ?? []);
+            const takenMedSet = new Set(r.takenMedIds ?? []);
+            let extraLogs: Partial<HealthV2StoreData> = {};
+            if (r.logsJson) {
+              try { extraLogs = JSON.parse(r.logsJson) as Partial<HealthV2StoreData>; } catch {}
+            }
+            next = {
+              ...next,
+              ...extraLogs,
+              steps: r.steps,
+              distanceKm: r.distanceKm,
+              activeMinutes: r.activeMinutes,
+              sleepHours: r.sleepHours,
+              sleepMinutes: r.sleepMinutes,
+              bedTime: r.bedTime ?? next.bedTime,
+              wakeTime: r.wakeTime ?? next.wakeTime,
+              weightKg: r.weightKg ?? next.weightKg,
+              heightCm: r.heightCm ?? next.heightCm,
+              mood: r.mood ?? next.mood,
+              moodNote: r.moodNote ?? next.moodNote,
+              cycleStatus: r.cycleStatus ?? next.cycleStatus,
+              cycleSymptoms: Array.isArray(r.cycleSymptoms) ? r.cycleSymptoms : next.cycleSymptoms,
+              habits: next.habits.map((h) => ({ ...h, done: doneHabitSet.has(h.id) })),
+              medPlans: next.medPlans.map((m) => ({
+                ...m,
+                taken: takenMedSet.has(m.id),
+                status: takenMedSet.has(m.id) ? 'taken' : (m.status === 'skipped' ? 'skipped' : 'pending'),
+              })),
+            };
+          }
+
+          AsyncStorage.setItem(targetKey, JSON.stringify(next)).catch(() => {});
+          return { key: targetKey, data: next };
+        });
+      } catch {
+        // 离线静默沿用本地数据
+      }
+    },
+    [],
+  );
+
+  const scheduleCloudPush = useCallback(
+    (snapshot: HealthV2StoreData) => {
+      if (!userId || !convexClient) return;
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = setTimeout(() => {
+        syncTimerRef.current = null;
+        if (!convexClient) return;
+        const todayKey = snapshot.lastActiveDate || getLocalDateKey();
+        const logsJson = JSON.stringify({
+          activityLogs: snapshot.activityLogs.slice(0, 30),
+          sleepLogs: snapshot.sleepLogs.slice(0, 30),
+          waterLogs: snapshot.waterLogs.slice(0, 30),
+          dietLogTimes: snapshot.dietLogTimes,
+          bodyLogs: snapshot.bodyLogs.slice(0, 30),
+          moodLogs: snapshot.moodLogs.slice(0, 30),
+          medLogs: snapshot.medLogs.slice(0, 30),
+          cycleLogs: snapshot.cycleLogs.slice(0, 30),
+          cycleStartLabel: snapshot.cycleStartLabel,
+          cycleDaysLogged: snapshot.cycleDaysLogged,
+        });
+        convexClient
+          .mutation(api.health.upsertMyDay, {
+            date: todayKey,
+            steps: snapshot.steps,
+            distanceKm: snapshot.distanceKm,
+            activeMinutes: snapshot.activeMinutes,
+            sleepHours: snapshot.sleepHours,
+            sleepMinutes: snapshot.sleepMinutes,
+            bedTime: snapshot.bedTime,
+            wakeTime: snapshot.wakeTime,
+            weightKg: snapshot.weightKg,
+            heightCm: snapshot.heightCm,
+            mood: snapshot.mood,
+            moodNote: snapshot.moodNote,
+            completedHabitIds: snapshot.habits.filter((h) => h.done).map((h) => h.id),
+            takenMedIds: snapshot.medPlans.filter((m) => m.taken).map((m) => m.id),
+            cycleStatus: snapshot.cycleStatus,
+            cycleSymptoms: snapshot.cycleSymptoms,
+            logsJson,
+          })
+          .catch(() => {});
+
+        convexClient
+          .mutation(api.health.saveMyPlans, {
+            stepGoal: snapshot.stepGoal,
+            distanceGoalKm: snapshot.distanceGoalKm,
+            activeMinutesGoal: snapshot.activeMinutesGoal,
+            sleepGoalHours: snapshot.sleepGoalHours,
+            waterGoalMl: 2000,
+            habitsJson: JSON.stringify(snapshot.habits),
+            medsEnabled: snapshot.medsEnabled,
+            medPlansJson: JSON.stringify(snapshot.medPlans),
+            cycleEnabled: snapshot.cycleEnabled,
+            cycleDaysInMonth: snapshot.cycleDaysInMonth,
+            dietMealsEnabledJson: JSON.stringify(snapshot.dietMealsEnabled),
+            dietNutritionGoalsJson: JSON.stringify(snapshot.dietNutritionGoals),
+            sharedGoalsJson: JSON.stringify(snapshot.sharedGoals),
+          })
+          .catch(() => {});
+      }, 1200);
+    },
+    [userId],
+  );
+
+  useEffect(
+    () => () => {
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    },
+    [],
+  );
+
   const reload = useCallback(async () => {
     const targetKey = storageKey;
     const next = await loadForKey(targetKey);
     setScopedState((prev) => (prev.key === targetKey ? { key: targetKey, data: next } : prev));
-  }, [storageKey, loadForKey]);
+    void hydrateFromConvex(targetKey, userId);
+  }, [storageKey, loadForKey, hydrateFromConvex, userId]);
 
   useEffect(() => {
     let cancelled = false;
+    localDirtyRef.current = false;
     const targetKey = storageKey;
     (async () => {
       const next = await loadForKey(targetKey);
       if (!cancelled) {
         setScopedState({ key: targetKey, data: next });
+        void hydrateFromConvex(targetKey, userId);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [storageKey, loadForKey]);
+  }, [storageKey, loadForKey, hydrateFromConvex, userId]);
 
   useFocusEffect(
     useCallback(() => {
@@ -282,25 +444,28 @@ export function useHealthV2Store(userId: string | null | undefined) {
         const next = await loadForKey(targetKey);
         if (!cancelled) {
           setScopedState({ key: targetKey, data: next });
+          void hydrateFromConvex(targetKey, userId);
         }
       })();
       return () => {
         cancelled = true;
       };
-    }, [storageKey, loadForKey]),
+    }, [storageKey, loadForKey, hydrateFromConvex, userId]),
   );
 
   const updateData = useCallback(
     (updater: (prev: HealthV2StoreData) => HealthV2StoreData) => {
       const todayKey = getLocalDateKey();
+      localDirtyRef.current = true;
       setScopedState((prev) => {
         const base = prev.key === storageKey ? prev.data : DEFAULT_HEALTH_V2_STORE;
         const next: HealthV2StoreData = { ...updater(base), lastActiveDate: todayKey };
         AsyncStorage.setItem(storageKey, JSON.stringify(next)).catch(() => {});
+        scheduleCloudPush(next);
         return { key: storageKey, data: next };
       });
     },
-    [storageKey],
+    [storageKey, scheduleCloudPush],
   );
 
   // 🛡️ 跨账号首帧隔离：userId 切换瞬间立即遮蔽上一账号数据，不等异步加载完成

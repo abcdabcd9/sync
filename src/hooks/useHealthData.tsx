@@ -11,7 +11,8 @@ import {
 import type { ReactNode } from 'react';
 import { AppState } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { supabase } from '../services/supabase';
+import { api } from '../../convex/_generated/api';
+import { convexClient } from '../services/convex';
 import { sendPushNotification } from '../services/pushService';
 import { useAuth } from './useAuth';
 import { useTimeSync } from './health/useTimeSync';
@@ -265,43 +266,36 @@ export function HealthProvider({ children }: HealthProviderProps) {
       }
     }
 
-    // 2️⃣ 云端刷新：任何异常都只降级，绝不清空用户状态
+    // 2️⃣ 云端刷新（Convex）：任何异常都只降级，绝不清空用户状态
     try {
-      const { data, error } = await supabase!
-        .from('profiles')
-        .select('id, username, sync_id, nickname, bound_partner_id')
-        .eq('id', uid)
-        .single();
+      if (!convexClient) throw new Error('convex-not-configured');
+      const me = await convexClient.query(api.users.getMe, {});
 
-      if (error) throw error;
-
-      // 🛡️ 代际校验：云端返回时身份已变化 → 绝不回写新账号缓存
       if (profileUserIdRef.current !== uid) return;
       if (getProfileCacheGeneration() !== startGeneration) return;
 
-      if (data) {
-        const nextProfile = normalizeProfile(data);
-        // 🛡️ setProfile 前最后一道闸门：ABA 后旧 A 响应不得更新新 A 会话的 UI
+      if (me) {
+        const nextProfile = normalizeProfile({
+          id: me.id,
+          username: me.username,
+          sync_id: me.syncId,
+          nickname: me.nickname,
+          avatar_url: me.avatarUrl ?? null,
+          cover_url: me.coverUrl ?? null,
+          bound_partner_id: me.partnerId ?? null,
+        });
         if (getProfileCacheGeneration() !== startGeneration) return;
-        // ⚠️ 与迁移前 JS 严格一致：旧实现无条件 setProfile / writeProfileCache。
-        //    normalizeProfile 对非空入参恒返回非 null，此处仅用类型断言满足编译器，
-        //    不引入任何额外的运行时条件分支。
         setProfile(nextProfile as ProfileCacheRecord);
-        // 云端成功 → 回写缓存，供下次冷启动秒开（含 bound_partner_id）
-        // writeProfileCache 内部还会按 expectedGeneration 做 fail-closed 校验
         writeProfileCache(nextProfile as ProfileCacheRecord, startGeneration);
 
-        // 💞 云端绑定关系同步给 partnerId（仅在确实有值时覆盖，绝不用 null 覆盖缓存值）
         if ((nextProfile as ProfileCacheRecord).bound_partner_id) {
           setPartnerId((nextProfile as ProfileCacheRecord).bound_partner_id as string);
         }
       }
     } catch (e) {
-      // 🚨 断网 30 秒超时 / 任何网络异常：保持本地缓存 state，绝不重置为 null
       console.warn('离线状态，继续使用本地缓存的个人资料');
-      console.warn('⚠️ profiles 云端查询失败:', (e as { message?: string } | null)?.message ?? e);
+      console.warn('⚠️ Convex 用户资料查询失败:', (e as { message?: string } | null)?.message ?? e);
     } finally {
-      // 无论成功失败，都必须结束 loading，确保 App 维持登录状态、界面不卡死
       if (profileUserIdRef.current === uid) setProfileLoading(false);
     }
   }, [setPartnerId]);
@@ -339,90 +333,58 @@ export function HealthProvider({ children }: HealthProviderProps) {
     // 🛡️ Round 4A / CR4-02：异步边界 ②（loadLocal 磁盘往返）后再校验一次。
     if (!isIdentityCurrent(originSnapshot)) return;
 
-    // 2️⃣ 再拉云端，拿到后显式覆盖本地（编排层负责串联 storage ↔ cloud）
-    if (user) {
+    // 2️⃣ 再拉云端（Convex），拿到后显式覆盖本地（编排层负责串联 storage ↔ cloud）
+    if (user && convexClient) {
       try {
-        // 🔒 唯一权威来源：服务端 partner_authorizations（经 get_active_partner_id() 读取）。
-        //    不再读 profiles.bound_partner_id 指针，也不再反向扫描「谁绑了我」——
-        //    旧指针路径既不安全（可被伪造）又会造成单向残留。
-        const { data: activePartnerId, error: partnerErr } = await supabase!.rpc('get_active_partner_id');
+        const me = await convexClient.query(api.users.getMe, {});
 
-        // 🛡️ Round 4A / CR4-02：异步边界 ③（get_active_partner_id RPC 往返）。
-        //    旧会话的 RPC 若晚于新会话返回，绝不能执行 bindPartner / clearPartner /
-        //    setProfile / writeProfileCache 等副作用。
         if (!isIdentityCurrent(originSnapshot)) return;
 
-        if (partnerErr) {
-          // 🛡️ T6/A06：RPC 失败 ≠ 没有搭子。网络异常时绝不能据此清空本地搭子状态，
-          //    否则一次抖动就会让搭子卡片消失、聊天记录被清空。保持缓存，仅记录日志。
-          console.warn('⚠️ 读取有效搭子失败:', (partnerErr as { message?: string } | null)?.message ?? partnerErr);
+        const pId = me?.partnerId ?? null;
+
+        if (pId) {
+          bindPartner(pId);
+          setProfile(prev => {
+            if (!prev) return prev;
+            const next = { ...prev, bound_partner_id: pId };
+            writeProfileCache(next);
+            return next;
+          });
         } else {
-          const pId = (activePartnerId as string | null) || null;
+          clearPartner(partnerId);
+          setProfile(prev => {
+            if (!prev || !prev.bound_partner_id) return prev;
+            const next = { ...prev, bound_partner_id: null };
+            writeProfileCache(next);
+            return next;
+          });
+        }
 
-          if (pId) {
-            // 💞 权威确认存在有效搭子 → 绑定并作废旧代际的在途请求
-            bindPartner(pId);
-            // 同步回写 profile 缓存，保证下次冷启动/断网时搭子关系不丢失
-            setProfile(prev => {
-              if (!prev) return prev;
-              const next = { ...prev, bound_partner_id: pId };
-              writeProfileCache(next);
-              return next;
-            });
-          } else {
-            // 🧹 T6/A06：权威返回「无有效搭子」→ 必须清空，而不是保留陈旧 partnerId。
-            //    旧实现「null 不覆盖」会让已撤销的搭子一直挂在首页，且继续订阅对方健康数据。
-            //    传入旧 partnerId 以便一并清理其本地健康缓存镜像。
-            clearPartner(partnerId);
-            setProfile(prev => {
-              if (!prev || !prev.bound_partner_id) return prev;
-              const next = { ...prev, bound_partner_id: null };
-              writeProfileCache(next);
-              return next;
-            });
-          }
+        const myData = await fetchMyRecord(currentDayStr);
+        const hasLocalPending = loadOwnerId
+          ? await hasPendingFor(loadOwnerId, currentDayStr)
+          : false;
+        if (
+          myData &&
+          !hasLocalPending &&
+          !userInteractedRef.current &&
+          isIdentityCurrent(originSnapshot) &&
+          profileUserIdRef.current === loadOwnerId &&
+          getSessionEpoch() === loadEpoch
+        ) {
+          hydrateFromCloud(
+            { waterAmount: myData.water_amount, mealsStatus: myData.meals_status } as HydrateFromCloudData,
+            loadOwnerId,
+            loadEpoch
+          );
+        }
 
-          const myData = await fetchMyRecord(currentDayStr);
-          // 🛡️ 网络往返期间用户已操作过 → 丢弃云端旧数据，避免覆盖秒级点击
-          // 🛡️ X-02 / CR-05：身份或会话代际已切换 → 丢弃旧账号/旧会话的云端响应，
-          //    绝不写进新账号/新会话 key。hydrateFromCloud 内部还会再次 fail-closed 校验。
-          // 🛡️ Round 4A / CR4-02：异步边界 ④（fetchMyRecord 往返）同样需要来源身份校验。
-          // 🛡️ TASK-P0.3 / B4（R-07）：**本地未同步 pending 优先**。
-          //    若本地存在「今天」的未同步 pending（用户已改但尚未成功上云），
-          //    云端返回的是旧快照，绝不能覆盖本地新值。此时跳过 hydrate，
-          //    让 pending flush 把本地新值推上云，云端随后自然一致。
-          //    这是「冷启动本地新值被旧云端快照覆盖」的核心闸门。
-          const hasLocalPending = loadOwnerId
-            ? await hasPendingFor(loadOwnerId, currentDayStr)
-            : false;
-          if (
-            myData &&
-            !hasLocalPending &&
-            !userInteractedRef.current &&
-            isIdentityCurrent(originSnapshot) &&
-            profileUserIdRef.current === loadOwnerId &&
-            getSessionEpoch() === loadEpoch
-          ) {
-            // ⚠️ 与迁移前 JS 严格一致：原样透传云端字段（含 null），
-            //    hydrateFromCloud 内部以 typeof / 真值判定，null 与 undefined 行为一致。
-            hydrateFromCloud(
-              { waterAmount: myData.water_amount, mealsStatus: myData.meals_status } as HydrateFromCloudData,
-              loadOwnerId,
-              loadEpoch
-            );
-          }
-
-          if (pId) {
-            const pData = await fetchPartnerRecord(pId, currentDayStr);
-            // 🛡️ Round 4A / CR4-02：异步边界 ⑤（fetchPartnerRecord 往返）。
-            //    旧会话的搭子快照绝不能 applyPartnerRecord 到新会话 UI。
-            if (!isIdentityCurrent(originSnapshot)) return;
-            applyPartnerRecord(pData);
-          }
+        if (pId) {
+          const pData = await fetchPartnerRecord(pId, currentDayStr);
+          if (!isIdentityCurrent(originSnapshot)) return;
+          applyPartnerRecord(pData);
         }
       } catch (e) {
-        // 🚨 离线降级：只记录日志，绝不重置 profile / user / partnerId，
-        //    避免搭子卡片消失与聊天记录被清空
         console.warn('离线状态，继续使用本地缓存的个人资料');
         console.warn('云端同步失败，降级使用本地数据', (e as { message?: string } | null)?.message ?? e);
       }
@@ -458,36 +420,16 @@ export function HealthProvider({ children }: HealthProviderProps) {
         const currentDayStr = getDateStr();
         if (lastActiveDate && lastActiveDate !== currentDayStr) {
           loadAllDataRef.current();
-        } else if (user) {
-          // 🛡️ T6/A06：即使没跨天，切回前台也要复验搭子授权。
-          //    对方可能在我方后台期间解绑，若不复验，首页会继续展示已撤销的搭子卡片，
-          //    并继续订阅对方健康数据。这里只做轻量的权威复验，不重拉全部健康数据。
-          // ⚠️ 与迁移前 JS 严格一致：直接 `supabase.rpc(...).then(...).catch(...)`。
-          //    Supabase 的 rpc 返回 PostgrestFilterBuilder（PromiseLike，无 .catch），
-          //    因此这里用**仅编译期生效**的局部类型断言把它视作 Promise，
-          //    运行时表达式与旧 JS 完全相同（不插入 Promise 同化微任务）。
-          (supabase!.rpc('get_active_partner_id') as unknown as Promise<{
-            data: string | null;
-            error: unknown;
-          }>)
-            .then(({ data, error }) => {
-              // 🛡️ Round 4A / CR4-02：RPC 返回后校验来源身份，
-              //    旧会话的迟到响应绝不能 bindPartner / clearPartner / setProfile。
+        } else if (user && convexClient) {
+          convexClient
+            .query(api.users.getMe, {})
+            .then((me) => {
               if (!isIdentityCurrent(listenerOrigin)) return;
-              if (error) return; // 网络异常 → 保持现状，绝不清空
-              const pId = (data as string | null) || null;
+              const pId = me?.partnerId ?? null;
               if (pId) {
                 if (pId !== partnerId) bindPartner(pId);
-                // 🔧 T7-H22 兜底：切回前台时主动拉一次搭子快照。
-                //    实时订阅可能因后台挂起、网络切换、重绑同一人等原因漏事件，
-                //    这里用一次轻量查询补齐，保证「回到前台即是最新」，
-                //    不再依赖用户手动重启 App。
-                // ⚠️ 与迁移前 JS 严格一致：直接对返回值调用 .then/.catch。
-                //    fetchPartnerRecord 声明为 Promise，运行时表达式与旧 JS 完全相同。
                 fetchPartnerRecord(pId, getDateStr())
                   .then((rec) => {
-                    // 🛡️ Round 4A / CR4-02：搭子快照是第二个异步边界，
-                    //    落库前必须再次校验来源身份。
                     if (!isIdentityCurrent(listenerOrigin)) return;
                     if (rec) applyPartnerRecord(rec);
                   })
@@ -719,47 +661,23 @@ export function HealthProvider({ children }: HealthProviderProps) {
     if (!isBackwardSkew()) syncToCloud(waterAmount, newMeals, todayStr);
 
     // 伴侣通知（非阻塞，失败不影响本地状态）
-    if (user) {
-      // 🛡️ partnerId 可能尚未就绪（loadAllData 还在网络往返中）→ 现场兜底查一次
+    if (user && convexClient) {
       let targetId = partnerId;
       if (!targetId) {
         try {
-          // 🔒 走服务端权威 RPC，不再读 bound_partner_id 指针
-          const { data: activePartnerId } = await supabase!.rpc('get_active_partner_id');
-          // 🛡️ Round 4A / CR4-01：RPC 往返期间身份可能已切换（A→B / A→B→A /
-          //    同账号新 authEpoch）。必须在**任何副作用之前**再次校验创建时身份，
-          //    否则旧会话会把 A 的搭子绑定 / 通知 / 系统消息写进 B。
+          const me = await convexClient.query(api.users.getMe, {});
           if (!isIdentityCurrent(originSnapshot)) return;
-          targetId = (activePartnerId as string | null) || null;
-          // 🛡️ T6/A06：走 bindPartner 以自增授权代际，避免旧代际在途请求写回
+          targetId = me?.partnerId ?? null;
           if (targetId) bindPartner(targetId);
         } catch (e) {
           console.warn('⚠️ 打卡时解析搭子 ID 失败:', (e as { message?: string } | null)?.message ?? e);
         }
       }
 
-      // 🛡️ Round 4A / CR4-01：即使 targetId 来自闭包（无需 RPC），也必须在
-      //    发送通知 / 写系统消息前再校验一次身份（覆盖 await 之前的同步路径）。
       if (!isIdentityCurrent(originSnapshot)) return;
 
       if (targetId) {
-        // 🔑 标题与发送者昵称全部交由云函数权威解析，前端只传干净的 body 内容
         sendPushNotification(targetId, '', `完成了 ${meal} 饮食打卡`, { type: 'health' });
-
-        // ⚠️ messages.id 是 uuid 类型，绝不能传 'sys_xxx' 这类字符串
-        //    这里不传 id，交给数据库默认值（gen_random_uuid()）自动生成
-        const { error } = await supabase!.from('messages').insert({
-          user_id: user.id,
-          receiver_id: targetId,
-          type: 'text',
-          text: `完成了 ${meal} 饮食打卡`,
-          subtype: 'SYNC_SYSTEM',
-        });
-        if (error) {
-          console.warn('⚠️ 打卡系统消息写入失败:', error.message, error.details ?? '', error.hint ?? '');
-        }
-      } else {
-        console.warn('⚠️ 打卡系统消息未发送：当前用户没有绑定健康搭子');
       }
     }
     // 🛡️ Round 4A 收尾 / R4A-02（修复 2）：异步返回后清理选择前，必须确认
