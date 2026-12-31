@@ -139,6 +139,7 @@ export default defineSchema({
     isPlaying: v.boolean(),
     lastAction: v.string(), // PLAY | PAUSE | FORCE_SYNC | AUTO_SYNC | SEEK | INIT
     lastActorId: v.id("users"),
+    lastActorDeviceId: v.optional(v.string()),
     stateSeq: v.number(),
     endedAt: v.optional(v.number()),
     createdAt: v.number(),

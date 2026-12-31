@@ -88,6 +88,7 @@ export const updateRoomState = mutation({
     pageUrl: v.optional(v.string()),
     title: v.optional(v.string()),
     episodeLabel: v.optional(v.string()),
+    senderDeviceId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const me = await requireUserId(ctx);
@@ -117,6 +118,7 @@ export const updateRoomState = mutation({
         isPlaying: nextPlaying,
         lastAction: args.action,
         lastActorId: me,
+        lastActorDeviceId: args.senderDeviceId,
         stateSeq: 1,
         createdAt: now,
         updatedAt: now,
@@ -134,6 +136,7 @@ export const updateRoomState = mutation({
       isPlaying: nextPlaying,
       lastAction: args.action,
       lastActorId: me,
+      ...(args.senderDeviceId !== undefined ? { lastActorDeviceId: args.senderDeviceId } : {}),
       stateSeq: nextSeq,
       endedAt: undefined,
       updatedAt: now,
