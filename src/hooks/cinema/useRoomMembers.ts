@@ -1,8 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CinemaRoomMember } from '../../components/cinema/CinemaOrdinaryPlayer';
 import { supabase } from '../../services/supabase';
 import type { ProfilesRow } from '../../types/database';
 import { useOwnerKey } from '../useOwnerKey';
+
+const MEMBER_RECONNECT_BASE_MS = 1500;
+const MEMBER_RECONNECT_MAX_MS = 15000;
+const MEMBER_RECONNECT_MAX_ATTEMPTS = 5;
 
 type MemberProfileRow = Pick<ProfilesRow, 'id' | 'nickname' | 'username' | 'avatar_url'>;
 
@@ -39,8 +43,21 @@ export function useRoomMembers({
     roomId: string | null;
     members: CinemaRoomMember[];
   }>({ ownerKey, roomId, members: [] });
+  const [reconnectTick, setReconnectTick] = useState(0);
+  const reconnectAttemptsRef = useRef(0);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevScopeRef = useRef<string>('');
 
   useEffect(() => {
+    const scopeKey = `${ownerKey}::${roomId ?? ''}::${selfUserId ?? ''}`;
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      reconnectAttemptsRef.current = 0;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+    }
     if (isOwnerMismatch || !roomId || !selfUserId || !supabase) return;
 
     let active = true;
@@ -116,15 +133,35 @@ export function useRoomMembers({
     channel.subscribe((status: string) => {
       if (!isCurrent()) return;
       if (status === 'SUBSCRIBED') {
+        reconnectAttemptsRef.current = 0;
+        if (reconnectTimerRef.current) {
+          clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = null;
+        }
         void channel.track({ userId: selfUserId });
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+        const attempt = reconnectAttemptsRef.current;
+        if (attempt < MEMBER_RECONNECT_MAX_ATTEMPTS) {
+          reconnectAttemptsRef.current = attempt + 1;
+          const delay = Math.min(MEMBER_RECONNECT_BASE_MS * Math.pow(2, attempt), MEMBER_RECONNECT_MAX_MS);
+          if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = setTimeout(() => {
+            if (!isCurrent()) return;
+            setReconnectTick((n) => n + 1);
+          }, delay);
+        }
       }
     });
 
     return () => {
       active = false;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
       supabase?.removeChannel(channel);
     };
-  }, [roomId, selfUserId, ownerKey, isOwnerKeyCurrent, isOwnerMismatch]);
+  }, [roomId, selfUserId, ownerKey, isOwnerKeyCurrent, isOwnerMismatch, reconnectTick]);
 
   return useMemo(() => {
     if (isOwnerMismatch || !selfUserId) return [];
