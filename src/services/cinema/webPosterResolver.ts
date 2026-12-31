@@ -54,6 +54,10 @@ const SITE_SUFFIX_SEGMENT_RE =
 const TRAILING_NOISE_RE =
   /(?:[\s\-_—–|]+(?:第\s*\d+\s*[集话話期]|EP?\s*\d+|HD(?:中字|国语|粤语|英语)?|BD(?:中字|国语)?|TC(?:抢先版|清晰版)?|TS(?:抢先版)?|1080P|720P|4K|蓝光|超清|高清|完整版|未删减版|全集|免费观看|在线观看|在线播放))+$/i;
 
+function isValidUnicodeCodePoint(code: number): boolean {
+  return Number.isInteger(code) && code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff);
+}
+
 function decodeHtmlEntities(input: string): string {
   return input
     .replace(/&nbsp;/gi, ' ')
@@ -64,11 +68,11 @@ function decodeHtmlEntities(input: string): string {
     .replace(/&gt;/gi, '>')
     .replace(/&#(\d+);/g, (_m, dec) => {
       const code = Number(dec);
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : '';
+      return isValidUnicodeCodePoint(code) ? String.fromCodePoint(code) : '';
     })
     .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
       const code = parseInt(hex, 16);
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : '';
+      return isValidUnicodeCodePoint(code) ? String.fromCodePoint(code) : '';
     });
 }
 

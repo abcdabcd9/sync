@@ -69,6 +69,7 @@ async function ensureAndroidCallPermissions(isVideo: boolean): Promise<boolean> 
 
 let activeEngine: IRtcEngine | null = null;
 let activeHandler: IRtcEngineEventHandler | null = null;
+let joinSeq = 0;
 
 export interface JoinRtcCallOptions {
   channelName: string;
@@ -83,20 +84,26 @@ export async function joinAgoraRtcCall(opts: JoinRtcCallOptions): Promise<boolea
   if (!convexClient) return false;
   const rtc = loadAgoraRtcModule();
   if (!rtc) return false;
+  const mySeq = ++joinSeq;
+  let createdEngine: IRtcEngine | null = null;
   try {
     const granted = await ensureAndroidCallPermissions(opts.isVideo);
+    if (mySeq !== joinSeq) return false;
     if (!granted) {
       console.warn('⚠️ Android 音视频通话权限未授予');
       return false;
     }
-    await leaveAgoraRtcCall();
+    await releaseCurrentEngine();
+    if (mySeq !== joinSeq) return false;
 
     const { appId, token, channelName, uid } = await convexClient.action(api.agora.getRtcToken, {
       channelName: opts.channelName,
       uid: 0,
     });
+    if (mySeq !== joinSeq) return false;
 
     const engine = rtc.createAgoraRtcEngine();
+    createdEngine = engine;
     engine.initialize({
       appId,
       channelProfile: rtc.ChannelProfileType.ChannelProfileCommunication,
@@ -137,8 +144,16 @@ export async function joinAgoraRtcCall(opts: JoinRtcCallOptions): Promise<boolea
 
     activeEngine = engine;
     activeHandler = handler;
+    createdEngine = null;
     return true;
   } catch (e) {
+    if (createdEngine) {
+      try {
+        createdEngine.stopPreview();
+        createdEngine.leaveChannel();
+        createdEngine.release();
+      } catch {}
+    }
     console.warn('⚠️ Agora RTC 启动失败:', (e as { message?: string } | null)?.message ?? e);
     return false;
   }
@@ -163,8 +178,15 @@ export function setRtcCameraEnabled(enabled: boolean): void {
       activeEngine.enableVideo();
       activeEngine.muteLocalVideoStream(false);
       activeEngine.startPreview();
+      activeEngine.updateChannelMediaOptions({
+        publishCameraTrack: true,
+        autoSubscribeVideo: true,
+      });
     } else {
       activeEngine.muteLocalVideoStream(true);
+      activeEngine.updateChannelMediaOptions({
+        publishCameraTrack: false,
+      });
     }
   } catch {}
 }
@@ -175,7 +197,7 @@ export function switchRtcCamera(): void {
   } catch {}
 }
 
-export async function leaveAgoraRtcCall(): Promise<void> {
+async function releaseCurrentEngine(): Promise<void> {
   const engine = activeEngine;
   const handler = activeHandler;
   activeEngine = null;
@@ -187,4 +209,9 @@ export async function leaveAgoraRtcCall(): Promise<void> {
     engine.leaveChannel();
     engine.release();
   } catch {}
+}
+
+export async function leaveAgoraRtcCall(): Promise<void> {
+  joinSeq += 1;
+  await releaseCurrentEngine();
 }

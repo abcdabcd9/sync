@@ -34,8 +34,15 @@ export const transcribeAudio = action({
     storageId: v.id("_storage"),
     language: v.optional(v.string()),
   },
-  handler: async (ctx, { storageId, language }) => {
+  handler: async (ctx, { storageId, language }): Promise<{ text: string }> => {
     const userId = await requireUserId(ctx);
+    const canRead: boolean = await ctx.runQuery(internal.storage.internalCanReadStorageId, {
+      requesterId: userId,
+      storageId,
+    });
+    if (!canRead) {
+      throw new ConvexError({ code: "FORBIDDEN", message: "无权转写该音频文件" });
+    }
     const apiKey = process.env.GROQ_API_KEY;
     if (!apiKey) {
       throw new ConvexError({ code: "SERVER_CONFIG", message: "服务端未配置语音转写密钥" });

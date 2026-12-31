@@ -176,28 +176,28 @@ export default React.memo(function MessageBubble({
   const { url: signedThumbUrl } = useSignedMediaUrl(needsMedia ? item.thumbnailUrl : null);
   const { url: signedAudioUrl } = useSignedMediaUrl(rawAudioPath);
 
-  // 🚨 重发修复：本地沙盒文件只用于「本机预览」，绝不能掩盖云端可读性判断。
-  //    若 item.mediaUrl 仍是本地 URI（历史脏数据 / 尚未补传成功），
-  //    则 signedMediaUrl 必然为 null，此时不应把本地 URI 当作「已发送成功」的证据。
+  const isHttpUrl = (v: unknown): v is string =>
+    typeof v === 'string' && /^https?:\/\//i.test(v.trim());
+
   const rawDisplayUri = sandboxUri || item.localUri || item.uri || null;
   const displayUri = (isLocalUri(rawDisplayUri) ? normalizeFileUri(rawDisplayUri) : null)
     || signedMediaUrl
-    || (isLocalUri(item.mediaUrl) ? null : item.mediaUrl)
+    || (isHttpUrl(item.mediaUrl) ? item.mediaUrl : null)
     || null;
 
   const rawDisplayThumbUri = sandboxThumbUri || item.localThumbUri || sandboxUri || item.localUri || item.uri || null;
   const displayThumbUri = (isLocalUri(rawDisplayThumbUri) ? normalizeFileUri(rawDisplayThumbUri) : null)
-    || (isLocalUri(item.thumbnailUrl) ? null : item.thumbnailUrl)
     || signedThumbUrl
+    || (isHttpUrl(item.thumbnailUrl) ? item.thumbnailUrl : null)
     || signedMediaUrl
-    || (isLocalUri(item.mediaUrl) ? null : item.mediaUrl)
+    || (isHttpUrl(item.mediaUrl) ? item.mediaUrl : null)
     || null;
 
   const rawVideoPosterLocal = sandboxThumbUri || item.localThumbUri || null;
   const videoPosterUri = signedThumbUrl
     || getMemoryCachedSignedUrl(item.thumbnailUrl)
     || (isLocalUri(rawVideoPosterLocal) ? normalizeFileUri(rawVideoPosterLocal) : null)
-    || (isLocalUri(item.thumbnailUrl) ? null : item.thumbnailUrl)
+    || (isHttpUrl(item.thumbnailUrl) ? item.thumbnailUrl : null)
     || null;
 
   const isFailed = item.status === 'failed' || item.status === 'error';
@@ -227,7 +227,7 @@ export default React.memo(function MessageBubble({
       || getMemoryCachedSignedUrl(rawAudioPath)
       || signedMediaUrl
       || buildPublicStorageUrl(rawAudioPath)
-      || (isLocalUri(item.mediaUrl) ? null : item.mediaUrl)
+      || (isHttpUrl(item.mediaUrl) ? item.mediaUrl : null)
       || null;
 
     const audioUri = localPlayUri || cloudPlayUri;

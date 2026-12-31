@@ -36,6 +36,13 @@ export default function SniffedMediaModal({
   filterFormat, onFilterChange, formatCounts, onDetectAgain, isSniffing, onClear, onPlay, onDownload, onCopy, onRemove,
 }: SniffedMediaModalProps) {
   const [view, setView] = useState<PanelView>({ type: 'results' });
+  const [prevVisible, setPrevVisible] = useState(visible);
+  if (visible !== prevVisible) {
+    setPrevVisible(visible);
+    if (!visible && view.type !== 'results') {
+      setView({ type: 'results' });
+    }
+  }
   const colors = browserChromeColors[isDark ? 'dark' : 'light'];
   const type = useSharedTypography();
   const backToResults = () => setView({ type: 'results' });

@@ -72,6 +72,19 @@ export default function CustomTabBar({
   //    改为派生值：聊天 tab 下角标恒为 0，其余 tab 显示真实未读数。
   const displayUnread = isChatTab || unread.ownerKey !== ownerKey ? 0 : unread.count;
 
+  // 切出聊天 Tab 时同步一次真实总未读数，避免停留在聊天 Tab 期间收到其他会话消息切出后红点归零
+  const prevIsChatTabRef = useRef(isChatTab);
+  useEffect(() => {
+    const wasChat = prevIsChatTabRef.current;
+    prevIsChatTabRef.current = isChatTab;
+    if (wasChat && !isChatTab && user?.id) {
+      const uid = user.id;
+      void getTotalAgoraUnreadCount(uid).then((count) => {
+        setUnread({ ownerKey, count });
+      });
+    }
+  }, [isChatTab, user?.id, ownerKey]);
+
   // 🍎 全局雷达：通过 Agora Chat 自动获取未读总数并实时监听新消息
   useEffect(() => {
     if (!user?.id) return;
@@ -86,14 +99,16 @@ export default function CustomTabBar({
 
     const unsub = subscribeAgoraChatEvents({
       onMessagesReceived(incoming) {
-        if (!active || isChatTabRef.current) return;
+        if (!active) return;
         const fromOthers = incoming.filter((m) => !m.isMe).length;
         if (fromOthers > 0) {
           setUnread((prev) => ({
             ownerKey,
             count: (prev.ownerKey === ownerKey ? prev.count : 0) + fromOthers,
           }));
-          haptic.success();
+          if (!isChatTabRef.current) {
+            haptic.success();
+          }
         }
       },
       onSelfReadConversation() {

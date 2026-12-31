@@ -403,7 +403,10 @@ async function runHlsToMp4Download(
       const enqueue = (idx: number) => {
         if (idx >= totalSegments || prefetch.has(idx)) return;
         const seg = segments[idx]!;
-        prefetch.set(idx, fetchBinaryWithRetry(seg.uri, headers, signal));
+        const p = fetchBinaryWithRetry(seg.uri, headers, signal);
+        // 预先挂载空 catch 防止中途取消/某分片失败后未消费的预取 Promise 触发 UnhandledRejection
+        p.catch(() => {});
+        prefetch.set(idx, p);
       };
       for (let w = 0; w < Math.min(SEGMENT_CONCURRENCY, totalSegments); w += 1) enqueue(w);
 
@@ -470,7 +473,9 @@ async function runHlsToMp4Download(
     const enqueue = (idx: number) => {
       if (idx >= totalSegments || prefetch.has(idx)) return;
       const seg = segments[idx]!;
-      prefetch.set(idx, fetchBinaryWithRetry(seg.uri, headers, signal));
+      const p = fetchBinaryWithRetry(seg.uri, headers, signal);
+      p.catch(() => {});
+      prefetch.set(idx, p);
     };
     for (let w = 0; w < Math.min(SEGMENT_CONCURRENCY, totalSegments); w += 1) enqueue(w);
 

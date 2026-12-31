@@ -350,15 +350,6 @@ export default function BindPartnerScreen() {
             await convexClient.mutation(api.friends.bindPartner, {
               partnerId: friendId as Id<'users'>,
             });
-            // 同步当前勾选的健康共享类别到服务端授权表
-            const allowedCategories = Object.entries(sharingPerms)
-              .filter(([, enabled]) => Boolean(enabled))
-              .map(([k]) => k);
-            await convexClient.mutation(api.health.setPartnerAuthorization, {
-              granteeId: friendId as Id<'users'>,
-              active: allowedCategories.length > 0,
-              allowedCategories,
-            });
           } catch (err) {
             if (!isIdentityCurrent(origin)) return;
             const msg = (err as { data?: { message?: string }; message?: string } | null)?.data?.message
@@ -371,8 +362,26 @@ export default function BindPartnerScreen() {
             return;
           }
 
+          // 独立 try/catch 同步健康共享类别：授权请求瞬态失败不影响已成功的搭子绑定态
+          try {
+            const allowedCategories = Object.entries(sharingPerms)
+              .filter(([, enabled]) => Boolean(enabled))
+              .map(([k]) => k);
+            await convexClient.mutation(api.health.setPartnerAuthorization, {
+              granteeId: friendId as Id<'users'>,
+              active: allowedCategories.length > 0,
+              allowedCategories,
+            });
+          } catch {}
+
           if (!isIdentityCurrent(origin)) return;
           commitPageStateRef.current!(origin, { boundPartnerId: friendId });
+          if (user?.id) {
+            AsyncStorage.setItem(
+              `@partner_page_data_${user.id}`,
+              JSON.stringify({ friends: pageStateRef.current.friends, boundPartnerId: friendId }),
+            ).catch(() => {});
+          }
           await refreshPartner(friendId);
 
           runIfCurrentRef.current!(origin, () => {
@@ -407,6 +416,12 @@ export default function BindPartnerScreen() {
 
           if (!isIdentityCurrent(origin)) return;
           commitPageStateRef.current!(origin, { boundPartnerId: null });
+          if (user?.id) {
+            AsyncStorage.setItem(
+              `@partner_page_data_${user.id}`,
+              JSON.stringify({ friends: pageStateRef.current.friends, boundPartnerId: null }),
+            ).catch(() => {});
+          }
           await refreshPartner(null);
           runIfCurrentRef.current!(origin, () => {
             commitPageStateRef.current!(origin, { loading: false });
@@ -829,7 +844,10 @@ function BindPartnerContent({
                 },
                 pressed && styles.pressed,
               ]}
-              onPress={() => onBindPartner(item.id, label)}
+              onPress={() => {
+                if (isBound) return;
+                onBindPartner(item.id, label);
+              }}
               accessibilityRole="button"
               accessibilityLabel={`${label}${isBound ? '，当前已绑定' : '，发送搭子邀请'}`}
             >

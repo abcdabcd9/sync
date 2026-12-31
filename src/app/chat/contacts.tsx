@@ -32,7 +32,10 @@ export default function ChatContactsScreen() {
   const respondRequest = useMutation(api.friends.respondRequest);
 
   const loading = Boolean(user) && (friendsRaw === undefined || requestsRaw === undefined);
-  const friends = useMemo(() => friendsRaw ?? [], [friendsRaw]);
+  const friends = useMemo(() => {
+    const list = friendsRaw ?? [];
+    return [...list].sort((a, b) => Number(Boolean(b.isStarred)) - Number(Boolean(a.isStarred)));
+  }, [friendsRaw]);
   const requests = useMemo(() => requestsRaw ?? [], [requestsRaw]);
 
   const handleAcceptRequest = useCallback(

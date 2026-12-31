@@ -98,13 +98,8 @@ export default function ChatMainScreen() {
     id: string;
     name: string | null | undefined;
   } | null>(null);
-  const [readState, setReadState] = useState<{ ownerKey: string; ids: string[] }>({
-    ownerKey: currentOwnerKey,
-    ids: [],
-  });
   const selectedChat =
     selectedChatState && selectedChatState.ownerKey === currentOwnerKey ? selectedChatState : null;
-  const readIds = readState.ownerKey === currentOwnerKey ? readState.ids : [];
   const [menuConfig, setMenuConfig] = useState<{
     visible: boolean;
     top: number;
@@ -154,11 +149,6 @@ export default function ChatMainScreen() {
   const handleMarkRead = async (chat: FriendProfile | null) => {
     if (!chat || !user) return;
     haptic.success();
-    setReadState((prev) => {
-      const base = prev.ownerKey === currentOwnerKey ? prev.ids : [];
-      if (base.includes(chat.id)) return prev;
-      return { ownerKey: currentOwnerKey, ids: [...base, chat.id] };
-    });
     await markAgoraConversationRead(chat.id);
     void refresh();
   };
@@ -315,7 +305,7 @@ export default function ChatMainScreen() {
             ) : (
               visibleConversations.map((item, idx) => {
                 if (!item) return null;
-                const unreadNum = readIds.includes(item.id) ? 0 : unreadCounts[item.id] || 0;
+                const unreadNum = unreadCounts[item.id] || 0;
                 const rawPreview = latestMessages[item.id];
                 const previewText = showMessagePreview
                   ? rawPreview || '点击进入会话'
@@ -379,6 +369,7 @@ export default function ChatMainScreen() {
             {selectedChat ? (
               <View style={styles.flex}>
                 <ChatRoomInner
+                  key={selectedChat.id}
                   targetId={selectedChat.id}
                   targetName={selectedChat.name}
                   isTabletMode

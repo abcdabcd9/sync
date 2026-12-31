@@ -548,8 +548,11 @@ export default function BrowserScreen() {
     handleSubmitUrl();
   }, [addingBookmark, inputUrl, saveBookmark, cancelBookmarkEntry, handleSubmitUrl]);
 
-  // 🧩 注入脚本装配（阶段 1）：isDesktopMode 变化时才重建
-  const runBeforeLoad = useMemo(() => buildBeforeLoadScript({ isDesktopMode }), [isDesktopMode]);
+  // 🧩 注入脚本装配：同步响应桌面模式与广告过滤开关
+  const runBeforeLoad = useMemo(
+    () => buildBeforeLoadScript({ isDesktopMode, isAdBlockEnabled }),
+    [isDesktopMode, isAdBlockEnabled],
+  );
 
   // 📨 WebView 消息分流：AD_BLOCKED 留在编排层，其余交由 useBrowserSniffer
   //    §4：不再注入滚动监听脚本（固定工具栏无需感知滚动偏移）。
@@ -866,7 +869,7 @@ export default function BrowserScreen() {
               contentMode={isDesktopMode ? 'desktop' : 'mobile'}
               allowsBackForwardNavigationGestures={true}
               injectedJavaScriptBeforeContentLoaded={runBeforeLoad}
-              injectedJavaScript={AD_DOM_WATCHER_SCRIPT}
+              injectedJavaScript={isAdBlockEnabled ? AD_DOM_WATCHER_SCRIPT : undefined}
               onMessage={onMessage}
               onShouldStartLoadWithRequest={handleShouldStartLoad}
               // 🔄 原生下拉刷新 + iOS 弹性滑动

@@ -156,8 +156,14 @@ export const getRtcToken = action({
     channelName: v.string(),
     uid: v.optional(v.number()),
   },
-  handler: async (ctx, { channelName, uid }) => {
-    await requireUserId(ctx);
+  handler: async (ctx, { channelName, uid }): Promise<{
+    appId: string;
+    channelName: string;
+    uid: number;
+    token: string;
+    expiresAt: number;
+  }> => {
+    const me = await requireUserId(ctx);
     const appId = process.env.AGORA_APP_ID?.trim();
     const appCertificate = process.env.AGORA_APP_CERTIFICATE?.trim();
     if (!appId || !appCertificate) {
@@ -166,6 +172,13 @@ export const getRtcToken = action({
     const cleanChannel = channelName.trim().slice(0, 64);
     if (!/^[a-zA-Z0-9_-]{3,64}$/.test(cleanChannel)) {
       throw new ConvexError({ code: "INVALID_CHANNEL", message: "无效的通话频道名称" });
+    }
+    const allowed: boolean = await ctx.runQuery(internal.calls.internalCanJoinChannel, {
+      userId: me,
+      channelName: cleanChannel,
+    });
+    if (!allowed) {
+      throw new ConvexError({ code: "FORBIDDEN", message: "无权加入该通话频道" });
     }
     const numericUid = typeof uid === "number" && Number.isInteger(uid) && uid >= 0 ? uid : 0;
     const token = RtcTokenBuilder.buildTokenWithUid(

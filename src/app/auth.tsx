@@ -33,28 +33,33 @@ import { chatColors } from '../components/chat/chatDesign';
 
 type AuthStep = 'welcome' | 'login' | 'relogin' | 'register';
 
-// 🔒 安全审计 #12：将 Supabase 原始错误映射为友好文案，避免泄露表名/约束名/SQL 细节
+// 🔒 安全审计 #12：将认证原始错误映射为友好中文文案，避免泄露底层细节；已本地化的中文文案直接透传
 const mapAuthError = (error: AuthErrorLike | null, isLoginMode: boolean) => {
   const code = error?.code || '';
-  const raw = (error?.message || '').toLowerCase();
+  const msg = (error?.message || '').trim();
+  const raw = msg.toLowerCase();
 
-  if (code === 'invalid_credentials' || raw.includes('invalid login credentials')) {
+  if (code === 'invalid_credentials' || raw.includes('invalid login credentials') || raw.includes('invalid_credentials')) {
     return '登录失败，请检查账号密码';
   }
   if (code === 'email_not_confirmed' || raw.includes('email not confirmed')) {
     return '邮箱尚未验证，请先前往邮箱点击验证链接';
   }
-  if (code === 'user_already_exists' || code === 'email_exists' || raw.includes('already registered')) {
+  if (code === 'user_already_exists' || code === 'email_exists' || raw.includes('already registered') || raw.includes('username_taken')) {
     return '该邮箱已被注册，请直接登录';
   }
-  if (code === 'weak_password' || raw.includes('password should be at least')) {
+  if (code === 'weak_password' || raw.includes('password should be at least') || raw.includes('password_too_short')) {
     return '密码强度不足，请设置至少 8 位密码';
   }
-  if (code === 'over_email_send_rate_limit' || raw.includes('rate limit')) {
+  if (code === 'over_email_send_rate_limit' || raw.includes('rate limit') || raw.includes('rate_limited')) {
     return '操作过于频繁，请稍后再试';
   }
   if (raw.includes('network') || raw.includes('fetch')) {
     return '网络连接失败，请稍后重试';
+  }
+  // useAuth.tsx 已映射好的安全中文错误直接透传，避免吞掉如「邮箱格式错误」等明确提示
+  if (msg && /[\u4e00-\u9fa5]/.test(msg) && msg.length <= 60) {
+    return msg;
   }
   return isLoginMode ? '登录失败，请检查账号密码' : '注册失败，请稍后重试';
 };
@@ -97,17 +102,26 @@ export default function AuthScreen() {
 
   const [shakeAnim] = useState(() => new Animated.Value(0));
 
-  // 加载上次记住账号的实时缓存头像
+  // 加载上次记住账号的实时缓存头像（切换或清空时显式置 null）
   useEffect(() => {
-    if (!lastAccount?.id) return;
     let cancelled = false;
+    if (!lastAccount?.id) {
+      setTimeout(() => {
+        if (!cancelled) setCachedAvatarUrl(null);
+      }, 0);
+      return () => {
+        cancelled = true;
+      };
+    }
     readProfileCache(lastAccount.id)
       .then((rec) => {
-        if (!cancelled && rec?.avatar_url) {
-          setCachedAvatarUrl(rec.avatar_url);
+        if (!cancelled) {
+          setCachedAvatarUrl(rec?.avatar_url || null);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setCachedAvatarUrl(null);
+      });
     return () => {
       cancelled = true;
     };

@@ -108,14 +108,14 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
     activeRoomIdRef.current = roomId;
     lastSeenSeqRef.current = -1;
 
-    // 登记进房并立即开始心跳保活
+    // 登记进房并立即开始心跳保活（切勿在异步 .then 中覆盖已消费的快照 remoteCommand/danmakuList）
     client
       .mutation(api.cinema.joinOrCreateRoom, { roomId, deviceId })
       .then(() => {
         if (!isCurrentRoom()) return;
-        setRemoteCommand(null);
-        setDanmakuList([]);
-        setPartnerStatus((prev) => (prev === '对方已加入房间' ? prev : '等待对方加入...'));
+        setPartnerStatus((prev) =>
+          prev === '对方已加入房间' || prev === '放映已结束' ? prev : '等待对方加入...',
+        );
       })
       .catch((err) => {
         if (isCurrentRoom()) {

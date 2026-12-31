@@ -107,6 +107,7 @@ export default function ContactProfileScreen() {
   };
 
   return (
+    <>
     <ChatSubPageFrame
       dark={isDark}
       rightSlot={
@@ -252,6 +253,7 @@ export default function ContactProfileScreen() {
           { label: '视频通话', tone: 'accent', onPress: () => launchCall('video') },
         ]}
       />
+    </ChatSubPageFrame>
 
       <ChatCallOverlay
         visible={callState.visible}
@@ -260,7 +262,7 @@ export default function ContactProfileScreen() {
         peerName={displayName}
         onHangup={() => setCallState((prev) => ({ ...prev, visible: false }))}
       />
-    </ChatSubPageFrame>
+    </>
   );
 }
 

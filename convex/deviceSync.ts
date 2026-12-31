@@ -58,12 +58,14 @@ export const registerDevice = mutation({
 
     let isNewDevice = false;
     if (existing) {
+      if (existing.revokedAt) {
+        throw new ConvexError({ code: "DEVICE_REVOKED", message: "该设备已被远程下线，请重新登录" });
+      }
       await ctx.db.patch(existing._id, {
         deviceName: cleanName,
         platform: args.platform,
         formFactor: args.formFactor,
         lastActiveAt: now,
-        revokedAt: undefined,
       });
     } else {
       isNewDevice = true;
@@ -250,7 +252,16 @@ export const pushSnapshot = mutation({
     if (!SNAPSHOT_SCOPES.has(scope)) {
       throw new ConvexError({ code: "INVALID_SCOPE", message: "不支持的同步范围" });
     }
-    if (payloadJson.length > MAX_SNAPSHOT_JSON_BYTES) {
+    const cleanDeviceId = deviceId.trim().slice(0, 128);
+    const device = await ctx.db
+      .query("userDevices")
+      .withIndex("by_user_device", (q) => q.eq("userId", me).eq("deviceId", cleanDeviceId))
+      .unique();
+    if (device?.revokedAt) {
+      throw new ConvexError({ code: "DEVICE_REVOKED", message: "该设备已被远程下线" });
+    }
+    const byteLen = new TextEncoder().encode(payloadJson).byteLength;
+    if (byteLen > MAX_SNAPSHOT_JSON_BYTES) {
       throw new ConvexError({ code: "PAYLOAD_TOO_LARGE", message: "同步快照超出大小限制" });
     }
 
@@ -337,23 +348,22 @@ export const pullSyncBundle = mutation({
       const [sentRows, recvRows] = await Promise.all([
         ctx.db
           .query("chatMessages")
-          .withIndex("by_sender_created", (q) => q.eq("senderId", me))
+          .withIndex("by_sender_created", (q) =>
+            q.eq("senderId", me).gte("createdAt", minTs).lt("createdAt", cursor),
+          )
           .order("desc")
-          .take(600),
+          .take(pageSize + 1),
         ctx.db
           .query("chatMessages")
-          .withIndex("by_receiver_created", (q) => q.eq("receiverId", me))
+          .withIndex("by_receiver_created", (q) =>
+            q.eq("receiverId", me).gte("createdAt", minTs).lt("createdAt", cursor),
+          )
           .order("desc")
-          .take(600),
+          .take(pageSize + 1),
       ]);
 
       const filtered = [...sentRows, ...recvRows]
-        .filter(
-          (r) =>
-            !(r.deletedFor ?? []).includes(me) &&
-            r.createdAt >= minTs &&
-            r.createdAt < cursor,
-        )
+        .filter((r) => !(r.deletedFor ?? []).includes(me))
         .sort((a, b) => b.createdAt - a.createdAt);
 
       const page = filtered.slice(0, pageSize);

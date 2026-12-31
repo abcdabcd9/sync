@@ -138,6 +138,9 @@ export const respondRequest = mutation({
       respondedAt: now,
     });
     if (accept) {
+      if (await isBlockedBetween(ctx, req.fromUserId, req.toUserId)) {
+        throw new ConvexError({ code: "BLOCKED", message: "双方存在拉黑关系，无法通过申请" });
+      }
       const [userLow, userHigh] = normalizePair(req.fromUserId, req.toUserId);
       const exists = await ctx.db
         .query("friendships")
@@ -235,6 +238,9 @@ export const bindPartner = mutation({
     if (me === partnerId) throw new ConvexError({ code: "INVALID", message: "不能绑定自己" });
     if (!(await areFriends(ctx, me, partnerId))) {
       throw new ConvexError({ code: "FORBIDDEN", message: "请先成为好友后再绑定健康搭子" });
+    }
+    if (await isBlockedBetween(ctx, me, partnerId)) {
+      throw new ConvexError({ code: "BLOCKED", message: "双方存在拉黑关系，无法绑定搭子" });
     }
     const [myDoc, targetDoc] = await Promise.all([ctx.db.get(me), ctx.db.get(partnerId)]);
     if (!myDoc || !targetDoc) {

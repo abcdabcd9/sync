@@ -39,39 +39,51 @@ function sanitizeSecureStoreKey(rawKey: string): string {
   return `cvx_${rawKey.replace(/[^A-Za-z0-9._-]/g, '_')}`;
 }
 
+async function retryKeychainOp<T>(op: () => Promise<T>): Promise<T> {
+  const delays = [120, 250, 450];
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+    try {
+      return await op();
+    } catch (err) {
+      lastErr = err;
+      if (!isIosKeychainTransientError(err) || attempt === delays.length) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+    }
+  }
+  throw lastErr;
+}
+
 export const convexSecureStorage: TokenStorage = {
   async getItem(key: string): Promise<string | null> {
     const safeKey = sanitizeSecureStoreKey(key);
-    const delays = [120, 250, 450];
-    for (let attempt = 0; attempt <= delays.length; attempt += 1) {
-      try {
-        return KEYCHAIN_OPTIONS
-          ? await SecureStore.getItemAsync(safeKey, KEYCHAIN_OPTIONS)
-          : await SecureStore.getItemAsync(safeKey);
-      } catch (err) {
-        if (!isIosKeychainTransientError(err) || attempt === delays.length) {
-          return null;
-        }
-        await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
-      }
+    try {
+      return await retryKeychainOp(() =>
+        KEYCHAIN_OPTIONS
+          ? SecureStore.getItemAsync(safeKey, KEYCHAIN_OPTIONS)
+          : SecureStore.getItemAsync(safeKey),
+      );
+    } catch {
+      return null;
     }
-    return null;
   },
   async setItem(key: string, value: string): Promise<void> {
     const safeKey = sanitizeSecureStoreKey(key);
-    if (KEYCHAIN_OPTIONS) {
-      await SecureStore.setItemAsync(safeKey, value, KEYCHAIN_OPTIONS);
-    } else {
-      await SecureStore.setItemAsync(safeKey, value);
-    }
+    await retryKeychainOp(() =>
+      KEYCHAIN_OPTIONS
+        ? SecureStore.setItemAsync(safeKey, value, KEYCHAIN_OPTIONS)
+        : SecureStore.setItemAsync(safeKey, value),
+    );
   },
   async removeItem(key: string): Promise<void> {
     const safeKey = sanitizeSecureStoreKey(key);
-    if (KEYCHAIN_OPTIONS) {
-      await SecureStore.deleteItemAsync(safeKey, KEYCHAIN_OPTIONS);
-    } else {
-      await SecureStore.deleteItemAsync(safeKey);
-    }
+    await retryKeychainOp(() =>
+      KEYCHAIN_OPTIONS
+        ? SecureStore.deleteItemAsync(safeKey, KEYCHAIN_OPTIONS)
+        : SecureStore.deleteItemAsync(safeKey),
+    );
   },
 };
 

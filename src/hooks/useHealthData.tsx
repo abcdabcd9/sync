@@ -762,14 +762,21 @@ export function HealthProvider({ children }: HealthProviderProps) {
   const updateMaxWater = useCallback((val: number) => {
     setMaxWater(val);
     if (user?.id && convexClient && Number.isFinite(val) && val > 0) {
+      const rounded = Math.round(val);
       convexClient
-        .mutation(api.health.upsertMyDay, { date: todayStr, waterGoalMl: Math.round(val) })
+        .mutation(api.health.upsertMyDay, { date: todayStr, waterGoalMl: rounded })
+        .catch(() => {});
+      convexClient
+        .mutation(api.health.patchMyPlanPrefs, { waterGoalMl: rounded })
         .catch(() => {});
     }
   }, [setMaxWater, user?.id, todayStr]);
   const updateMotto = useCallback((text: string) => {
     setMotto(text);
     if (user?.id && convexClient) {
+      convexClient
+        .mutation(api.health.patchMyPlanPrefs, { motto: text })
+        .catch(() => {});
       convexClient
         .mutation(api.users.updateProfile, { bio: text })
         .catch(() => {});

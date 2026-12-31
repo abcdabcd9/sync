@@ -2,7 +2,7 @@ import { resolveEpisodeLabel } from './browser/watchHistoryLogic';
 // --- START OF FILE src/hooks/useCinema.tsx ---
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import type { ReactNode } from 'react';
-import { Platform, AppState } from 'react-native';
+import { Platform, AppState, DeviceEventEmitter } from 'react-native';
 import { useVideoPlayer } from 'expo-video';
 import type { VideoPlayer } from 'expo-video';
 import { setAudioModeAsync } from 'expo-audio';
@@ -1166,6 +1166,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       }
     }
     setCinemaRoomId(null);
+    DeviceEventEmitter.emit('cinemaRoomClosed');
   }, [player, cinemaRoomId, publishLocalLoad]);
 
   // 🆔 C2-①：身份切换清理 —— ownerKey 变化（切号 / 同账号重新登录）时，

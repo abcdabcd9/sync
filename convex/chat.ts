@@ -35,19 +35,21 @@ export const sendMessage = mutation({
       throw new ConvexError({ code: "BLOCKED", message: "消息发送受限" });
     }
 
+    const pairKey = buildPairKey(me, args.targetUserId);
     const cleanClientId = args.clientMsgId.trim().slice(0, 128);
     if (cleanClientId) {
       const existing = await ctx.db
         .query("chatMessages")
-        .withIndex("by_clientMsgId", (q) => q.eq("clientMsgId", cleanClientId))
+        .withIndex("by_pair_clientMsgId", (q) =>
+          q.eq("pairKey", pairKey).eq("clientMsgId", cleanClientId),
+        )
         .first();
-      if (existing) {
+      if (existing && existing.senderId === me) {
         return { ok: true, msgId: existing.clientMsgId, createdAt: existing.createdAt };
       }
     }
 
     const now = Date.now();
-    const pairKey = buildPairKey(me, args.targetUserId);
     const id = await ctx.db.insert("chatMessages", {
       pairKey,
       clientMsgId: cleanClientId || `cvx_${now}_${Math.random().toString(36).slice(2, 8)}`,
@@ -187,38 +189,51 @@ export const markConversationRead = mutation({
   handler: async (ctx, { targetUserId }) => {
     const me = await requireUserId(ctx);
     const pairKey = buildPairKey(me, targetUserId);
-    const rows = await ctx.db
+    // 直接按 (pairKey, receiverId, isRead=false) 索引精确扫描全部未读消息，避免 >150 条红点永不消
+    const unreadRows = await ctx.db
       .query("chatMessages")
-      .withIndex("by_pair_created", (q) => q.eq("pairKey", pairKey))
-      .order("desc")
-      .take(150);
+      .withIndex("by_pair_receiver_read", (q) =>
+        q.eq("pairKey", pairKey).eq("receiverId", me).eq("isRead", false),
+      )
+      .take(500);
 
     const now = Date.now();
     let updated = 0;
-    for (const r of rows) {
-      if (r.receiverId === me && !r.isRead) {
-        await ctx.db.patch(r._id, { isRead: true, updatedAt: now });
-        updated += 1;
-      }
+    for (const r of unreadRows) {
+      await ctx.db.patch(r._id, { isRead: true, updatedAt: now });
+      updated += 1;
     }
     return { ok: true, updated };
   },
 });
 
 export const recallMessage = mutation({
-  args: { clientMsgId: v.string() },
-  handler: async (ctx, { clientMsgId }) => {
+  args: { clientMsgId: v.string(), targetUserId: v.optional(v.id("users")) },
+  handler: async (ctx, { clientMsgId, targetUserId }) => {
     const me = await requireUserId(ctx);
-    const row = await ctx.db
-      .query("chatMessages")
-      .withIndex("by_clientMsgId", (q) => q.eq("clientMsgId", clientMsgId))
-      .first();
+    let row = null;
+    if (targetUserId) {
+      const pairKey = buildPairKey(me, targetUserId);
+      row = await ctx.db
+        .query("chatMessages")
+        .withIndex("by_pair_clientMsgId", (q) =>
+          q.eq("pairKey", pairKey).eq("clientMsgId", clientMsgId),
+        )
+        .first();
+    } else {
+      const candidates = await ctx.db
+        .query("chatMessages")
+        .withIndex("by_clientMsgId", (q) => q.eq("clientMsgId", clientMsgId))
+        .collect();
+      row = candidates.find((c) => c.senderId === me) ?? null;
+    }
     if (!row) return { ok: false, error: "消息不存在" };
     if (row.senderId !== me) {
       throw new ConvexError({ code: "FORBIDDEN", message: "只能撤回自己发送的消息" });
     }
     await ctx.db.patch(row._id, {
       isRecalled: true,
+      isRead: true,
       text: undefined,
       mediaUrl: undefined,
       thumbnailUrl: undefined,
@@ -229,13 +244,25 @@ export const recallMessage = mutation({
 });
 
 export const deleteSingleMessage = mutation({
-  args: { clientMsgId: v.string() },
-  handler: async (ctx, { clientMsgId }) => {
+  args: { clientMsgId: v.string(), targetUserId: v.optional(v.id("users")) },
+  handler: async (ctx, { clientMsgId, targetUserId }) => {
     const me = await requireUserId(ctx);
-    const row = await ctx.db
-      .query("chatMessages")
-      .withIndex("by_clientMsgId", (q) => q.eq("clientMsgId", clientMsgId))
-      .first();
+    let row = null;
+    if (targetUserId) {
+      const pairKey = buildPairKey(me, targetUserId);
+      row = await ctx.db
+        .query("chatMessages")
+        .withIndex("by_pair_clientMsgId", (q) =>
+          q.eq("pairKey", pairKey).eq("clientMsgId", clientMsgId),
+        )
+        .first();
+    } else {
+      const candidates = await ctx.db
+        .query("chatMessages")
+        .withIndex("by_clientMsgId", (q) => q.eq("clientMsgId", clientMsgId))
+        .collect();
+      row = candidates.find((c) => c.senderId === me || c.receiverId === me) ?? null;
+    }
     if (!row) return { ok: true };
     if (row.senderId !== me && row.receiverId !== me) {
       throw new ConvexError({ code: "FORBIDDEN", message: "无权操作该消息" });
@@ -359,6 +386,7 @@ export const listRecentActivity = query({
         mediaUrl: r.isRecalled ? null : (r.mediaUrl ?? null),
         thumbnailUrl: r.isRecalled ? null : (r.thumbnailUrl ?? null),
         duration: r.duration ?? 0,
+        isRead: Boolean(r.isRead),
         isRecalled: Boolean(r.isRecalled),
         timestamp: r.createdAt,
       })),

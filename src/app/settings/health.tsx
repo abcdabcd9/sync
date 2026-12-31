@@ -18,6 +18,10 @@ import { useAppTheme } from '../../context/ThemeContext';
 import { useHealthData } from '../../hooks/useHealthData';
 import { useHealthV2Store } from '../../hooks/health/useHealthV2Store';
 import { useAuth } from '../../hooks/useAuth';
+import { useQuery } from 'convex/react';
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
+import { convexClient } from '../../services/convex';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
 import FigmaSwitch from '../../components/ui/FigmaSwitch';
@@ -105,15 +109,24 @@ export default function HealthSettingsScreen() {
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const { user } = useAuth()!;
-  const { waterAmount, maxWater, updateMaxWater, motto, updateMotto, mealsStatus, mealGuides, updateMealGuide, streakDays, resetToday } =
+  const { waterAmount, maxWater, updateMaxWater, motto, updateMotto, mealsStatus, mealGuides, updateMealGuide, streakDays, resetToday, partnerId } =
     useHealthData()!;
   const { data: v2Data } = useHealthV2Store(user?.id);
+  const cloudAuth = useQuery(
+    api.health.getMyAuthorization,
+    user && partnerId ? { granteeId: partnerId as Id<'users'> } : 'skip',
+  );
 
   const prefsKey = `@health_v2_prefs_${user?.id || 'guest'}`;
   const [prefs, setPrefs] = useState<HealthPrefsState>(DEFAULT_HEALTH_PREFS);
   const [activeSubModal, setActiveSubModal] = useState<HealthSubModal>(null);
 
   const [localMotto, setLocalMotto] = useState(motto);
+  const [prevMotto, setPrevMotto] = useState(motto);
+  if (motto !== prevMotto) {
+    setPrevMotto(motto);
+    setLocalMotto(motto);
+  }
   const [editingMeal, setEditingMeal] = useState<string | null>(null);
   const [tempMealText, setTempMealText] = useState<string | undefined>('');
 
@@ -607,13 +620,39 @@ export default function HealthSettingsScreen() {
                       </Text>
                     </View>
                     <FigmaSwitch
-                      value={Boolean(prefs.sharingPerms[m.key])}
+                      value={
+                        cloudAuth && partnerId
+                          ? cloudAuth.active && cloudAuth.allowedCategories.includes(m.key)
+                          : Boolean(prefs.sharingPerms[m.key])
+                      }
                       onValueChange={(v) => {
                         haptic.selection();
+                        const nextPerms: Record<string, boolean> = {};
+                        for (const mod of HEALTH_MODULE_LABELS) {
+                          const cur =
+                            cloudAuth && partnerId
+                              ? cloudAuth.active && cloudAuth.allowedCategories.includes(mod.key)
+                              : Boolean(prefs.sharingPerms[mod.key]);
+                          nextPerms[mod.key] = mod.key === m.key ? v : cur;
+                        }
                         updatePrefs((prev) => ({
                           ...prev,
-                          sharingPerms: { ...prev.sharingPerms, [m.key]: v },
+                          sharingPerms: nextPerms,
                         }));
+                        if (partnerId && convexClient) {
+                          const allowedCategories = Object.entries(nextPerms)
+                            .filter(([, enabled]) => Boolean(enabled))
+                            .map(([k]) => k);
+                          convexClient
+                            .mutation(api.health.setPartnerAuthorization, {
+                              granteeId: partnerId as Id<'users'>,
+                              active: allowedCategories.length > 0,
+                              allowedCategories,
+                            })
+                            .catch(() => {
+                              Alert.alert('同步失败', '共享权限未能保存到云端，请检查网络后重试。');
+                            });
+                        }
                       }}
                       activeColor={palette.success}
                       inactiveColor={isDark ? '#3a3b40' : '#e4e4e9'}

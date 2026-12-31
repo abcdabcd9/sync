@@ -168,6 +168,10 @@ export function BrowserSessionProvider({
   //    ⚠️ 与 pendingUrl 分离：pendingUrl 只负责「打开哪个页面」，
   //       pendingResume 负责「打开后要不要续播到第几秒」。
   const [pendingResume, setPendingResumeState] = useState<PendingResumeTask | null>(null);
+  const pendingResumeRef = useRef<PendingResumeTask | null>(null);
+  useEffect(() => {
+    pendingResumeRef.current = pendingResume;
+  }, [pendingResume]);
   // 🕘 上次访问网址（持久化到 AsyncStorage）
   const [lastUrl, setLastUrlState] = useState<string | null>(null);
   // 🔁 交接序号：同一 URL 连续点击也能触发消费方 effect
@@ -363,16 +367,14 @@ export function BrowserSessionProvider({
   //    返回被消费的任务（未匹配则返回 null）。
   const consumePendingResume = useCallback(
     (taskId: string | null = null): PendingResumeTask | null => {
-      let task: PendingResumeTask | null = null;
-      setPendingResumeState((prev) => {
-        if (!prev) return null;
-        if (taskId && prev.taskId !== taskId) return prev;
-        task = prev;
-        return null;
-      });
-      return task;
+      const current = pendingResumeRef.current;
+      if (!current) return null;
+      if (taskId && current.taskId !== taskId) return null;
+      pendingResumeRef.current = null;
+      setPendingResumeState(null);
+      return current;
     },
-    []
+    [],
   );
 
   // 🕘 记录上次访问网址（浏览器页导航状态变化时调用）

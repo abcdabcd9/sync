@@ -453,28 +453,44 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
 
   const handleSaveToAlbum = async (rawValue: string | null | undefined) => {
     try {
-      if (!rawValue) return;
+      const targetMsg = actionMessage;
+      const candidate = rawValue || targetMsg?.localUri || targetMsg?.mediaUrl || null;
+      if (!candidate) return;
       const { status } = await requestPermissionsAsync();
       if (status !== 'granted') {
         Alert.alert('无法保存', '请在系统设置中允许访问相册。');
         return;
       }
 
-      const storagePath = toStoragePath(rawValue);
-      const url = storagePath ? await getSignedUrl(storagePath) : null;
-      if (!url) {
+      // 优先读取本地沙盒缓存（支持离线与刚发出的媒体），再透传 https://，最后解析 r2:/convex: 预签名
+      let resolvedUrl: string | null = null;
+      if (targetMsg?.id) {
+        const kind = targetMsg.type === 'video' ? 'video' : 'image';
+        resolvedUrl = await resolveLocalMedia(targetMsg.id, kind).catch(() => null);
+      }
+      if (!resolvedUrl && isLocalUri(candidate)) {
+        resolvedUrl = normalizeFileUri(candidate);
+      }
+      if (!resolvedUrl && /^https?:\/\//i.test(candidate.trim())) {
+        resolvedUrl = candidate.trim();
+      }
+      if (!resolvedUrl) {
+        const storagePath = toStoragePath(candidate);
+        resolvedUrl = storagePath ? await getSignedUrl(storagePath) : null;
+      }
+      if (!resolvedUrl) {
         Alert.alert('保存失败', '媒体地址无效或已失效，请稍后重试。');
         return;
       }
 
-      let localUri = url;
+      let localUri = resolvedUrl;
       let tempFile = null;
-      if (url.startsWith('http')) {
-        const pathOnly = url.split('?')[0]!.split('#')[0]!;
+      if (/^https?:\/\//i.test(resolvedUrl)) {
+        const pathOnly = resolvedUrl.split('?')[0]!.split('#')[0]!;
         const rawExt = pathOnly.split('/').pop()?.split('.').pop()?.toLowerCase() || '';
         const ext = /^[a-z0-9]{2,5}$/.test(rawExt) ? rawExt : 'jpg';
         const target = new File(Paths.cache, `save_${Date.now()}.${ext}`);
-        tempFile = await File.downloadFileAsync(url, target, { idempotent: true });
+        tempFile = await File.downloadFileAsync(resolvedUrl, target, { idempotent: true });
         localUri = tempFile.uri;
       }
 
@@ -517,11 +533,15 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     setConfirmDialog(null);
     if (!current) return;
     if (current.kind === 'recall') {
-      await revokeMessage(current.id);
+      const res = await revokeMessage(current.id);
+      if (res && !res.ok) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        showChatToast('撤回失败，请稍后重试');
+      }
     } else {
       await deleteMessage(current.id);
     }
-  }, [confirmDialog, revokeMessage, deleteMessage]);
+  }, [confirmDialog, revokeMessage, deleteMessage, showChatToast]);
 
   const [callState, setCallState] = useState<{ visible: boolean; kind: CallKind }>({
     visible: false,
@@ -555,6 +575,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         localUri: localUri || tempUri,
         duration: Math.max(1, durationSec),
         isMe: true,
+        status: 'sending',
         timestamp: Date.now(),
       });
       const audioResult = await uploadMediaFile(tempUri, 'audio', user.id);
@@ -571,11 +592,19 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         patchMessage(msgId, { status: 'failed' });
         return;
       }
-      const sandboxUri = localUri || (await resolveLocalMedia(msgId, 'audio'));
+      const finalId = sent.msgId || msgId;
+      const sandboxUri =
+        (finalId !== msgId && (localUri || tempUri)
+          ? await persistMedia(localUri || tempUri, finalId, 'audio')
+          : null) ||
+        localUri ||
+        (await resolveLocalMedia(finalId, 'audio'));
       patchMessage(msgId, {
-        id: sent.msgId || msgId,
+        id: finalId,
+        mediaUrl: audioResult.path,
         remotePath: audioResult.path,
         localUri: sandboxUri || localUri || tempUri,
+        status: 'sent',
       });
       void sendPushNotification(targetId, '', '[语音消息]', {
         type: 'chat',
@@ -893,13 +922,24 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
                 : outcome === 'declined'
                   ? `已拒绝${label}`
                   : `${label}已取消`;
+          const localCallMsgId = Crypto.randomUUID();
           saveAndSend({
-            id: Crypto.randomUUID(),
+            id: localCallMsgId,
             type: 'action',
             text,
             isMe: outcome !== 'missed',
             timestamp: Date.now(),
           });
+          if (user?.id && targetId) {
+            void sendAgoraChatMessage(user.id, targetId, {
+              type: 'action',
+              text,
+            }).then((sent) => {
+              if (sent.ok && sent.msgId && sent.msgId !== localCallMsgId) {
+                patchMessage(localCallMsgId, { id: sent.msgId });
+              }
+            });
+          }
         }}
       />
     </View>

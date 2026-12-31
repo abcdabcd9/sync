@@ -204,6 +204,7 @@ export default function AppleSpringModal({
         ]}
       />
       <Pressable
+        pointerEvents={visible ? 'auto' : 'none'}
         style={[
           styles.backdropHit,
           variant === 'sheet' ? styles.sheetAlign : styles.dialogAlign,

@@ -143,7 +143,8 @@ export default function TabsLayout() {
 
   const handleScrollEndDrag = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-      // Android/Web 在零惯性轻放手时可能不触发 momentumScrollEnd，兜底同步当前页
+      // 仅 Android/Web 在零惯性轻放手时可能不触发 momentumScrollEnd，iOS 交由原生 pagingEnabled 平滑吸附
+      if (Platform.OS === 'ios') return;
       const vx = e.nativeEvent.velocity?.x ?? 0;
       if (Math.abs(vx) < 0.05) {
         isUserSwipingRef.current = false;

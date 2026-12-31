@@ -1,7 +1,7 @@
 import type { LocalChatMessage } from './useChatMessages';
 // --- START OF FILE src/hooks/chat/useMediaUpload.ts ---
 import { useState, useCallback, useRef } from 'react';
-import { Platform } from 'react-native';
+import { Alert, Platform } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as VideoThumbnails from 'expo-video-thumbnails';
 import { File } from 'expo-file-system';
@@ -78,8 +78,8 @@ export async function uploadMediaFile(
 ): Promise<UploadResult | null> {
   if (!uri || !userId) return null;
   try {
-    let safeUri = uri;
-    if (Platform.OS === 'ios' && !safeUri.startsWith('file://')) {
+    let safeUri = uri.trim();
+    if (Platform.OS === 'ios' && !/^[a-z][a-z0-9+.-]*:\/\//i.test(safeUri)) {
       safeUri = 'file://' + safeUri;
     }
 
@@ -161,7 +161,7 @@ export function useMediaUpload({
       if (!user || !targetId) return;
       const size = getLocalFileSize(asset.uri);
       if (size && size > MAX_MEDIA_BYTES) {
-        console.warn('文件过大');
+        Alert.alert('文件过大', '单个照片或视频不能超过 50MB。');
         return;
       }
 

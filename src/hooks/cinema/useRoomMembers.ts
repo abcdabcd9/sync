@@ -39,14 +39,18 @@ export function useRoomMembers({
       isSelf: true,
     };
 
-    const remoteMembers: CinemaRoomMember[] = (snapshot?.members ?? [])
-      .filter((m) => !m.isSelf && m.id !== selfUserId)
-      .map((m) => ({
+    const seenRemoteIds = new Set<string>();
+    const remoteMembers: CinemaRoomMember[] = [];
+    for (const m of snapshot?.members ?? []) {
+      if (m.isSelf || m.id === selfUserId || seenRemoteIds.has(m.id)) continue;
+      seenRemoteIds.add(m.id);
+      remoteMembers.push({
         id: m.id,
         name: m.name || '房间成员',
         avatarUrl: m.avatarUrl ?? null,
         isSelf: false,
-      }));
+      });
+    }
 
     if (remoteMembers.length > 0) {
       return [selfMember, ...remoteMembers];

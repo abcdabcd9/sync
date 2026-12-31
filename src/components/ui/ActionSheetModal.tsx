@@ -135,6 +135,7 @@ export default function ActionSheetModal({
           accessibilityLabel={cancelLabel}
           onPress={() => {
             haptic.light();
+            pendingActionRef.current = null;
             onClose();
           }}
           style={({ pressed }) => [

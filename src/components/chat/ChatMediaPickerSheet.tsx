@@ -548,7 +548,9 @@ const PickerVideoPreviewPlayer = memo(function PickerVideoPreviewPlayer({
     (async () => {
       let resolved = asset.uri;
       try {
-        const info = await MediaLibrary.getAssetInfoAsync(asset);
+        const info = await MediaLibrary.getAssetInfoAsync(asset, {
+          shouldDownloadFromNetwork: true,
+        });
         if (info?.localUri) resolved = info.localUri;
       } catch {}
       if (!cancelled) setPlayableUri(resolved);

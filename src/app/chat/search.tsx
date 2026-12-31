@@ -85,13 +85,20 @@ export default function ChatSearchScreen() {
     }
 
     if (!targetUser.allowFriendRequest) {
+      lastQueriedRef.current = '';
       Alert.alert('提示', '对方暂不接受好友申请');
       return;
     }
 
     const targetName = targetUser.nickname || targetUser.syncId;
     Alert.alert('找到用户', `向 [${targetName}] 发送好友请求？`, [
-      { text: '取消', style: 'cancel' },
+      {
+        text: '取消',
+        style: 'cancel',
+        onPress: () => {
+          lastQueriedRef.current = '';
+        },
+      },
       {
         text: '发送请求',
         onPress: async () => {
@@ -109,6 +116,7 @@ export default function ChatSearchScreen() {
               lastQueriedRef.current = '';
             }
           } catch (e) {
+            lastQueriedRef.current = '';
             const msg = (e as { data?: { message?: string } } | null)?.data?.message;
             Alert.alert('发送失败', msg || '好友请求发送失败，请稍后重试。');
           }

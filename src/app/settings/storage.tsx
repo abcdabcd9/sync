@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Platform, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useAppTheme } from '../../context/ThemeContext';
+import { useAuth } from '../../hooks/useAuth';
+import { clearMediaCache } from '../../services/mediaCache';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
 import Skeleton from '../../components/ui/Skeleton';
@@ -19,6 +21,13 @@ interface StorageRow extends StorageCategory {
   count: number;
 }
 
+const PRESERVED_SYSTEM_KEYS = new Set([
+  '@app_known_accounts',
+  '@sync_device_id',
+  '@app_theme_mode',
+  '@app_settings',
+]);
+
 const CATEGORIES: StorageCategory[] = [
   {
     key: 'health',
@@ -31,7 +40,10 @@ const CATEGORIES: StorageCategory[] = [
       k.startsWith('@mealGuides') ||
       k.startsWith('@streak') ||
       k.startsWith('@lastCheckIn') ||
-      k.startsWith('@lastActive'),
+      k.startsWith('@lastActive') ||
+      k.startsWith('@sync_health_v2_') ||
+      k.startsWith('@health_v2_') ||
+      k.startsWith('@partner_health_'),
   },
   { key: 'theme', label: '外观与主题', match: (k) => k === '@app_theme_mode' },
   { key: 'settings', label: '应用设置', match: (k) => k === '@app_settings' },
@@ -67,6 +79,7 @@ function byteLength(str: string | null) {
 
 export default function StorageSettingsScreen() {
   const { isDark } = useAppTheme();
+  const { user } = useAuth()!;
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const [loading, setLoading] = useState(true);
@@ -121,7 +134,7 @@ export default function StorageSettingsScreen() {
     haptic.warning();
     Alert.alert(
       '清除本地缓存',
-      '将清除本机保存的健康打卡记录、主题与设置偏好。云端数据不受影响，但本机记录会丢失。',
+      '将清除当前账号可重建的本地缓存与离线媒体文件（保留账号切换列表、设备标识及未上传的健康打卡队列），云端数据不受影响。',
       [
         { text: '取消', style: 'cancel' },
         {
@@ -130,10 +143,29 @@ export default function StorageSettingsScreen() {
           onPress: async () => {
             try {
               setLoading(true);
-              await AsyncStorage.clear();
+              const uid = user?.id ?? null;
+              const allKeys = await AsyncStorage.getAllKeys();
+              const removable = allKeys.filter((k) => {
+                if (PRESERVED_SYSTEM_KEYS.has(k)) return false;
+                // 永不删除尚未同步上云的健康 pending 队列，防止数据丢失
+                if (k.startsWith('@sync_health_pending_')) return false;
+                // 仅清理当前用户可重建的缓存（不碰其他账号命名空间）
+                if (uid) {
+                  return (
+                    k.includes(uid) ||
+                    k.startsWith('@partner_health_') ||
+                    k.startsWith('@cinema_web_media_')
+                  );
+                }
+                return k.startsWith('@cinema_web_media_');
+              });
+              if (removable.length > 0) {
+                await AsyncStorage.multiRemove(removable);
+              }
+              await clearMediaCache();
               haptic.success();
               await measure();
-              Alert.alert('已清除', '本地缓存已全部清除。');
+              Alert.alert('已清除', '本地缓存已安全清理，其他账号与待同步数据已保留。');
             } catch {
               haptic.error();
               Alert.alert('清除失败', '请稍后重试。');

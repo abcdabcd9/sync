@@ -157,32 +157,33 @@ export function useAudioRecorder({
 
   const stopAndSendRecord = useCallback(() => {
     recordSessionIdRef.current += 1;
-    try {
-      if (!recordStartTimeRef.current) {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-        return;
-      }
+    const uid = user?.id;
+    const tid = targetId;
+    if (!uid || !tid || !recordStartTimeRef.current) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      return;
+    }
 
+    const durationSec = Math.round((Date.now() - recordStartTimeRef.current) / 1000);
+    recordStartTimeRef.current = 0;
+
+    setIsRecording(false);
+    setRecordingDuration(0);
+    clearDurationTimer();
+
+    void (async () => {
       try {
-        recorder.stop();
-      } catch {}
+        try {
+          await recorder.stop();
+        } catch {}
 
-      const tempUri = recorder.uri;
-      const durationSec = Math.round((Date.now() - recordStartTimeRef.current) / 1000);
-      recordStartTimeRef.current = 0;
+        const tempUri = recorder.uri;
+        if (durationSec < 1 || !tempUri) {
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+          return;
+        }
 
-      setIsRecording(false);
-      setRecordingDuration(0);
-      clearDurationTimer();
-
-      if (durationSec < 1 || !tempUri) {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-        return;
-      }
-
-      setTimeout(async () => {
         const msgId = Crypto.randomUUID();
-
         const localUri = await persistMedia(tempUri, msgId, 'audio');
 
         saveAndSend({
@@ -197,14 +198,14 @@ export function useAudioRecorder({
         });
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
-        const audioResult = await uploadMediaFile(tempUri, 'audio', user!.id);
+        const audioResult = await uploadMediaFile(tempUri, 'audio', uid);
         if (!audioResult?.path) {
           console.warn('离线/语音上传失败，已标记为待重发');
           patchMessage?.(msgId, { status: 'failed' });
           return;
         }
 
-        const sent = await sendAgoraChatMessage(user!.id, targetId!, {
+        const sent = await sendAgoraChatMessage(uid, tid, {
           type: 'audio',
           mediaUrl: audioResult.path,
           duration: durationSec,
@@ -231,15 +232,15 @@ export function useAudioRecorder({
           status: 'sent',
         });
 
-        void sendPushNotification(targetId!, '', '[语音消息]', {
+        void sendPushNotification(tid, '', '[语音消息]', {
           type: 'chat',
-          targetId: user!.id,
+          targetId: uid,
         });
-      }, 150);
-    } catch (e) {
-      console.error('停止录音异常:', e);
-    }
-  }, [recorder, user, targetId, saveAndSend, patchMessage, clearDurationTimer]);
+      } catch (e) {
+        console.error('停止录音异常:', e);
+      }
+    })();
+  }, [recorder, user?.id, targetId, saveAndSend, patchMessage, clearDurationTimer]);
 
   const cancelRecord = useCallback(() => {
     recordSessionIdRef.current += 1;

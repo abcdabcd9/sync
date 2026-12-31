@@ -14,6 +14,7 @@ import {
   toAgoraUserId,
 } from '../../services/agoraChat';
 import { downloadToSandbox } from '../../services/mediaCache';
+import { getAppSettingsSnapshot } from '../useAppSettings';
 import { getSignedUrl } from './useSignedMediaUrl';
 import { useOwnerKey } from '../useOwnerKey';
 import type { ChatMessage, MessageRow, MessageType, MessageSubtype } from '../../types/chat';
@@ -105,8 +106,12 @@ const autoDownloadMediaInBackground = async (
     }
   };
 
-  if ((msg.type === 'image' || msg.type === 'video') && msg.mediaUrl && !msg.localUri) {
-    void downloadIfMissing(msg.mediaUrl, msg.id, msg.type);
+  const appSettings = getAppSettingsSnapshot();
+  if (msg.type === 'image' && appSettings.autoDownloadImage !== false && msg.mediaUrl && !msg.localUri) {
+    void downloadIfMissing(msg.mediaUrl, msg.id, 'image');
+  }
+  if (msg.type === 'video' && appSettings.autoDownloadVideo === true && msg.mediaUrl && !msg.localUri) {
+    void downloadIfMissing(msg.mediaUrl, msg.id, 'video');
   }
   if (msg.type === 'video' && msg.thumbnailUrl && !msg.localThumbUri) {
     void downloadIfMissing(msg.thumbnailUrl, msg.id, 'thumb');
@@ -267,6 +272,7 @@ export function useChatMessages(
               ? {
                   ...m,
                   type: 'action' as MessageType,
+                  subtype: null,
                   text: m.isMe ? '你撤回了一条消息' : '对方撤回了一条消息',
                   mediaUrl: null,
                   thumbnailUrl: null,
@@ -278,6 +284,11 @@ export function useChatMessages(
           );
           return next;
         });
+      },
+      onConversationCleared(clearedTargetId) {
+        if (isStale() || clearedTargetId !== targetId) return;
+        setMessages([]);
+        AsyncStorage.multiRemove([CACHE_MSG_KEY, CACHE_DEL_KEY]).catch(() => {});
       },
       onMessagesRead(readMsgIds, peerAgoraId) {
         if (isStale() || peerAgoraId !== targetAgoraId || !readMsgIds.length) return;
@@ -366,6 +377,7 @@ export function useChatMessages(
             ? {
                 ...m,
                 type: 'action' as MessageType,
+                subtype: null,
                 text: '你撤回了一条消息',
                 mediaUrl: null,
                 thumbnailUrl: null,
@@ -378,16 +390,22 @@ export function useChatMessages(
         return next;
       });
 
-      const res = await recallAgoraMessage(id);
+      const res = await recallAgoraMessage(id, targetId || undefined);
       if (!res.ok) {
         if (snap) {
-          setMessages((prev) => prev.map((m) => (m.id === id ? snap : m)));
+          setMessages((prev) => {
+            const rolled = prev.map((m) => (m.id === id ? snap : m));
+            AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(rolled.slice(0, CACHE_LIMIT))).catch(
+              () => {},
+            );
+            return rolled;
+          });
         }
         return { ok: false, error: res.error };
       }
       return { ok: true };
     },
-    [user?.id, CACHE_MSG_KEY],
+    [user?.id, targetId, CACHE_MSG_KEY],
   );
 
   const deleteMessage = useCallback(

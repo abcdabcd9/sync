@@ -4,7 +4,7 @@ import type { PendingResumeTask } from '../context/BrowserSessionContext';
 import type { EpisodeItem } from '../types/cinema';
 import type { CinemaParams } from '../types/navigation';
 import React, { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Pressable, ScrollView, Platform, useWindowDimensions, PanResponder, Animated, TextInput, KeyboardAvoidingView, Keyboard, Dimensions, StatusBar, BackHandler, ActivityIndicator, AppState, Alert } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Pressable, ScrollView, Platform, useWindowDimensions, PanResponder, Animated, TextInput, KeyboardAvoidingView, Keyboard, Dimensions, StatusBar, BackHandler, ActivityIndicator, AppState, Alert, DeviceEventEmitter } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import * as Crypto from 'expo-crypto';
@@ -102,6 +102,9 @@ interface RememberedCinemaRoom { ownerKey: string | null; roomId: string | null 
 type GestureMode = 'none' | 'horizontal' | 'brightness' | 'volume';
 
 let lastCinemaRoom: RememberedCinemaRoom = { ownerKey: null, roomId: null };
+DeviceEventEmitter.addListener('cinemaRoomClosed', () => {
+  lastCinemaRoom = { ownerKey: null, roomId: null };
+});
 // 模块级记录已消费的选集/切集请求 nonce：避免影院页最小化卸载后，
 // 从悬浮窗重新进入时把上一次已完成的切集请求再次消费（导致重新嗅探并把暂停中的视频自动播放）。
 let lastConsumedSwitchNonce: number | null = null;

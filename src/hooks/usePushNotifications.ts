@@ -9,15 +9,20 @@ import { useRouter } from 'expo-router';
 import { api } from '../../convex/_generated/api';
 import { convexClient } from '../services/convex';
 import { isExpoGoRuntime } from '../services/nativeRuntime';
+import { getAppSettingsSnapshot } from './useAppSettings';
 import { useAuth } from './useAuth';
 
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowBanner: true,
-    shouldShowList: true,
-    shouldPlaySound: true,
-    shouldSetBadge: false,
-  }),
+  handleNotification: async () => {
+    const s = getAppSettingsSnapshot();
+    const allowShow = s.notifyMessage !== false;
+    return {
+      shouldShowBanner: allowShow,
+      shouldShowList: allowShow,
+      shouldPlaySound: allowShow && s.notifySound !== false,
+      shouldSetBadge: false,
+    };
+  },
 });
 
 interface PushNotificationData {
@@ -36,12 +41,14 @@ export async function presentLocalChatNotification(opts: {
   targetId: string;
   targetName?: string;
 }): Promise<void> {
+  const s = getAppSettingsSnapshot();
+  if (s.notifyMessage === false) return;
   try {
     await Notifications.scheduleNotificationAsync({
       content: {
         title: opts.title || '新消息',
-        body: opts.body || '发来一条新消息',
-        sound: 'default',
+        body: s.messagePreview === false ? '发来一条新消息' : (opts.body || '发来一条新消息'),
+        sound: s.notifySound === false ? undefined : 'default',
         data: {
           type: 'chat',
           targetId: opts.targetId,
@@ -66,17 +73,25 @@ export function usePushNotifications(): void {
   const userId = user?.id ?? null;
 
   useEffect(() => {
-    if (userId && registeredUserIdRef.current !== userId) {
+    let cancelled = false;
+    if (!userId) {
+      registeredUserIdRef.current = null;
+    } else if (registeredUserIdRef.current !== userId) {
+      const targetUid = userId;
       registerForPushNotificationsAsync()
         .then(async (token) => {
-          if (!token || typeof token !== 'string' || token.trim() === '' || !convexClient) {
+          if (cancelled || !token || typeof token !== 'string' || token.trim() === '' || !convexClient) {
             return;
           }
           await convexClient.mutation(api.users.savePushToken, { expoPushToken: token });
-          registeredUserIdRef.current = userId;
+          if (!cancelled) {
+            registeredUserIdRef.current = targetUid;
+          }
         })
         .catch((err) => {
-          console.warn('⚠️ 获取/保存 Push Token 失败:', (err as { message?: string } | null)?.message ?? err);
+          if (!cancelled) {
+            console.warn('⚠️ 获取/保存 Push Token 失败:', (err as { message?: string } | null)?.message ?? err);
+          }
         });
     }
 
@@ -100,6 +115,7 @@ export function usePushNotifications(): void {
     });
 
     return () => {
+      cancelled = true;
       notificationListener.current?.remove();
       responseListener.current?.remove();
     };

@@ -162,25 +162,45 @@ function RootNavigation() {
 
 /**
  * 全局来电监听弹窗（无论停留在首页/健康/影院/个人页，好友来电 50ms 内弹出接听）
+ * 锁存已接听的来电对象，避免点击接听将信令置为 `accepted` 后因 `getIncomingCall` 返回 null 而误卸载通话页。
  */
 function GlobalIncomingCallOverlay() {
   const { user } = useAuth()!;
   const incoming = useQuery(api.calls.getIncomingCall, user ? {} : 'skip');
   const [dismissedCallId, setDismissedCallId] = React.useState<string | null>(null);
+  const [latchedCall, setLatchedCall] = React.useState<NonNullable<typeof incoming> | null>(null);
+  const [prevUserId, setPrevUserId] = React.useState<string | null>(user?.id ?? null);
 
-  if (!incoming || incoming.callId === dismissedCallId) return null;
+  const curUserId = user?.id ?? null;
+  if (curUserId !== prevUserId) {
+    setPrevUserId(curUserId);
+    setLatchedCall(null);
+    setDismissedCallId(null);
+  }
+  if (
+    curUserId &&
+    incoming &&
+    incoming.callId !== dismissedCallId &&
+    latchedCall?.callId !== incoming.callId
+  ) {
+    setLatchedCall(incoming);
+  }
+
+  const activeCall = latchedCall ?? (incoming && incoming.callId !== dismissedCallId ? incoming : null);
+  if (!user || !activeCall) return null;
 
   return (
     <ChatCallOverlay
       visible
-      initialKind={incoming.kind}
+      initialKind={activeCall.kind}
       direction="incoming"
-      peerId={incoming.callerId}
-      peerName={incoming.callerName}
-      incomingCallId={incoming.callId}
-      incomingChannelName={incoming.channelName}
+      peerId={activeCall.callerId}
+      peerName={activeCall.callerName}
+      incomingCallId={activeCall.callId}
+      incomingChannelName={activeCall.channelName}
       onHangup={() => {
-        setDismissedCallId(incoming.callId);
+        setDismissedCallId(activeCall.callId);
+        setLatchedCall(null);
       }}
     />
   );

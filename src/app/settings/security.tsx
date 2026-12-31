@@ -10,6 +10,7 @@ import { haptic } from '../../constants/haptics';
 import { useMutation } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
 import { useAuth } from '../../hooks/useAuth';
+import { useAccountSwitcher } from '../../hooks/useAccountSwitcher';
 import SettingsPage, { GroupTitle } from '../../components/settings/SettingsPage';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import { profileColors, profileType } from '../../components/profile/profileDesign';
@@ -161,6 +162,7 @@ export default function SecurityScreen() {
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const { signOut, user } = useAuth()!; // Settings are mounted inside AuthProvider.
+  const { forgetAccount } = useAccountSwitcher();
   const deleteMyAccountMutation = useMutation(api.users.deleteMyAccount);
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -184,6 +186,9 @@ export default function SecurityScreen() {
     //    不再使用 AsyncStorage.clear() 误删全盘数据（其他账号的聊天记录与全局偏好必须保留）
     try {
       await clearCurrentUserLocalState(currentUserId);
+      if (currentUserId) {
+        await forgetAccount(currentUserId);
+      }
     } catch {
       // 清缓存失败不阻断注销流程
     }

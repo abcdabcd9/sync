@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 import { Platform, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useQuery } from 'convex/react';
 
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
@@ -37,6 +38,8 @@ export default function ChatSettingsScreen() {
   }>();
 
   const prefs = useChatPrefs(user);
+  const liveFriends = useQuery(api.friends.listFriends, user && targetId ? {} : 'skip');
+  const liveFriend = liveFriends?.find((f) => f.id === targetId) ?? null;
 
   const [profile, setProfile] = useState<{
     id: string;
@@ -75,8 +78,10 @@ export default function ChatSettingsScreen() {
     return () => { cancelled = true; };
   }, [targetId]);
 
-  const displayName = profile?.nickname || profile?.username || targetName || '好友';
-  const displayId = profile?.sync_id || profile?.username || '';
+  const liveRemark = liveFriend?.remark || '';
+  const displayName = liveRemark || profile?.nickname || liveFriend?.nickname || profile?.username || targetName || '好友';
+  const displayId = profile?.sync_id || liveFriend?.syncId || profile?.username || '';
+  const isMutedEffective = liveFriend ? Boolean(liveFriend.isMuted) : prefs.isMuted(targetId);
   const currentBgKey = prefs.getBackground(targetId);
   const currentBg = currentBgKey.startsWith('photo:')
     ? '自定义照片'
@@ -94,10 +99,10 @@ export default function ChatSettingsScreen() {
       pathname: '/chat/friend_settings',
       params: {
         id: targetId,
-        nickname: profile?.nickname || '',
-        username: profile?.username || '',
-        sync_id: profile?.sync_id || '',
-        remark: '',
+        nickname: profile?.nickname || liveFriend?.nickname || '',
+        username: profile?.username || liveFriend?.username || '',
+        sync_id: displayId,
+        remark: liveRemark,
       },
     });
   };
@@ -109,10 +114,10 @@ export default function ChatSettingsScreen() {
       pathname: '/contact_profile',
       params: {
         id: targetId,
-        nickname: profile?.nickname || '',
-        username: profile?.username || '',
-        sync_id: profile?.sync_id || '',
-        remark: '',
+        nickname: profile?.nickname || liveFriend?.nickname || '',
+        username: profile?.username || liveFriend?.username || '',
+        sync_id: displayId,
+        remark: liveRemark,
       },
     });
   };
@@ -208,10 +213,19 @@ export default function ChatSettingsScreen() {
             消息免打扰
           </Text>
           <FigmaSwitch
-            value={prefs.isMuted(targetId)}
+            value={isMutedEffective}
             onValueChange={() => {
               haptic.light();
-              prefs.toggleMute(targetId);
+              const nextMuted = !isMutedEffective;
+              if (prefs.isMuted(targetId) !== nextMuted) prefs.toggleMute(targetId);
+              if (convexClient && targetId) {
+                convexClient
+                  .mutation(api.friends.updateFriendMeta, {
+                    friendId: targetId as Id<'users'>,
+                    isMuted: nextMuted,
+                  })
+                  .catch(() => {});
+              }
             }}
             activeColor={palette.success}
             inactiveColor={isDark ? '#3a3b40' : '#e4e4e9'}

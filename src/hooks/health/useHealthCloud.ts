@@ -799,6 +799,11 @@ export function useHealthCloud(
         AsyncStorage.setItem(cacheKey, JSON.stringify(newData)).catch(() => {});
         return row;
       }
+      if (res && (!res.authorized || !res.record)) {
+        claimStateOwner();
+        setPartnerData({ waterAmount: 0, mealsStatus: EMPTY_MEALS });
+        AsyncStorage.removeItem(cacheKey).catch(() => {});
+      }
     } catch (e) {
       console.warn('离线状态，使用本地缓存的搭子健康数据', (e as { message?: string } | null)?.message || e);
     }
@@ -928,6 +933,10 @@ export function useHealthCloud(
           claimStateOwnerRef.current?.();
           setPartnerData(newData);
           AsyncStorage.setItem(cacheKey, JSON.stringify(newData)).catch(() => {});
+        } else if (res && (!res.authorized || !res.record)) {
+          claimStateOwnerRef.current?.();
+          setPartnerData({ waterAmount: 0, mealsStatus: EMPTY_MEALS });
+          AsyncStorage.removeItem(cacheKey).catch(() => {});
         }
       });
       return unsub;

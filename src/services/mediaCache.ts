@@ -293,12 +293,20 @@ const ensureDir = async (kind: unknown, ownerId: string | null): Promise<string 
   }
 };
 
+const sanitizeSafeId = (raw: string | null | undefined): string | null => {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9._-]/g, '_');
+  if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned.includes('..')) return null;
+  return cleaned.slice(0, 128);
+};
+
 export async function persistMedia(
   uri: string | null | undefined,
   msgId: string | null | undefined,
   kind: unknown,
 ): Promise<string | null> {
-  if (!uri || !msgId) return null;
+  const safeId = sanitizeSafeId(msgId);
+  if (!uri || !safeId) return null;
   const safeKind = normalizeKind(kind);
   const fromUri = normalizeFileUri(uri);
   if (!fromUri) return null;
@@ -312,9 +320,9 @@ export async function persistMedia(
     const ext = inferExt(fromUri, DEFAULT_EXT[safeKind]);
     const targetDir = await ensureDir(safeKind, snapshot.ownerId);
     if (!targetDir) return null;
-    const targetPath = `${targetDir}${msgId}.${ext}`;
+    const targetPath = `${targetDir}${safeId}.${ext}`;
     const finalUri = normalizeFileUri(targetPath);
-    const key = indexKey(msgId, safeKind);
+    const key = indexKey(safeId, safeKind);
 
     // 🔒 最终提交串行化：同 owner 同目标并发写入互不覆盖
     return await withCommitLock(targetPath, async () => {
@@ -354,9 +362,10 @@ export async function resolveLocalMedia(
   msgId: string | null | undefined,
   kind: unknown,
 ): Promise<string | null> {
-  if (!msgId) return null;
+  const safeId = sanitizeSafeId(msgId);
+  if (!safeId) return null;
   const safeKind = normalizeKind(kind);
-  const key = indexKey(msgId, safeKind);
+  const key = indexKey(safeId, safeKind);
 
   // 📸 捕获发起时的身份快照（读取同样需要末次 await 后复检）
   const snapshot = getMediaCacheIdentity();
@@ -396,7 +405,7 @@ export async function resolveLocalMedia(
     if (!dirInfo.exists) return null;
 
     const entries = await FileSystem.readDirectoryAsync(targetDir);
-    const prefix = `${msgId}.`;
+    const prefix = `${safeId}.`;
     for (const file of entries) {
       // 跳过临时下载文件（`.tmp-`）与旁注文件（`.owner`）
       if (file.startsWith('.tmp-') || file.endsWith('.owner')) continue;
@@ -420,8 +429,9 @@ export function getMemoryLocalMedia(
   msgId: string | null | undefined,
   kind: unknown,
 ): string | null {
-  if (!msgId) return null;
-  const entry = mediaIndex[indexKey(msgId, kind)];
+  const safeId = sanitizeSafeId(msgId);
+  if (!safeId) return null;
+  const entry = mediaIndex[indexKey(safeId, kind)];
   // 🔐 读取授权：不得凭 msgId 直接取到他人私有缓存
   if (!canAccess(entry)) return null;
   const uri = entryUri(entry);
@@ -443,9 +453,8 @@ export async function downloadToSandbox(
   const snapshot = getMediaCacheIdentity();
   // 🔐 未登录 fail-closed：不下载、不落盘、不写索引
   if (!snapshot.ownerId) return null;
-  // 此处 msgId 已在上面 `!remoteUrl || ...` 之外单独校验：原 JS 未显式校验 msgId，
-  // 但 `inflightKeyOf`/`indexKey` 需要字符串；保持与原实现一致（msgId 由调用方保证）。
-  const safeMsgId = msgId as string;
+  const safeMsgId = sanitizeSafeId(msgId);
+  if (!safeMsgId) return null;
   const inflightKey = inflightKeyOf(safeMsgId, safeKind, snapshot.ownerId, snapshot.epoch);
 
   // 🔁 并发去重：仅同一 owner+epoch 的并发下载复用同一 Promise
@@ -470,6 +479,9 @@ export async function downloadToSandbox(
 
       // ⚡ 先下到临时文件，避免迟到下载直接覆盖他人已缓存文件
       const downloaded = await FileSystem.downloadAsync(remoteUrl, tempPath);
+      if (typeof downloaded?.status === 'number' && (downloaded.status < 200 || downloaded.status >= 300)) {
+        return null;
+      }
       const downloadedUri = normalizeFileUri(downloaded?.uri || tempPath);
       if (!downloadedUri) return null;
 
@@ -567,6 +579,8 @@ export async function clearMediaCache(): Promise<{
   removedFiles: number;
 }> {
   try {
+    currentEpoch += 1;
+    const before = await getMediaCacheSize();
     const info = await FileSystem.getInfoAsync(MEDIA_ROOT);
     if (info.exists) {
       await FileSystem.deleteAsync(MEDIA_ROOT, { idempotent: true });
@@ -575,7 +589,7 @@ export async function clearMediaCache(): Promise<{
     downloadInflight.clear();
     await AsyncStorage.removeItem(INDEX_KEY);
     ensuredDirs.clear();
-    return { ok: true, removedBytes: 0, removedFiles: 0 };
+    return { ok: true, removedBytes: before.totalBytes, removedFiles: before.fileCount };
   } catch {
     return { ok: false, removedBytes: 0, removedFiles: 0 };
   }

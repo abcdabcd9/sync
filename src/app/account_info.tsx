@@ -150,6 +150,7 @@ export default function AccountInfoScreen() {
             username: me.username,
             sync_id: me.syncId,
             nickname: me.nickname,
+            motto: me.bio ?? null,
             avatar_url: me.avatarUrl ?? null,
             cover_url: me.coverUrl ?? null,
             bound_partner_id: me.partnerId ?? null,
@@ -240,6 +241,7 @@ export default function AccountInfoScreen() {
         username: mine.username,
         sync_id: mine.syncId,
         nickname: mine.nickname,
+        motto: mine.bio ?? null,
         avatar_url: mine.avatarUrl ?? null,
         cover_url: mine.coverUrl ?? null,
         bound_partner_id: mine.partnerId ?? null,
@@ -388,18 +390,32 @@ export default function AccountInfoScreen() {
   };
 
   useEffect(() => {
-    if (!user?.id) return;
     let cancelled = false;
+    if (!user?.id) {
+      setTimeout(() => {
+        if (!cancelled) {
+          setLocalAvatarUri(null);
+          setLocalCoverUri(null);
+        }
+      }, 0);
+      return () => {
+        cancelled = true;
+      };
+    }
     AsyncStorage.getItem(`@profile_avatar_${user.id}`)
       .then((uri) => {
-        if (!cancelled && uri) setLocalAvatarUri(uri);
+        if (!cancelled) setLocalAvatarUri(uri || null);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setLocalAvatarUri(null);
+      });
     AsyncStorage.getItem(`@profile_cover_${user.id}`)
       .then((uri) => {
-        if (!cancelled && uri) setLocalCoverUri(uri);
+        if (!cancelled) setLocalCoverUri(uri || null);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setLocalCoverUri(null);
+      });
     return () => {
       cancelled = true;
     };

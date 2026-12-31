@@ -56,6 +56,7 @@ export default function ChatContextMenu({
   const [openedAt, setOpenedAt] = useState<number>(0);
   const [scaleAnim] = useState(() => new Animated.Value(0.92));
   const [opacityAnim] = useState(() => new Animated.Value(0));
+  const afterCloseRef = React.useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!actionMessage) return;
@@ -80,7 +81,8 @@ export default function ChatContextMenu({
     return () => clearTimeout(timer);
   }, [actionMessage, scaleAnim, opacityAnim]);
 
-  const handleClose = () => {
+  const handleClose = (afterDismiss?: () => void) => {
+    afterCloseRef.current = afterDismiss ?? null;
     Animated.parallel([
       Animated.timing(scaleAnim, { toValue: 0.92, duration: 100, useNativeDriver: true }),
       Animated.timing(opacityAnim, { toValue: 0, duration: 100, useNativeDriver: true }),
@@ -88,6 +90,12 @@ export default function ChatContextMenu({
       setRenderedMsg(null);
       DeviceEventEmitter.emit('hideFloatingPlayer', false);
       onClose();
+      const cb = afterCloseRef.current;
+      afterCloseRef.current = null;
+      if (cb) {
+        // iOS 上等待当前原生 Modal 彻底释放后再弹第二个确认弹窗，杜绝静默吞窗
+        setTimeout(cb, Platform.OS === 'ios' ? 80 : 16);
+      }
     });
   };
 
@@ -117,8 +125,8 @@ export default function ChatContextMenu({
   if (left + menuWidth > winWidth - 16) left = winWidth - menuWidth - 16;
 
   return (
-    <Modal visible transparent animationType="none" onRequestClose={handleClose}>
-      <Pressable style={StyleSheet.absoluteFill} onPress={handleClose}>
+    <Modal visible transparent animationType="none" onRequestClose={() => handleClose()}>
+      <Pressable style={StyleSheet.absoluteFill} onPress={() => handleClose()}>
         <Animated.View
           style={[
             styles.anchor,
@@ -199,8 +207,8 @@ export default function ChatContextMenu({
                   pressed && styles.pressed,
                 ]}
                 onPress={() => {
-                  onRecall(target.id);
-                  handleClose();
+                  const id = target.id;
+                  handleClose(() => onRecall(id));
                 }}
                 accessibilityRole="button"
                 accessibilityLabel="撤回"
@@ -215,8 +223,8 @@ export default function ChatContextMenu({
             <Pressable
               style={({ pressed }) => [styles.rowLast, pressed && styles.pressed]}
               onPress={() => {
-                onDelete(target.id);
-                handleClose();
+                const id = target.id;
+                handleClose(() => onDelete(id));
               }}
               accessibilityRole="button"
               accessibilityLabel="删除"

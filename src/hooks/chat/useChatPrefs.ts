@@ -3,34 +3,18 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { ChatPrefs } from '../../types/chat';
 
-/**
- * 会话级偏好（置顶 / 隐藏 / 免打扰 / 星标）持久化
- *
- * 为什么不用数据库：friends 表没有这些字段，加列属于数据层变更。
- * 这里用 AsyncStorage 按「用户 ID」隔离存储，切换账号互不干扰。
- *
- * 存储结构（单个 key，避免多次读写）：
- *   {
- *     pinned:   ['friendId', ...],
- *     hidden:   ['friendId', ...],
- *     muted:    ['friendId', ...],
- *     starred:  ['friendId', ...],
- *   }
- *
- * ⚠️ 隐藏恢复机制：hidden 只是「列表不显示」，
- *    一旦该会话产生新消息（收或发），调用方应调用 unhide(id) 让它重新出现。
- */
 const KEY_PREFIX = 'sync_chat_prefs_v1_';
 
-const EMPTY: ChatPrefs = { pinned: [], hidden: [], muted: [], starred: [], blocked: [], backgrounds: {} };
+const EMPTY: ChatPrefs = {
+  pinned: [],
+  hidden: [],
+  muted: [],
+  starred: [],
+  blocked: [],
+  backgrounds: {},
+};
 
-/** 可切换的列表字段（toggleIn / addTo / removeFrom 的合法入参） */
 type PrefsListField = 'pinned' | 'hidden' | 'muted' | 'starred' | 'blocked';
-
-interface PrefsState {
-  key: string | null;
-  prefs: ChatPrefs;
-}
 
 interface ChatPrefsUser {
   id?: string | null;
@@ -44,13 +28,71 @@ const normalize = (raw: unknown): ChatPrefs => {
     muted: Array.isArray(r.muted) ? (r.muted as string[]) : [],
     starred: Array.isArray(r.starred) ? (r.starred as string[]) : [],
     blocked: Array.isArray(r.blocked) ? (r.blocked as string[]) : [],
-    // 每个会话单独的背景：{ [friendId]: 'default' | 'dark' | ... }
     backgrounds:
       r.backgrounds && typeof r.backgrounds === 'object'
         ? (r.backgrounds as Record<string, string>)
         : {},
   };
 };
+
+// ── 按 storageKey 隔离的全局共享响应式 Store：子页改背景/置顶/免打扰/星标/黑名单，全端同帧秒生效且永不互相覆盖 ──
+interface StoreBucket {
+  loaded: boolean;
+  prefs: ChatPrefs;
+  loadingPromise: Promise<void> | null;
+  listeners: Set<() => void>;
+}
+
+const buckets = new Map<string, StoreBucket>();
+
+function getBucket(storageKey: string): StoreBucket {
+  let b = buckets.get(storageKey);
+  if (!b) {
+    b = { loaded: false, prefs: EMPTY, loadingPromise: null, listeners: new Set() };
+    buckets.set(storageKey, b);
+  }
+  return b;
+}
+
+function notifyBucket(bucket: StoreBucket) {
+  for (const fn of bucket.listeners) {
+    try {
+      fn();
+    } catch {}
+  }
+}
+
+function hydrateBucket(storageKey: string): Promise<void> {
+  const bucket = getBucket(storageKey);
+  if (bucket.loaded) return Promise.resolve();
+  if (bucket.loadingPromise) return bucket.loadingPromise;
+  bucket.loadingPromise = (async () => {
+    try {
+      const raw = await AsyncStorage.getItem(storageKey);
+      // 仅当尚无用户先一步写入时才用磁盘值初始化
+      if (!bucket.loaded) {
+        bucket.prefs = raw ? normalize(JSON.parse(raw)) : EMPTY;
+      }
+    } catch {
+      if (!bucket.loaded) bucket.prefs = EMPTY;
+    } finally {
+      bucket.loaded = true;
+      bucket.loadingPromise = null;
+      notifyBucket(bucket);
+    }
+  })();
+  return bucket.loadingPromise;
+}
+
+function mutateBucket(storageKey: string, compute: (base: ChatPrefs) => ChatPrefs): void {
+  const bucket = getBucket(storageKey);
+  const next = compute(bucket.prefs);
+  if (next === bucket.prefs) return;
+  bucket.prefs = next;
+  bucket.loaded = true;
+  notifyBucket(bucket);
+  AsyncStorage.setItem(storageKey, JSON.stringify(next)).catch(() => {});
+}
 
 export interface ChatPrefsApi {
   loaded: boolean;
@@ -79,53 +121,39 @@ export interface ChatPrefsApi {
 
 export function useChatPrefs(user: ChatPrefsUser | null | undefined): ChatPrefsApi {
   const storageKey = user?.id ? `${KEY_PREFIX}${user.id}` : null;
-  // 记录「当前 prefs 属于哪个 storageKey」，用于派生 loaded，避免在 effect 里同步 setState
-  const [state, setState] = useState<PrefsState>({ key: null, prefs: EMPTY });
+  const [, setTick] = useState(0);
 
-  // 读取：user 变化时重新加载（异步回调里 setState 是允许的）
   useEffect(() => {
-    let cancelled = false;
-    if (!storageKey) return () => { cancelled = true; };
-    (async () => {
-      let next: ChatPrefs = EMPTY;
-      try {
-        const raw = await AsyncStorage.getItem(storageKey);
-        next = raw ? normalize(JSON.parse(raw)) : EMPTY;
-      } catch {
-        next = EMPTY;
-      }
-      if (!cancelled) setState({ key: storageKey, prefs: next });
-    })();
-    return () => { cancelled = true; };
+    if (!storageKey) return undefined;
+    const bucket = getBucket(storageKey);
+    const onChange = () => setTick((t) => t + 1);
+    bucket.listeners.add(onChange);
+    if (!bucket.loaded) {
+      void hydrateBucket(storageKey);
+    }
+    return () => {
+      bucket.listeners.delete(onChange);
+    };
   }, [storageKey]);
 
-  // 派生值：storageKey 与已加载的 key 一致才算 loaded
-  const loaded = storageKey ? state.key === storageKey : true;
-  const prefs = loaded ? state.prefs : EMPTY;
+  const bucket = storageKey ? getBucket(storageKey) : null;
+  const loaded = bucket ? bucket.loaded : true;
+  const prefs = bucket && bucket.loaded ? bucket.prefs : EMPTY;
 
-  // 写入：任何变更都落盘（loaded 之前不写，避免用空值覆盖已有数据）
-  const persist = useCallback(
-    (next: ChatPrefs) => {
-      if (!storageKey) return;
-      setState({ key: storageKey, prefs: next });
-      AsyncStorage.setItem(storageKey, JSON.stringify(next)).catch(() => {});
-    },
-    [storageKey]
-  );
-
-  // 统一的「基于当前 prefs 计算下一版并落盘」工具
   const update = useCallback(
     (compute: (base: ChatPrefs) => ChatPrefs) => {
       if (!storageKey) return;
-      setState((prev) => {
-        const base = prev.key === storageKey ? prev.prefs : EMPTY;
-        const next = compute(base);
-        if (next === base) return prev;
-        AsyncStorage.setItem(storageKey, JSON.stringify(next)).catch(() => {});
-        return { key: storageKey, prefs: next };
-      });
+      mutateBucket(storageKey, compute);
     },
-    [storageKey]
+    [storageKey],
+  );
+
+  const persist = useCallback(
+    (next: ChatPrefs) => {
+      if (!storageKey) return;
+      mutateBucket(storageKey, () => next);
+    },
+    [storageKey],
   );
 
   const toggleIn = useCallback(
@@ -137,7 +165,7 @@ export function useChatPrefs(user: ChatPrefsUser | null | undefined): ChatPrefsA
         return { ...prev, [field]: nextList };
       });
     },
-    [update]
+    [update],
   );
 
   const addTo = useCallback(
@@ -145,29 +173,28 @@ export function useChatPrefs(user: ChatPrefsUser | null | undefined): ChatPrefsA
       if (!id) return;
       update((prev) => (prev[field].includes(id) ? prev : { ...prev, [field]: [...prev[field], id] }));
     },
-    [update]
+    [update],
   );
 
   const removeFrom = useCallback(
     (field: PrefsListField, id: string) => {
       if (!id) return;
       update((prev) =>
-        prev[field].includes(id) ? { ...prev, [field]: prev[field].filter((x) => x !== id) } : prev
+        prev[field].includes(id) ? { ...prev, [field]: prev[field].filter((x) => x !== id) } : prev,
       );
     },
-    [update]
+    [update],
   );
 
-  // 设置某个会话的背景
   const setBackground = useCallback(
     (id: string, key: string) => {
       if (!id) return;
       update((prev) => ({ ...prev, backgrounds: { ...prev.backgrounds, [id]: key } }));
     },
-    [update]
+    [update],
   );
 
-  const api = useMemo<ChatPrefsApi>(
+  return useMemo<ChatPrefsApi>(
     () => ({
       loaded,
       pinned: prefs.pinned,
@@ -188,14 +215,11 @@ export function useChatPrefs(user: ChatPrefsUser | null | undefined): ChatPrefsA
       toggleStar: (id) => toggleIn('starred', id),
       toggleBlock: (id) => toggleIn('blocked', id),
 
-      // 会话背景
       getBackground: (id) => prefs.backgrounds[id] || 'default',
       setBackground,
 
       hide: (id) => addTo('hidden', id),
-      // 隐藏恢复：收到或发出新消息时调用
       unhide: (id) => removeFrom('hidden', id),
-      // 清空聊天记录后同时取消置顶
       clearChat: (id) => {
         if (!id) return;
         update((prev) => ({
@@ -206,9 +230,7 @@ export function useChatPrefs(user: ChatPrefsUser | null | undefined): ChatPrefsA
       },
       resetAll: () => persist(EMPTY),
     }),
-    [loaded, prefs, toggleIn, addTo, removeFrom, persist, update, setBackground]
+    [loaded, prefs, toggleIn, addTo, removeFrom, persist, update, setBackground],
   );
-
-  return api;
 }
 // --- END OF FILE src/hooks/chat/useChatPrefs.ts ---

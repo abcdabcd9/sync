@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Notifications from 'expo-notifications';
 import { useAppTheme } from '../../context/ThemeContext';
@@ -44,8 +44,12 @@ export default function NotificationSettingsScreen() {
         // 忽略本地读取异常
       }
     })();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void refreshPermission();
+    });
     return () => {
       cancelled = true;
+      sub.remove();
     };
   }, [refreshPermission]);
 

@@ -1,5 +1,9 @@
 import React, { useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useQuery } from 'convex/react';
+import { api } from '../../../convex/_generated/api';
+import { convexClient } from '../../services/convex';
+import { useAuth } from '../../hooks/useAuth';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAppSettings } from '../../hooks/useAppSettings';
 import { MOMENTS_VISIBILITY, labelOf } from '../../constants/settings';
@@ -16,8 +20,28 @@ export default function PrivacySettingsScreen() {
   const { isDark } = useAppTheme();
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
+  const { user } = useAuth()!;
   const { settings, updateSetting } = useAppSettings();
+  const liveMe = useQuery(api.users.getMe, user ? {} : 'skip');
   const [visModalVisible, setVisModalVisible] = useState(false);
+
+  const allowFriendRequestVal =
+    liveMe?.allowFriendRequest !== undefined ? liveMe.allowFriendRequest : settings.allowFriendRequest;
+  const allowSearchVal =
+    liveMe?.allowSearch !== undefined ? liveMe.allowSearch : settings.allowSearch;
+
+  const handleToggleCloudPrivacy = (key: 'allowFriendRequest' | 'allowSearch', nextVal: boolean) => {
+    const prevVal = key === 'allowFriendRequest' ? allowFriendRequestVal : allowSearchVal;
+    updateSetting(key, nextVal);
+    if (user && convexClient) {
+      convexClient
+        .mutation(api.users.updateProfile, { [key]: nextVal })
+        .catch(() => {
+          updateSetting(key, prevVal);
+          Alert.alert('同步失败', '隐私设置未能保存到云端，请检查网络后重试。');
+        });
+    }
+  };
 
   const currentVisibility = labelOf(MOMENTS_VISIBILITY, settings.momentsVisibility, '仅好友');
 
@@ -32,15 +56,15 @@ export default function PrivacySettingsScreen() {
         <SwitchRow
           title="允许好友请求"
           desc="关闭后，别人无法向你发送好友请求"
-          value={settings.allowFriendRequest}
-          onValueChange={(v) => updateSetting('allowFriendRequest', v)}
+          value={allowFriendRequestVal}
+          onValueChange={(v) => handleToggleCloudPrivacy('allowFriendRequest', v)}
           isFirst
         />
         <SwitchRow
           title="允许通过 Sync ID 搜索"
           desc="关闭后，你只能被已有好友看到"
-          value={settings.allowSearch}
-          onValueChange={(v) => updateSetting('allowSearch', v)}
+          value={allowSearchVal}
+          onValueChange={(v) => handleToggleCloudPrivacy('allowSearch', v)}
           isLast
         />
       </Group>

@@ -578,12 +578,13 @@ const GalleryItem = React.memo(function GalleryItem({ item, isActive, isZoomed, 
   // 🎬 视频封面兜底：对方发来的视频 thumbnailUrl 是云端相对路径，签名未回调时
   //    用 buildPublicStorageUrl 拼公共地址，避免封面彻底空白。
   const rawThumbPath = sandboxThumbUri || item.localThumbUri || null;
+  const isHttpThumb = typeof item.thumbnailUrl === 'string' && /^https?:\/\//i.test(item.thumbnailUrl.trim());
   const placeholderUrl = (isLocalUri(rawThumbPath) ? normalizeFileUri(rawThumbPath) : null)
     || (isLocalFile ? localSandboxPath : null)
     || instantUrl
     || signedThumbUrl
     || buildPublicStorageUrl(item.thumbnailUrl)
-    || (isLocalUri(item.thumbnailUrl) ? null : item.thumbnailUrl)
+    || (isHttpThumb ? item.thumbnailUrl : null)
     || null;
 
   // 🚀 0.0 秒首帧：Modal 打开瞬间就把占位图挂上去（不等签名 URL 返回）。
@@ -636,7 +637,7 @@ const GalleryItem = React.memo(function GalleryItem({ item, isActive, isZoomed, 
       )}
     </View>
   );
-}, (prev, next) => prev.isActive === next.isActive && prev.isZoomed === next.isZoomed);
+}, (prev, next) => prev.isActive === next.isActive && prev.isZoomed === next.isZoomed && prev.item === next.item);
 
 export default function InteractiveMediaViewer({ mediaList, initialIndex, onClose }: {
   mediaList: BubbleMessage[];
@@ -669,6 +670,10 @@ export default function InteractiveMediaViewer({ mediaList, initialIndex, onClos
   const entryScale = entryAnim.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1] });
   
   const [isZoomed, setIsZoomed] = useState(false);
+  const isZoomedRef = useRef(false);
+  useEffect(() => {
+    isZoomedRef.current = isZoomed;
+  }, [isZoomed]);
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
   
   const [isScrubbing, setIsScrubbing] = useState(false);
@@ -714,7 +719,7 @@ export default function InteractiveMediaViewer({ mediaList, initialIndex, onClos
       onMoveShouldSetPanResponderCapture: (evt, gestureState) => {
         if (isScrubbingRef.current) return false;
         if (evt.nativeEvent.touches && evt.nativeEvent.touches.length > 1) return false;
-        if (isZoomed) return false;
+        if (isZoomedRef.current) return false;
 
         const isVerticalDrag = Math.abs(gestureState.dy) > Math.abs(gestureState.dx) * 1.5;
         const triggerThreshold = Platform.OS === 'android' ? 35 : 15;

@@ -279,8 +279,8 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
       setFriends(nextFriends);
       setFriendsMap(fMap);
       setRequests(nextRequests);
-      setLatestMessages((prev) => ({ ...prev, ...latestMap }));
-      setLastMsgTimes((prev) => ({ ...prev, ...timeMap }));
+      setLatestMessages(latestMap);
+      setLastMsgTimes(timeMap);
       setUnreadCounts(nextUnread);
 
       writeChatListCache(currentUserId, {
@@ -314,25 +314,41 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
 
     return subscribeAgoraChatEvents({
       onMessagesReceived(incoming, peerAgoraId) {
-        if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
-        const latest = incoming[incoming.length - 1];
-        if (!latest) return;
+        if (!isOwnerKeyCurrent(ownerKeySnapshot) || !incoming.length) return;
+        let latest = incoming[0]!;
+        for (const m of incoming) {
+          if ((m.timestamp || 0) >= (latest.timestamp || 0)) latest = m;
+        }
         const partnerId = agoraToConvexRef.current.get(peerAgoraId) ?? peerAgoraId;
         setLatestMessages((prev) => ({ ...prev, [partnerId]: formatAgoraPreview(latest) }));
         setLastMsgTimes((prev) => ({ ...prev, [partnerId]: latest.timestamp || Date.now() }));
         if (!latest.isMe) {
           setUnreadCounts((prev) => ({
             ...prev,
-            [partnerId]: (prev[partnerId] || 0) + incoming.length,
+            [partnerId]: (prev[partnerId] || 0) + incoming.filter((m) => !m.isMe).length,
           }));
         }
       },
       onMessagesRecalled() {
         if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
-        void fetchAll();
+        void fetchAll(true);
       },
       onSelfReadConversation(targetConvexId) {
         if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
+        setUnreadCounts((prev) => ({ ...prev, [targetConvexId]: 0 }));
+      },
+      onConversationCleared(targetConvexId) {
+        if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
+        setLatestMessages((prev) => {
+          const next = { ...prev };
+          delete next[targetConvexId];
+          return next;
+        });
+        setLastMsgTimes((prev) => {
+          const next = { ...prev };
+          delete next[targetConvexId];
+          return next;
+        });
         setUnreadCounts((prev) => ({ ...prev, [targetConvexId]: 0 }));
       },
       onMessageSent(sentMsg, targetConvexId) {

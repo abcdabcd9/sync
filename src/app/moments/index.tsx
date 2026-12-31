@@ -154,7 +154,7 @@ export default function MomentsScreen() {
   const [draftImages, setDraftImages] = useState<string[]>([]);
   const [draftVis, setDraftVis] = useState<MomentVisibility>(defaultVis);
 
-  // 1. Load local cache (posts, likes, custom cover)
+  // 1. Load local cache (posts, likes, custom cover) — 切号时必须显式重置，严禁残留上一账号本地态
   useEffect(() => {
     let cancelled = false;
     Promise.all([
@@ -163,19 +163,23 @@ export default function MomentsScreen() {
       AsyncStorage.getItem(coverKey).catch(() => null),
     ]).then(([rawPosts, rawLikes, rawCover]) => {
       if (cancelled) return;
+      let nextPosts: LocalMomentPost[] = [];
       if (rawPosts) {
         try {
           const parsed = JSON.parse(rawPosts) as LocalMomentPost[];
-          if (Array.isArray(parsed)) setLocalPosts(parsed);
+          if (Array.isArray(parsed)) nextPosts = parsed;
         } catch {}
       }
+      let nextLikes: Record<string, boolean> = {};
       if (rawLikes) {
         try {
           const parsed = JSON.parse(rawLikes) as Record<string, boolean>;
-          if (parsed && typeof parsed === 'object') setLikedIds(parsed);
+          if (parsed && typeof parsed === 'object') nextLikes = parsed;
         } catch {}
       }
-      if (rawCover) setCoverUri(rawCover);
+      setLocalPosts(nextPosts);
+      setLikedIds(nextLikes);
+      setCoverUri(rawCover || null);
     });
     return () => {
       cancelled = true;

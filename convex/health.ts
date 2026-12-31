@@ -1,6 +1,6 @@
 import { ConvexError, v } from "convex/values";
 import { mutation, query } from "./_generated/server";
-import { areFriends, requireUserId } from "./lib/authGuard";
+import { areFriends, isBlockedBetween, requireUserId } from "./lib/authGuard";
 
 const ALL_CATEGORIES = [
   "water",
@@ -140,6 +140,9 @@ export const saveMyPlans = mutation({
     activeMinutesGoal: v.number(),
     sleepGoalHours: v.number(),
     waterGoalMl: v.optional(v.number()),
+    motto: v.optional(v.string()),
+    latestWeightKg: v.optional(v.string()),
+    latestHeightCm: v.optional(v.string()),
     habitsJson: v.string(),
     medsEnabled: v.boolean(),
     medPlansJson: v.string(),
@@ -160,6 +163,9 @@ export const saveMyPlans = mutation({
       await ctx.db.patch(existing._id, {
         ...args,
         waterGoalMl: args.waterGoalMl ?? existing.waterGoalMl,
+        motto: args.motto !== undefined ? args.motto : existing.motto,
+        latestWeightKg: args.latestWeightKg !== undefined ? args.latestWeightKg : existing.latestWeightKg,
+        latestHeightCm: args.latestHeightCm !== undefined ? args.latestHeightCm : existing.latestHeightCm,
         updatedAt: now,
       });
       return { ok: true };
@@ -168,6 +174,48 @@ export const saveMyPlans = mutation({
       userId: me,
       ...args,
       waterGoalMl: args.waterGoalMl ?? 2000,
+      updatedAt: now,
+    });
+    return { ok: true };
+  },
+});
+
+export const patchMyPlanPrefs = mutation({
+  args: {
+    waterGoalMl: v.optional(v.number()),
+    motto: v.optional(v.string()),
+  },
+  handler: async (ctx, { waterGoalMl, motto }) => {
+    const me = await requireUserId(ctx);
+    const existing = await ctx.db
+      .query("healthPlans")
+      .withIndex("by_user", (q) => q.eq("userId", me))
+      .unique();
+    const now = Date.now();
+    if (existing) {
+      await ctx.db.patch(existing._id, {
+        ...(waterGoalMl !== undefined ? { waterGoalMl } : {}),
+        ...(motto !== undefined ? { motto: motto.trim().slice(0, 60) } : {}),
+        updatedAt: now,
+      });
+      return { ok: true };
+    }
+    await ctx.db.insert("healthPlans", {
+      userId: me,
+      stepGoal: 10000,
+      distanceGoalKm: 5,
+      activeMinutesGoal: 45,
+      sleepGoalHours: 8,
+      waterGoalMl: waterGoalMl ?? 1800,
+      ...(motto !== undefined ? { motto: motto.trim().slice(0, 60) } : {}),
+      habitsJson: "[]",
+      medsEnabled: false,
+      medPlansJson: "[]",
+      cycleEnabled: false,
+      cycleDaysInMonth: [],
+      dietMealsEnabledJson: "{}",
+      dietNutritionGoalsJson: "{}",
+      sharedGoalsJson: "[]",
       updatedAt: now,
     });
     return { ok: true };
@@ -237,8 +285,9 @@ export const getPartnerDay = query({
   },
   handler: async (ctx, { partnerId, date }) => {
     const me = await requireUserId(ctx);
-    // 🔒 严格独立授权校验：必须为好友且对方已显式开启有效授权
+    // 🔒 严格独立授权校验：必须为好友、未拉黑且对方已显式开启有效授权
     if (!(await areFriends(ctx, me, partnerId))) return { authorized: false, record: null, allowedCategories: [] };
+    if (await isBlockedBetween(ctx, me, partnerId)) return { authorized: false, record: null, allowedCategories: [] };
     const auth = await ctx.db
       .query("healthAuthorizations")
       .withIndex("by_pair", (q) => q.eq("granterId", partnerId).eq("granteeId", me))

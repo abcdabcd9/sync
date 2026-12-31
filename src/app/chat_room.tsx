@@ -3,6 +3,7 @@ import type { ChatRoomParams } from '../types/navigation';
 import React, { useState, useEffect } from 'react';
 import { View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useQuery } from 'convex/react';
 import { useAppTheme } from '../context/ThemeContext';
 import { StatusBar } from 'expo-status-bar';
 import { api } from '../../convex/_generated/api';
@@ -41,6 +42,12 @@ export default function ChatRoomScreen() {
     Partial<ChatRoomParams> & { locLat?: string; locLng?: string; locLabel?: string }
   >();
 
+  // 实时订阅好友列表，修改备注/对方改昵称后聊天室顶部标题无需返回立即生效
+  const liveFriends = useQuery(api.friends.listFriends, targetId ? {} : 'skip');
+  const liveFriend = liveFriends?.find((f) => f.id === targetId) ?? null;
+  const liveFriendTitle =
+    liveFriend?.remark?.trim() || liveFriend?.nickname?.trim() || liveFriend?.username?.trim() || '';
+
   // 标题自我修复：路由参数无效时，按 targetId 反查 profiles 拿真实昵称
   const [fetchedTitle, setFetchedTitle] = useState<{ id: string; name: string } | null>(null);
 
@@ -75,12 +82,14 @@ export default function ChatRoomScreen() {
     return () => { cancelled = true; };
   }, [targetId, targetName]);
 
-  // 最终展示名：参数有效直接用参数，否则用异步反查结果，仍为空则用中性占位
-  const resolvedName = !isInvalidTitle(targetName)
-    ? targetName!
-    : fetchedTitle && fetchedTitle.id === targetId
-      ? fetchedTitle.name
-      : '';
+  // 最终展示名：实时好友备注/昵称优先，其次参数与异步反查，仍为空则用中性占位
+  const resolvedName = liveFriendTitle
+    ? liveFriendTitle
+    : !isInvalidTitle(targetName)
+      ? targetName!
+      : fetchedTitle && fetchedTitle.id === targetId
+        ? fetchedTitle.name
+        : '';
   const displayName = resolvedName || '好友';
 
   return (

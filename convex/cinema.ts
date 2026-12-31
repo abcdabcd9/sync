@@ -1,9 +1,20 @@
-import { v } from "convex/values";
-import { mutation, query } from "./_generated/server";
-import { requireUserId } from "./lib/authGuard";
+import { ConvexError, v } from "convex/values";
+import type { Doc, Id } from "./_generated/dataModel";
+import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { areFriends, isBlockedBetween, requireUserId } from "./lib/authGuard";
 
 const MEMBER_ONLINE_TTL_MS = 35_000;
 const MAX_DANMAKU_RETURN = 100;
+
+async function canAccessRoom(
+  ctx: QueryCtx | MutationCtx,
+  me: Id<"users">,
+  room: Doc<"cinemaRooms">,
+): Promise<boolean> {
+  if (room.hostUserId === me) return true;
+  if (await isBlockedBetween(ctx, me, room.hostUserId)) return false;
+  return await areFriends(ctx, me, room.hostUserId);
+}
 
 export const joinOrCreateRoom = mutation({
   args: {
@@ -30,27 +41,31 @@ export const joinOrCreateRoom = mutation({
         updatedAt: now,
       });
       room = await ctx.db.get(id);
-    } else if (room.endedAt && now - room.endedAt > 5_000) {
-      // 复用已结束的房间号开启新一轮放映：自动清除旧结束标记，确保新场次可正常同步
-      await ctx.db.patch(room._id, {
-        hostUserId: me,
-        endedAt: undefined,
-        isPlaying: false,
-        positionSec: 0,
-        lastAction: "INIT",
-        lastActorId: me,
-        stateSeq: 0,
-        updatedAt: now,
-      });
-      room = await ctx.db.get(room._id);
+    } else {
+      if (!(await canAccessRoom(ctx, me, room))) {
+        throw new ConvexError({ code: "FORBIDDEN", message: "仅房主与好友可加入该放映厅" });
+      }
+      if (room.endedAt && room.hostUserId === me && now - room.endedAt > 5_000) {
+        // 房主复用已结束的房间号开启新一轮放映：自动清除旧结束标记
+        await ctx.db.patch(room._id, {
+          endedAt: undefined,
+          isPlaying: false,
+          positionSec: 0,
+          lastAction: "INIT",
+          lastActorId: me,
+          stateSeq: 0,
+          updatedAt: now,
+        });
+        room = await ctx.db.get(room._id);
+      }
     }
     const existingMember = await ctx.db
       .query("cinemaMembers")
       .withIndex("by_room_device", (q) => q.eq("roomId", roomId).eq("deviceId", deviceId))
-      .unique();
-    if (existingMember) {
-      await ctx.db.patch(existingMember._id, { userId: me, lastSeenAt: now });
-    } else {
+      .first();
+    if (existingMember && existingMember.userId === me) {
+      await ctx.db.patch(existingMember._id, { lastSeenAt: now });
+    } else if (!existingMember) {
       await ctx.db.insert("cinemaMembers", { roomId, userId: me, deviceId, lastSeenAt: now });
     }
     return room;
@@ -127,6 +142,16 @@ export const updateRoomState = mutation({
             ? false
             : (room?.isPlaying ?? false);
 
+    if (room) {
+      if (!(await canAccessRoom(ctx, me, room))) {
+        throw new ConvexError({ code: "FORBIDDEN", message: "无权操作该放映厅" });
+      }
+      if (room.endedAt && room.hostUserId !== me) {
+        return { ok: false, stateSeq: room.stateSeq, serverNow: now };
+      }
+    }
+
+    const nextSeq = room ? room.stateSeq + 1 : 1;
     if (!room) {
       await ctx.db.insert("cinemaRooms", {
         roomId: args.roomId,
@@ -147,7 +172,6 @@ export const updateRoomState = mutation({
       return { ok: true, stateSeq: 1, serverNow: now };
     }
 
-    const nextSeq = room.stateSeq + 1;
     await ctx.db.patch(room._id, {
       ...(args.mediaUrl !== undefined ? { mediaUrl: args.mediaUrl } : {}),
       ...(args.pageUrl !== undefined ? { pageUrl: args.pageUrl } : {}),
@@ -159,7 +183,7 @@ export const updateRoomState = mutation({
       lastActorId: me,
       ...(args.senderDeviceId !== undefined ? { lastActorDeviceId: args.senderDeviceId } : {}),
       stateSeq: nextSeq,
-      endedAt: undefined,
+      ...(room.hostUserId === me ? { endedAt: undefined } : {}),
       updatedAt: now,
     });
     return { ok: true, stateSeq: nextSeq, serverNow: now };
@@ -191,8 +215,14 @@ export const getRoomSnapshot = query({
   handler: async (ctx, { roomId }) => {
     const me = await requireUserId(ctx);
     const now = Date.now();
-    const [room, rawMembers, rawDanmaku] = await Promise.all([
-      ctx.db.query("cinemaRooms").withIndex("by_roomId", (q) => q.eq("roomId", roomId)).unique(),
+    const room = await ctx.db
+      .query("cinemaRooms")
+      .withIndex("by_roomId", (q) => q.eq("roomId", roomId))
+      .unique();
+    if (!room || !(await canAccessRoom(ctx, me, room))) {
+      return { room: null, members: [], danmaku: [], serverNow: now };
+    }
+    const [rawMembers, rawDanmaku] = await Promise.all([
       ctx.db.query("cinemaMembers").withIndex("by_room", (q) => q.eq("roomId", roomId)).collect(),
       ctx.db
         .query("cinemaDanmaku")
@@ -242,6 +272,13 @@ export const sendDanmaku = mutation({
   },
   handler: async (ctx, { roomId, senderDeviceId, text, color }) => {
     const me = await requireUserId(ctx);
+    const room = await ctx.db
+      .query("cinemaRooms")
+      .withIndex("by_roomId", (q) => q.eq("roomId", roomId))
+      .unique();
+    if (!room || !(await canAccessRoom(ctx, me, room))) {
+      throw new ConvexError({ code: "FORBIDDEN", message: "无权向该放映厅发送弹幕" });
+    }
     const clean = text.trim().slice(0, 120);
     if (!clean) return { ok: false };
     await ctx.db.insert("cinemaDanmaku", {

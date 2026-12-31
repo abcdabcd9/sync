@@ -25,8 +25,24 @@ function inferExtFromMime(mimeType: string, uri: string): string {
 
 function normalizeUploadUri(rawUri: string): string {
   const trimmed = rawUri.trim();
+  if (/^file:\/(?!\/\/)/i.test(trimmed)) {
+    return `file:///${trimmed.replace(/^file:\/*/i, '')}`;
+  }
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return trimmed;
-  return `file://${trimmed}`;
+  return `file://${trimmed.startsWith('/') ? '' : '/'}${trimmed}`;
+}
+
+async function readLocalBlobChecked(localUri: string): Promise<Blob> {
+  const safeUri = normalizeUploadUri(localUri);
+  const localResp = await fetch(safeUri);
+  if (!localResp.ok) {
+    throw new Error(`无法读取本地文件 (${localResp.status})`);
+  }
+  const blob = await localResp.blob();
+  if (!blob || blob.size === 0) {
+    throw new Error('本地文件为空');
+  }
+  return blob;
 }
 
 /**
@@ -40,10 +56,8 @@ export async function uploadLocalUriToConvex(
   if (!convexClient) {
     throw new Error('Convex 客户端未配置');
   }
-  const safeUri = normalizeUploadUri(localUri);
+  const blob = await readLocalBlobChecked(localUri);
   const uploadUrl = await convexClient.mutation(api.storage.generateUploadUrl, {});
-  const localResp = await fetch(safeUri);
-  const blob = await localResp.blob();
 
   const uploadResp = await fetch(uploadUrl, {
     method: 'POST',
@@ -80,14 +94,13 @@ export async function uploadLocalUriToR2OrConvex(
   }
   try {
     const safeUri = normalizeUploadUri(localUri);
+    const blob = await readLocalBlobChecked(safeUri);
     const ext = inferExtFromMime(mimeType, safeUri);
     const { r2Key, uploadUrl, readUrl } = await convexClient.action(api.r2.createUploadUrl, {
       scope,
       mimeType,
       ext,
     });
-    const localResp = await fetch(safeUri);
-    const blob = await localResp.blob();
     const putResp = await fetch(uploadUrl, {
       method: 'PUT',
       headers: { 'Content-Type': mimeType || blob.type || 'application/octet-stream' },

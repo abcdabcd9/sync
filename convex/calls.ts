@@ -1,8 +1,35 @@
 import { ConvexError, v } from "convex/values";
-import { mutation, query } from "./_generated/server";
-import { areFriends, requireUserId } from "./lib/authGuard";
+import { internal } from "./_generated/api";
+import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { areFriends, isBlockedBetween, requireUserId } from "./lib/authGuard";
 
 const RINGING_TTL_MS = 45_000;
+
+export const expireRingingCall = internalMutation({
+  args: { callId: v.id("callSignals") },
+  handler: async (ctx, { callId }) => {
+    const call = await ctx.db.get(callId);
+    if (call && call.status === "ringing") {
+      await ctx.db.patch(callId, { status: "ended", updatedAt: Date.now() });
+    }
+  },
+});
+
+export const internalCanJoinChannel = internalQuery({
+  args: {
+    userId: v.id("users"),
+    channelName: v.string(),
+  },
+  handler: async (ctx, { userId, channelName }) => {
+    const call = await ctx.db
+      .query("callSignals")
+      .withIndex("by_channel", (q) => q.eq("channelName", channelName))
+      .first();
+    if (!call) return false;
+    if (call.callerId !== userId && call.calleeId !== userId) return false;
+    return call.status === "ringing" || call.status === "accepted";
+  },
+});
 
 export const startCall = mutation({
   args: {
@@ -16,6 +43,9 @@ export const startCall = mutation({
     }
     if (!(await areFriends(ctx, me, calleeId))) {
       throw new ConvexError({ code: "FORBIDDEN", message: "仅可向好友发起通话" });
+    }
+    if (await isBlockedBetween(ctx, me, calleeId)) {
+      throw new ConvexError({ code: "BLOCKED", message: "无法向对方发起通话" });
     }
     const now = Date.now();
     // 清理旧的未应答振铃
@@ -38,6 +68,8 @@ export const startCall = mutation({
       createdAt: now,
       updatedAt: now,
     });
+    // 45s 无人接听自动结束，保证响应式查询及时收起振铃界面
+    await ctx.scheduler.runAfter(RINGING_TTL_MS, internal.calls.expireRingingCall, { callId });
     return { callId, channelName };
   },
 });
@@ -58,6 +90,18 @@ export const updateCallStatus = mutation({
     if (!call) return { ok: false };
     if (call.callerId !== me && call.calleeId !== me) {
       throw new ConvexError({ code: "FORBIDDEN", message: "无权操作该通话" });
+    }
+    // 已终结的通话不可逆转回振铃/接通态
+    if (call.status === "ended" || call.status === "declined" || call.status === "cancelled") {
+      return { ok: true };
+    }
+    if (status === "accepted" || status === "declined") {
+      if (call.calleeId !== me || call.status !== "ringing") {
+        throw new ConvexError({ code: "INVALID_TRANSITION", message: "仅被叫方可在振铃阶段接听或拒绝" });
+      }
+    }
+    if (status === "cancelled" && call.callerId !== me) {
+      throw new ConvexError({ code: "INVALID_TRANSITION", message: "仅主叫方可取消呼叫" });
     }
     await ctx.db.patch(callId, { status, updatedAt: Date.now() });
     return { ok: true };

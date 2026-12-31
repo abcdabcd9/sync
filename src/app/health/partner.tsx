@@ -67,28 +67,29 @@ export default function PartnerHealthDetailScreen() {
   const geo = getHealthLayoutGeometry(layout, width);
   const horizontalInset = Math.max(geo.inset, insets.left + 12, insets.right + 12);
 
-  const { maxWater, partnerData, partnerId } = useHealthData()!;
+  const { maxWater, partnerId } = useHealthData()!;
   const todayKey = getLocalDateKey();
   const partnerRemote = useQuery(
     api.health.getPartnerDay,
     partnerId ? { partnerId: partnerId as Id<'users'>, date: todayKey } : 'skip',
   );
   const allowedSet = new Set(partnerRemote?.allowedCategories ?? []);
-  const remoteRec = partnerRemote?.authorized ? partnerRemote.record : null;
+  const isAuthorized = Boolean(partnerId && partnerRemote?.authorized);
+  const remoteRec = isAuthorized ? partnerRemote?.record ?? null : null;
 
   const safeMaxWater = Math.max(1, remoteRec?.waterGoalMl || maxWater || 2000);
-  const waterAllowed = partnerRemote ? allowedSet.has('water') : true;
-  const dietAllowed = partnerRemote ? allowedSet.has('diet') : true;
-  const sleepAllowed = Boolean(partnerRemote?.authorized && allowedSet.has('sleep'));
-  const activityAllowed = Boolean(partnerRemote?.authorized && allowedSet.has('activity'));
+  const waterAllowed = isAuthorized && allowedSet.has('water');
+  const dietAllowed = isAuthorized && allowedSet.has('diet');
+  const sleepAllowed = isAuthorized && allowedSet.has('sleep');
+  const activityAllowed = isAuthorized && allowedSet.has('activity');
 
-  const partnerWater = remoteRec ? remoteRec.waterMl : (partnerData?.waterAmount ?? 0);
-  const partnerMealsDone = remoteRec
+  const partnerWater = waterAllowed ? (remoteRec?.waterMl ?? 0) : 0;
+  const partnerMealsDone = dietAllowed && remoteRec
     ? [remoteRec.meals.breakfast, remoteRec.meals.lunch, remoteRec.meals.dinner].filter(Boolean).length
-    : MEALS.filter((m) => Boolean((partnerData?.mealsStatus || {})[m])).length;
-  const partnerSleepHours = remoteRec?.sleepHours ?? 0;
-  const partnerSleepMinutes = remoteRec?.sleepMinutes ?? 0;
-  const partnerSteps = remoteRec?.steps ?? 0;
+    : 0;
+  const partnerSleepHours = sleepAllowed ? (remoteRec?.sleepHours ?? 0) : 0;
+  const partnerSleepMinutes = sleepAllowed ? (remoteRec?.sleepMinutes ?? 0) : 0;
+  const partnerSteps = activityAllowed ? (remoteRec?.steps ?? 0) : 0;
 
   const sleepColor = isDark ? '#8e8cf0' : '#5856d6';
   const sleepSoft = isDark ? 'rgba(142,140,240,0.22)' : 'rgba(88,86,214,0.16)';

@@ -194,6 +194,7 @@ export interface SignedMediaUrlResult {
 }
 
 interface SignedMediaState {
+  path: string | null;
   url: string | null;
   ownerId: string | null;
   epoch: number;
@@ -219,9 +220,10 @@ export function useSignedMediaUrl(
   }, []);
 
   const [state, setState] = useState<SignedMediaState>(() => {
-    if (isAbsolute || isLocal) return { url: value!.trim(), ownerId: renderOwnerId, epoch: renderEpoch };
-    if (!path) return { url: null, ownerId: renderOwnerId, epoch: renderEpoch };
+    if (isAbsolute || isLocal) return { path, url: value!.trim(), ownerId: renderOwnerId, epoch: renderEpoch };
+    if (!path) return { path: null, url: null, ownerId: renderOwnerId, epoch: renderEpoch };
     return {
+      path,
       url: cacheGet(buildCacheKey(renderOwnerId, path)),
       ownerId: renderOwnerId,
       epoch: renderEpoch,
@@ -240,7 +242,7 @@ export function useSignedMediaUrl(
       .then((signed) => {
         if (!isIdentityStillValid(startOwnerId, startEpoch)) return;
         if (!cancelled && signed) {
-          setState({ url: signed, ownerId: startOwnerId, epoch: startEpoch });
+          setState({ path, url: signed, ownerId: startOwnerId, epoch: startEpoch });
         }
       })
       .catch((error: unknown) => {
@@ -255,10 +257,14 @@ export function useSignedMediaUrl(
   if (isAbsolute || isLocal) {
     return { url: value!.trim(), loading: false };
   }
-  const stateValid = state.ownerId === renderOwnerId && state.epoch === renderEpoch;
+  if (!path) {
+    return { url: null, loading: false };
+  }
+  const stateValid =
+    state.path === path && state.ownerId === renderOwnerId && state.epoch === renderEpoch;
   const resolved =
     (stateValid ? state.url : null) ??
-    (path ? cacheGet(buildCacheKey(renderOwnerId, path)) : null);
+    cacheGet(buildCacheKey(renderOwnerId, path));
 
   return { url: resolved, loading: !resolved };
 }

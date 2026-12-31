@@ -128,9 +128,15 @@ export default function ChatCallOverlay({
     }
   }, []);
 
-  // 打开通话界面时初始化状态 & 呼出建房
+  // 打开通话界面时初始化状态 & 呼出建房（关闭或新一通外呼前必须重置 activeCallId，防止残留上次已结束信令导致秒挂）
   useEffect(() => {
-    if (!visible) return undefined;
+    if (!visible) {
+      activeCallIdRef.current = null;
+      const clearTimer = setTimeout(() => {
+        setActiveCallId(null);
+      }, 0);
+      return () => clearTimeout(clearTimer);
+    }
     let cancelled = false;
 
     const initTimer = setTimeout(() => {
@@ -145,6 +151,10 @@ export default function ChatCallOverlay({
       setMinimized(false);
       setRemoteUid(null);
       setRtcJoined(false);
+      if (direction === 'outgoing') {
+        activeCallIdRef.current = null;
+        setActiveCallId(null);
+      }
     }, 0);
 
     if (direction === 'incoming' && incomingCallId) {
@@ -185,6 +195,15 @@ export default function ChatCallOverlay({
       cancelled = true;
       clearTimeout(initTimer);
       void leaveAgoraRtcCall();
+      const cid = activeCallIdRef.current;
+      if (cid && convexClient && (phaseRef.current === 'calling' || phaseRef.current === 'connected')) {
+        convexClient
+          .mutation(api.calls.updateCallStatus, {
+            callId: cid,
+            status: phaseRef.current === 'connected' ? 'ended' : 'cancelled',
+          })
+          .catch(() => {});
+      }
     };
   }, [visible, initialKind, direction, peerId, incomingCallId, enterRtcChannel]);
 

@@ -2,36 +2,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-/**
- * ⭐ 聊天收藏（本地持久化）
- *
- * 为什么不用数据库：messages 表没有「收藏」字段，加列属于数据层变更。
- * 这里用 AsyncStorage 按「用户 ID」隔离存储，切换账号互不干扰。
- *
- * 存储结构（单个 key，避免多次读写）：
- *   [
- *     {
- *       id: 'fav_1699999999_123',   // 收藏项自身 ID
- *       msgId: 'uuid',              // 原消息 ID（用于去重）
- *       type: 'text' | 'image' | 'video' | 'audio',
- *       text: '...',                // 文本内容（媒体消息为空）
- *       mediaUrl: 'path',           // 媒体相对路径（文本消息为 null）
- *       thumbnailUrl: 'path',
- *       duration: 0,
- *       peerId: 'friendId',         // 来自哪个会话
- *       peerName: '好友昵称',
- *       isMe: false,
- *       timestamp: 1699999999000,   // 原消息时间
- *       savedAt: 1699999999000,     // 收藏时间
- *     },
- *   ]
- *
- * ⚠️ 与 useChatPrefs 相同的「派生 loaded」模式：
- *    绝不在 effect 里同步 setState，避免 react-hooks/set-state-in-effect。
- */
 const KEY_PREFIX = 'sync_chat_favorites_v1_';
 
-/** 收藏项（落盘结构） */
 export interface FavoriteItem {
   id: string;
   msgId: string | null;
@@ -47,7 +19,6 @@ export interface FavoriteItem {
   savedAt: number;
 }
 
-/** 收藏来源消息（来自 MessageBubble 的 actionMessage，字段可能缺失） */
 export interface FavoriteSourceMessage {
   id?: string | null;
   type?: string | null;
@@ -76,8 +47,6 @@ export interface ChatFavoritesApi {
   clearFavorites: () => void;
 }
 
-// ⚠️ 与迁移前 JS 严格一致：入参为任意 unknown（可能来自 JSON.parse 的脏数据），
-//    逐字段做 typeof / 真值校验后再归一，不做任何额外的运行时分支。
 const normalizeItem = (raw: unknown): FavoriteItem | null => {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
@@ -105,127 +74,157 @@ const normalize = (raw: unknown): FavoriteItem[] => {
 
 const makeId = (): string => `fav_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
 
-/** 收藏 Hook 的 user 入参（仅需 id） */
+// ── 全局共享响应式 Store：同步计算返回值（修复 React 19 setState 批处理返回恒 false/空数组）+ 跨页实时同步 ──
+interface FavBucket {
+  loaded: boolean;
+  items: FavoriteItem[];
+  loadingPromise: Promise<void> | null;
+  listeners: Set<() => void>;
+}
+
+const favBuckets = new Map<string, FavBucket>();
+
+function getFavBucket(storageKey: string): FavBucket {
+  let b = favBuckets.get(storageKey);
+  if (!b) {
+    b = { loaded: false, items: [], loadingPromise: null, listeners: new Set() };
+    favBuckets.set(storageKey, b);
+  }
+  return b;
+}
+
+function notifyFavBucket(b: FavBucket) {
+  for (const fn of b.listeners) {
+    try {
+      fn();
+    } catch {}
+  }
+}
+
+function hydrateFavBucket(storageKey: string): Promise<void> {
+  const b = getFavBucket(storageKey);
+  if (b.loaded) return Promise.resolve();
+  if (b.loadingPromise) return b.loadingPromise;
+  b.loadingPromise = (async () => {
+    try {
+      const raw = await AsyncStorage.getItem(storageKey);
+      if (!b.loaded) {
+        b.items = raw ? normalize(JSON.parse(raw)) : [];
+      }
+    } catch {
+      if (!b.loaded) b.items = [];
+    } finally {
+      b.loaded = true;
+      b.loadingPromise = null;
+      notifyFavBucket(b);
+    }
+  })();
+  return b.loadingPromise;
+}
+
+function commitFavBucket(storageKey: string, next: FavoriteItem[]): void {
+  const b = getFavBucket(storageKey);
+  b.items = next;
+  b.loaded = true;
+  notifyFavBucket(b);
+  AsyncStorage.setItem(storageKey, JSON.stringify(next)).catch(() => {});
+}
+
 export interface ChatFavoritesUser {
   id?: string | null;
 }
 
 export function useChatFavorites(user: ChatFavoritesUser | null | undefined): ChatFavoritesApi {
   const storageKey = user?.id ? `${KEY_PREFIX}${user.id}` : null;
-  // 记录「当前列表属于哪个 storageKey」，用于派生 loaded
-  const [state, setState] = useState<{ key: string | null; items: FavoriteItem[] }>({ key: null, items: [] });
+  const [, setTick] = useState(0);
 
-  // 读取：user 变化时重新加载（异步回调里 setState 是允许的）
   useEffect(() => {
-    let cancelled = false;
-    if (!storageKey) return () => { cancelled = true; };
-    (async () => {
-      let next: FavoriteItem[] = [];
-      try {
-        const raw = await AsyncStorage.getItem(storageKey);
-        next = raw ? normalize(JSON.parse(raw)) : [];
-      } catch {
-        next = [];
-      }
-      if (!cancelled) setState({ key: storageKey, items: next });
-    })();
-    return () => { cancelled = true; };
+    if (!storageKey) return undefined;
+    const b = getFavBucket(storageKey);
+    const onChange = () => setTick((t) => t + 1);
+    b.listeners.add(onChange);
+    if (!b.loaded) {
+      void hydrateFavBucket(storageKey);
+    }
+    return () => {
+      b.listeners.delete(onChange);
+    };
   }, [storageKey]);
 
-  const loaded = storageKey ? state.key === storageKey : true;
+  const bucket = storageKey ? getFavBucket(storageKey) : null;
+  const loaded = bucket ? bucket.loaded : true;
+  const rawBucketItems = bucket && bucket.loaded ? bucket.items : null;
+  const items = useMemo(() => rawBucketItems ?? [], [rawBucketItems]);
 
-  // 统一的「基于当前列表计算下一版并落盘」工具
-  const update = useCallback(
-    (compute: (base: FavoriteItem[]) => FavoriteItem[]) => {
-      if (!storageKey) return;
-      setState((prev) => {
-        const base = prev.key === storageKey ? prev.items : [];
-        const next = compute(base);
-        if (next === base) return prev;
-        AsyncStorage.setItem(storageKey, JSON.stringify(next)).catch(() => {});
-        return { key: storageKey, items: next };
-      });
-    },
-    [storageKey]
-  );
-
-  /**
-   * 收藏一条消息
-   * @returns true = 新收藏，false = 已存在（重复收藏）
-   */
   const addFavorite = useCallback(
     (msg: FavoriteSourceMessage | null | undefined, meta: FavoriteMeta = {}): boolean => {
-      if (!msg || !msg.id) return false;
-      let added = false;
-      update((prev) => {
-        // 同一条消息只收藏一次
-        if (prev.some((it) => it.msgId === msg.id)) return prev;
-        added = true;
-        const entry = normalizeItem({
-          id: makeId(),
-          msgId: msg.id,
-          type: msg.type || 'text',
-          text: msg.text || '',
-          mediaUrl: msg.mediaUrl || null,
-          thumbnailUrl: msg.thumbnailUrl || null,
-          duration: msg.duration || 0,
-          peerId: meta.peerId || null,
-          peerName: meta.peerName || '',
-          isMe: !!msg.isMe,
-          timestamp: msg.timestamp || Date.now(),
-          savedAt: Date.now(),
-        }) as FavoriteItem;
-        return [entry, ...prev];
-      });
-      return added;
+      if (!storageKey || !msg || !msg.id) return false;
+      const b = getFavBucket(storageKey);
+      if (b.items.some((it) => it.msgId === msg.id)) return false;
+      const entry = normalizeItem({
+        id: makeId(),
+        msgId: msg.id,
+        type: msg.type || 'text',
+        text: msg.text || '',
+        mediaUrl: msg.mediaUrl || null,
+        thumbnailUrl: msg.thumbnailUrl || null,
+        duration: msg.duration || 0,
+        peerId: meta.peerId || null,
+        peerName: meta.peerName || '',
+        isMe: !!msg.isMe,
+        timestamp: msg.timestamp || Date.now(),
+        savedAt: Date.now(),
+      }) as FavoriteItem;
+      commitFavBucket(storageKey, [entry, ...b.items]);
+      return true;
     },
-    [update]
+    [storageKey],
   );
 
   const removeFavorite = useCallback(
     (favId: string | null | undefined) => {
-      if (!favId) return;
-      update((prev) => (prev.some((it) => it.id === favId) ? prev.filter((it) => it.id !== favId) : prev));
+      if (!storageKey || !favId) return;
+      const b = getFavBucket(storageKey);
+      if (!b.items.some((it) => it.id === favId)) return;
+      commitFavBucket(storageKey, b.items.filter((it) => it.id !== favId));
     },
-    [update]
+    [storageKey],
   );
 
   const removeMany = useCallback(
     (favIds: readonly string[]): FavoriteItem[] => {
-      if (!favIds.length) return [];
+      if (!storageKey || !favIds.length) return [];
+      const b = getFavBucket(storageKey);
       const idSet = new Set(favIds);
-      let removed: FavoriteItem[] = [];
-      update((prev) => {
-        removed = prev.filter((it) => idSet.has(it.id));
-        if (removed.length === 0) return prev;
-        return prev.filter((it) => !idSet.has(it.id));
-      });
+      const removed = b.items.filter((it) => idSet.has(it.id));
+      if (removed.length === 0) return [];
+      commitFavBucket(storageKey, b.items.filter((it) => !idSet.has(it.id)));
       return removed;
     },
-    [update]
+    [storageKey],
   );
 
   const restoreFavorites = useCallback(
     (restored: readonly FavoriteItem[]) => {
-      if (!restored.length) return;
-      update((prev) => {
-        const existingIds = new Set(prev.map((it) => it.id));
-        const fresh = restored.filter((it) => !existingIds.has(it.id));
-        if (fresh.length === 0) return prev;
-        return [...fresh, ...prev].sort((a, b) => b.savedAt - a.savedAt);
-      });
+      if (!storageKey || !restored.length) return;
+      const b = getFavBucket(storageKey);
+      const existingIds = new Set(b.items.map((it) => it.id));
+      const fresh = restored.filter((it) => !existingIds.has(it.id));
+      if (fresh.length === 0) return;
+      commitFavBucket(storageKey, [...fresh, ...b.items].sort((a, bItem) => bItem.savedAt - a.savedAt));
     },
-    [update]
+    [storageKey],
   );
 
   const clearFavorites = useCallback(() => {
-    update((prev) => (prev.length === 0 ? prev : []));
-  }, [update]);
+    if (!storageKey) return;
+    const b = getFavBucket(storageKey);
+    if (b.items.length === 0) return;
+    commitFavBucket(storageKey, []);
+  }, [storageKey]);
 
-  const api = useMemo<ChatFavoritesApi>(() => {
-    // 未加载完成时对外暴露空列表，避免闪现上一个账号的收藏
-    const items = loaded ? state.items : [];
-    return {
+  return useMemo<ChatFavoritesApi>(
+    () => ({
       loaded,
       items,
       count: items.length,
@@ -235,10 +234,9 @@ export function useChatFavorites(user: ChatFavoritesUser | null | undefined): Ch
       removeMany,
       restoreFavorites,
       clearFavorites,
-    };
-  }, [loaded, state.items, addFavorite, removeFavorite, removeMany, restoreFavorites, clearFavorites]);
-
-  return api;
+    }),
+    [loaded, items, addFavorite, removeFavorite, removeMany, restoreFavorites, clearFavorites],
+  );
 }
 
 export default useChatFavorites;

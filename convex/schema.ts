@@ -111,7 +111,7 @@ export default defineSchema({
   })
     .index("by_user_date", ["userId", "date"]),
 
-  // 7. 健康中心 V2 长期计划与目标（习惯列表、用药计划、经期配置、共同目标）
+  // 7. 健康中心 V2 长期计划与目标（习惯列表、用药计划、经期配置、共同目标、寄语与最新身高体重）
   healthPlans: defineTable({
     userId: v.id("users"),
     stepGoal: v.number(),
@@ -119,6 +119,9 @@ export default defineSchema({
     activeMinutesGoal: v.number(),
     sleepGoalHours: v.number(),
     waterGoalMl: v.number(),
+    motto: v.optional(v.string()),
+    latestWeightKg: v.optional(v.string()),
+    latestHeightCm: v.optional(v.string()),
     habitsJson: v.string(),
     medsEnabled: v.boolean(),
     medPlansJson: v.string(),
@@ -276,6 +279,8 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_pair_created", ["pairKey", "createdAt"])
+    .index("by_pair_clientMsgId", ["pairKey", "clientMsgId"])
+    .index("by_pair_receiver_read", ["pairKey", "receiverId", "isRead"])
     .index("by_receiver_read", ["receiverId", "isRead"])
     .index("by_sender_created", ["senderId", "createdAt"])
     .index("by_receiver_created", ["receiverId", "createdAt"])

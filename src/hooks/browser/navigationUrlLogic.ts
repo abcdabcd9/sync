@@ -76,7 +76,8 @@ export const resolveSubmitTarget = (inputUrl: string): SubmitTarget => {
     target = target.replace(HTTP_PREFIX_REGEX, 'https://');
   }
 
-  if (DIRECT_VIDEO_REGEX.test(target)) {
+  // 仅当带合法 https:// 协议时才识别为直链视频，避免无协议文本/搜索词（如 test.mp4）被误当作本地路径投屏
+  if (HTTPS_PREFIX_REGEX.test(target) && DIRECT_VIDEO_REGEX.test(target)) {
     return { kind: 'video', url: target };
   }
 

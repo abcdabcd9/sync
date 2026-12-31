@@ -64,12 +64,18 @@ export default function CinemaInviteFriends({
 
     setSendingId(friend.id);
     try {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      await Clipboard.setStringAsync(validRoomId).catch(() => {});
-      await sendAgoraChatMessage(user.id, friend.id, {
+      const res = await sendAgoraChatMessage(user.id, friend.id, {
         type: 'cinema_invite',
         text: validRoomId,
       });
+      if (!res.ok) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        Alert.alert('邀请发送失败', res.error || '请检查网络后重试');
+        return;
+      }
+
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      await Clipboard.setStringAsync(validRoomId).catch(() => {});
 
       void sendPushNotification(friend.id, '', '邀请你加入同步放映室，快来！', {
         type: 'chat',

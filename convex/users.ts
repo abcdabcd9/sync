@@ -1,6 +1,7 @@
 import { ConvexError, v } from "convex/values";
+import { components } from "./_generated/api";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
-import { areFriends, requireUserId } from "./lib/authGuard";
+import { areFriends, isBlockedBetween, requireUserId } from "./lib/authGuard";
 
 const SYNC_ID_COOLDOWN_MS = 365 * 24 * 60 * 60 * 1000;
 
@@ -138,8 +139,24 @@ export const updateProfile = mutation({
     if (args.username !== undefined) patch.username = args.username.trim().slice(0, 64);
     if (args.email !== undefined) patch.email = args.email.trim().toLowerCase();
     if (args.bio !== undefined) patch.bio = args.bio.trim().slice(0, 160);
-    if (args.avatarStorageId !== undefined) patch.avatarStorageId = args.avatarStorageId;
+    if (args.avatarStorageId !== undefined) {
+      const meta = await ctx.db
+        .query("mediaObjects")
+        .withIndex("by_storage", (q) => q.eq("storageId", args.avatarStorageId!))
+        .first();
+      if (!meta || meta.ownerId !== userId) {
+        throw new ConvexError({ code: "FORBIDDEN", message: "无权绑定该头像文件" });
+      }
+      patch.avatarStorageId = args.avatarStorageId;
+    }
     if (args.coverStorageId !== undefined) {
+      const meta = await ctx.db
+        .query("mediaObjects")
+        .withIndex("by_storage", (q) => q.eq("storageId", args.coverStorageId!))
+        .first();
+      if (!meta || meta.ownerId !== userId) {
+        throw new ConvexError({ code: "FORBIDDEN", message: "无权绑定该封面文件" });
+      }
       patch.coverStorageId = args.coverStorageId;
       patch.coverUrl = undefined;
     } else if (args.clearCover) {
@@ -233,6 +250,9 @@ export const getInternalPushContext = internalQuery({
       ctx.db.get(targetUserId),
     ]);
     if (!sender || !target) return { allowed: false as const, reason: "NOT_FOUND" as const };
+    if (senderId !== targetUserId && (await isBlockedBetween(ctx, senderId, targetUserId))) {
+      return { allowed: false as const, reason: "FORBIDDEN" as const };
+    }
     const related =
       senderId === targetUserId ||
       sender.partnerId === targetUserId ||
@@ -305,6 +325,28 @@ export const deleteMyAccount = mutation({
       }
       await ctx.db.delete(mr._id);
     }
+    if (me?.avatarStorageId) {
+      try { await ctx.storage.delete(me.avatarStorageId); } catch {}
+    }
+    if (me?.coverStorageId) {
+      try { await ctx.storage.delete(me.coverStorageId); } catch {}
+    }
+    // 清理 @convex-dev/auth 用户名占位与全部会话（防止原邮箱永久锁死与旧会话残留）
+    try {
+      await ctx.runMutation(components.authUsername.public.deleteUsername, {
+        userId: String(userId),
+      });
+    } catch {}
+    try {
+      const sessions = await ctx.runQuery(components.auth.public.listSessions, {
+        userId: String(userId),
+      });
+      if (sessions.length > 0) {
+        await ctx.runMutation(components.auth.public.revokeSessions, {
+          sessionIds: sessions.map((s) => s.sessionId),
+        });
+      }
+    } catch {}
     await ctx.db.delete(userId);
     return { ok: true };
   },

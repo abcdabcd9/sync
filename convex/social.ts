@@ -1,8 +1,34 @@
 import { ConvexError, v } from "convex/values";
-import { mutation, query } from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
+import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { areFriends, isBlockedBetween, requireUserId } from "./lib/authGuard";
 
 // ──────────────────── 朋友圈 ────────────────────
+
+async function canViewMoment(
+  ctx: QueryCtx | MutationCtx,
+  me: Id<"users">,
+  moment: Doc<"moments">,
+  author: Doc<"users"> | null,
+): Promise<boolean> {
+  if (moment.authorId === me) return true;
+  if (moment.visibility === "self") return false;
+  if (await isBlockedBetween(ctx, me, moment.authorId)) return false;
+  if (moment.visibility === "partner" && author?.partnerId !== me) return false;
+  if (moment.visibility === "friends" && !(await areFriends(ctx, me, moment.authorId))) return false;
+  const [authorMeta, myMeta] = await Promise.all([
+    ctx.db
+      .query("friendMeta")
+      .withIndex("by_owner_friend", (q) => q.eq("ownerId", moment.authorId).eq("friendId", me))
+      .unique(),
+    ctx.db
+      .query("friendMeta")
+      .withIndex("by_owner_friend", (q) => q.eq("ownerId", me).eq("friendId", moment.authorId))
+      .unique(),
+  ]);
+  if (authorMeta?.hideMyMoments || myMeta?.hideTheirMoments) return false;
+  return true;
+}
 
 export const listMoments = query({
   args: { authorId: v.optional(v.id("users")), limit: v.optional(v.number()) },
@@ -15,35 +41,21 @@ export const listMoments = query({
           .withIndex("by_author_time", (q) => q.eq("authorId", authorId))
           .order("desc")
           .take(cap)
-      : await ctx.db.query("moments").withIndex("by_time").order("desc").take(cap * 2);
+      : await ctx.db.query("moments").withIndex("by_time").order("desc").take(cap * 4);
 
     const visible = [];
     for (const m of rows) {
       if (visible.length >= cap) break;
       const author = await ctx.db.get(m.authorId);
-      if (m.authorId !== me) {
-        if (m.visibility === "self") continue;
-        if (await isBlockedBetween(ctx, me, m.authorId)) continue;
-        if (m.visibility === "partner" && author?.partnerId !== me) continue;
-        if (m.visibility === "friends" && !(await areFriends(ctx, me, m.authorId))) continue;
-        const [authorMeta, myMeta] = await Promise.all([
-          ctx.db
-            .query("friendMeta")
-            .withIndex("by_owner_friend", (q) => q.eq("ownerId", m.authorId).eq("friendId", me))
-            .unique(),
-          ctx.db
-            .query("friendMeta")
-            .withIndex("by_owner_friend", (q) => q.eq("ownerId", me).eq("friendId", m.authorId))
-            .unique(),
-        ]);
-        if (authorMeta?.hideMyMoments || myMeta?.hideTheirMoments) continue;
-      }
+      if (!(await canViewMoment(ctx, me, m, author))) continue;
       const authorAvatar = author?.avatarStorageId
         ? (await ctx.storage.getUrl(author.avatarStorageId)) ?? author?.avatarUrl ?? null
         : author?.avatarUrl ?? null;
-      const mediaUrls = (
+      const storageUrls = (
         await Promise.all(m.mediaStorageIds.map((sid) => ctx.storage.getUrl(sid)))
       ).filter((u): u is string => typeof u === "string");
+      const r2Paths = (m.mediaR2Keys ?? []).map((k) => (k.startsWith("r2:") ? k : `r2:${k}`));
+      const mediaUrls = [...storageUrls, ...r2Paths];
       const interactions = await ctx.db
         .query("momentInteractions")
         .withIndex("by_moment", (q) => q.eq("momentId", m._id))
@@ -101,6 +113,15 @@ export const createMoment = mutation({
     if (!clean && ids.length === 0 && r2Keys.length === 0) {
       throw new ConvexError({ code: "EMPTY", message: "动态内容不能为空" });
     }
+    for (const sid of ids) {
+      const meta = await ctx.db
+        .query("mediaObjects")
+        .withIndex("by_storage", (q) => q.eq("storageId", sid))
+        .first();
+      if (!meta || meta.ownerId !== me) {
+        throw new ConvexError({ code: "FORBIDDEN", message: "包含无权使用的媒体文件" });
+      }
+    }
     const id = await ctx.db.insert("moments", {
       authorId: me,
       content: clean,
@@ -135,6 +156,12 @@ export const toggleMomentLike = mutation({
   args: { momentId: v.id("moments") },
   handler: async (ctx, { momentId }) => {
     const me = await requireUserId(ctx);
+    const m = await ctx.db.get(momentId);
+    if (!m) throw new ConvexError({ code: "NOT_FOUND", message: "动态不存在" });
+    const author = await ctx.db.get(m.authorId);
+    if (!(await canViewMoment(ctx, me, m, author))) {
+      throw new ConvexError({ code: "FORBIDDEN", message: "无权互动该动态" });
+    }
     const existing = await ctx.db
       .query("momentInteractions")
       .withIndex("by_moment_user_kind", (q) =>
@@ -159,6 +186,12 @@ export const addMomentComment = mutation({
   args: { momentId: v.id("moments"), content: v.string() },
   handler: async (ctx, { momentId, content }) => {
     const me = await requireUserId(ctx);
+    const m = await ctx.db.get(momentId);
+    if (!m) throw new ConvexError({ code: "NOT_FOUND", message: "动态不存在" });
+    const author = await ctx.db.get(m.authorId);
+    if (!(await canViewMoment(ctx, me, m, author))) {
+      throw new ConvexError({ code: "FORBIDDEN", message: "无权评论该动态" });
+    }
     const clean = content.trim().slice(0, 300);
     if (!clean) throw new ConvexError({ code: "EMPTY", message: "评论不能为空" });
     const id = await ctx.db.insert("momentInteractions", {

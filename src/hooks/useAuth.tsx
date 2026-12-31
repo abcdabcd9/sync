@@ -3,7 +3,7 @@ import React, {
   createContext,
   useContext,
   useState,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useCallback,
   useRef,
@@ -18,6 +18,7 @@ import {
 import { api } from '../../convex/_generated/api';
 import { convexClient } from '../services/convex';
 import { ensureAgoraChatConnected, logoutAgoraChat } from '../services/agoraChat';
+import { leaveAgoraRtcCall } from '../services/agoraRtc';
 import { setSignedUrlOwner } from './chat/useSignedMediaUrl';
 import { setProfileCacheOwner } from './profile/useProfileCache';
 import { setMediaCacheOwner } from '../services/mediaCache';
@@ -119,8 +120,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
   // 当已认证但 `getMe` 尚未首屏返回时保持 loading，防止未拿到 userId 就进入业务页
   const isAuthLoading = convexAuthLoading || (isAuthenticated && me === undefined);
 
-  // 同步推进身份代际与下游模块级缓存 owner，保持账号作用域严格隔离
-  useEffect(() => {
+  // 使用 useLayoutEffect 先于所有子组件 useEffect 推进身份代际与缓存 owner，彻底消除父子挂载竞态
+  useLayoutEffect(() => {
     if (isAuthLoading) return;
     const nextOwnerId = user?.id ?? null;
     if (nextOwnerId !== ownerIdRef.current) {
@@ -132,6 +133,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       if (nextOwnerId) {
         void ensureAgoraChatConnected(nextOwnerId);
       } else {
+        void leaveAgoraRtcCall();
         void logoutAgoraChat();
       }
     }
@@ -294,7 +296,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
     setIsIdentityTransitioning(true);
     setSignOutError(null);
     try {
-      // 退出登录前先断开 Agora Chat 并抹除云端设备推送令牌，彻底切断幽灵推送
+      // 退出登录前先挂断音视频、断开 Agora Chat 并抹除云端设备推送令牌，彻底切断幽灵通话/推送
+      await leaveAgoraRtcCall().catch(() => {});
       await logoutAgoraChat().catch(() => {});
       if (convexClient && ownerIdRef.current) {
         await convexClient.mutation(api.users.savePushToken, { expoPushToken: null }).catch(() => {});

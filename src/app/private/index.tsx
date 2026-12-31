@@ -257,14 +257,20 @@ export default function PrivateSpaceScreen() {
     let cancelled = false;
     AsyncStorage.getItem(storageKey)
       .then((raw) => {
-        if (cancelled || !raw) return;
+        if (cancelled) return;
+        if (!raw) {
+          setVault({ notes: [], photos: [] });
+          return;
+        }
         const parsed = JSON.parse(raw) as Partial<PrivateVaultData>;
         setVault({
           notes: Array.isArray(parsed.notes) ? parsed.notes : [],
           photos: Array.isArray(parsed.photos) ? parsed.photos : [],
         });
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setVault({ notes: [], photos: [] });
+      });
     return () => {
       cancelled = true;
     };
