@@ -102,6 +102,7 @@ export interface CinemaContextValue {
   emitCommand: (type: PlaybackCommandType, time?: number, url?: string | null, meta?: SyncCommandMeta) => void;
   loadUrl: (url: string, pageUrl?: string | null, options?: LoadUrlOptions) => void;
   retryPlayback: () => void;
+  reconnectSyncRoom: () => void;
   closePlayer: () => Promise<void>;
   isPlaying: boolean;
   togglePlay: () => void;
@@ -532,7 +533,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         const now = Date.now();
         if (Math.abs(videoDelta - expectedDelta) > SYNC_THRESHOLD) {
           if (now - lastForceSyncTime.current > 2000) {
-            emitCommandRef.current('AUTO_SYNC', currentVideoTime, currentUrl);
+            emitCommandRef.current('AUTO_SYNC', currentVideoTime, currentUrl, { playing: currentPlaying });
             lastForceSyncTime.current = now;
           }
         } else if (
@@ -545,7 +546,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         ) {
           // 🌐 P2.3 跨洋低频校准心跳：仅在流畅播放且近 10s 未缓冲时每 15s 轻推一次，
           //    差距 <= 2.5s 时对端静默忽略（零抖动），丢包或长缓冲后自动重新对齐。
-          emitCommandRef.current('AUTO_SYNC', currentVideoTime, currentUrl);
+          emitCommandRef.current('AUTO_SYNC', currentVideoTime, currentUrl, { playing: true });
         }
       }
       lastVideoTime.current = currentVideoTime;
@@ -611,6 +612,12 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     foregroundRecoveryRef.current.lastAt = 0;
     recoverCurrentSource(undefined, true);
   }, [recoverCurrentSource]);
+
+  const reconnectSyncRoom = useCallback(() => {
+    if (!cinemaRoomIdRef.current) return;
+    needsPullAfterReconnectRef.current = true;
+    setSyncReconnectSignal((n) => n + 1);
+  }, []);
 
   const backgroundSnapshotRef = useRef<{ url: string | null; time: number; wasPlaying: boolean; at: number } | null>(null);
   const foregroundTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
@@ -824,7 +831,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       const baseTime = isNaN(time) ? 0 : time;
       const shouldCompensate =
         type === 'PLAY' ||
-        type === 'AUTO_SYNC' ||
+        (type === 'AUTO_SYNC' && remotePlaying !== false) ||
         (type === 'FORCE_SYNC' && remotePlaying === true);
       const safeTime = compensateCrossOceanTime(baseTime, remoteSentAt, shouldCompensate);
       if (type === 'FORCE_SYNC') {
@@ -948,7 +955,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     const baseTime = isNaN(time) ? 0 : time;
     const shouldCompensate =
       type === 'PLAY' ||
-      type === 'AUTO_SYNC' ||
+      (type === 'AUTO_SYNC' && remotePlaying !== false) ||
       (type === 'FORCE_SYNC' && remotePlaying === true);
     const safeTime = compensateCrossOceanTime(baseTime, remoteSentAt, shouldCompensate);
     const diff = Math.abs(player.currentTime - safeTime);
@@ -1314,7 +1321,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   const value = useMemo<CinemaContextValue>(() => ({
     player, currentUrl, customTitle, isLocalMedia, isMinimized, setIsMinimized, partnerStatus,
     emitCommand: emitCommandWithMeta,
-    loadUrl, retryPlayback, closePlayer, isPlaying, togglePlay, cinemaRoomId, setCinemaRoomId,
+    loadUrl, retryPlayback, reconnectSyncRoom, closePlayer, isPlaying, togglePlay, cinemaRoomId, setCinemaRoomId,
     danmakuList, emitDanmaku,
     // 🆔 C2-④ / R1-D3：暴露「数据所属身份」dataOwnerKey，供放映厅在
     //    dataOwnerKey !== 当前身份 时渲染遮罩而非播放器（切号首帧即生效）。
@@ -1330,7 +1337,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     applyEpisodeList, requestEpisode, playPrevEpisode, playNextEpisode, clearEpisodes,
   }), [
     player, currentUrl, customTitle, isLocalMedia, isMinimized, partnerStatus, emitCommandWithMeta,
-    loadUrl, retryPlayback, closePlayer, isPlaying, togglePlay, cinemaRoomId, setCinemaRoomId,
+    loadUrl, retryPlayback, reconnectSyncRoom, closePlayer, isPlaying, togglePlay, cinemaRoomId, setCinemaRoomId,
     danmakuList, emitDanmaku, dataOwnerKey, setScrubbing,
     episodeList, episodePageUrl, currentEpisodeIndex, episodeSwitchRequest,
     episodeListRequested, episodeListRequest,
