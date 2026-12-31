@@ -11,9 +11,9 @@ import {
   requestRecordingPermissionsAsync,
 } from 'expo-audio';
 
-import { supabase } from '../../services/supabase';
+import { sendAgoraChatMessage } from '../../services/agoraChat';
 import { sendPushNotification } from '../../services/pushService';
-import { uploadToSupabase } from './useMediaUpload';
+import { uploadMediaFile } from './useMediaUpload';
 import { persistMedia, resolveLocalMedia } from '../../services/mediaCache';
 
 /** 录音选项：与迁移前 JS 完全一致（HIGH_QUALITY 展开 + 开启电平计量）。 */
@@ -196,40 +196,33 @@ export function useAudioRecorder({
         });
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
-        const audioResult = await uploadToSupabase(tempUri, 'audio', user!.id);
+        const audioResult = await uploadMediaFile(tempUri, 'audio', user!.id);
         if (!audioResult?.path) {
-          // 🚨 离线/上传失败：不弹窗、不删气泡，仅静默挂红感叹号
           console.warn('离线/语音上传失败，已标记为待重发');
           patchMessage?.(msgId, { status: 'failed' });
           return;
         }
 
-        const { error: insertError } = await supabase!.from('messages').insert({
-          id: msgId,
-          user_id: user!.id,
-          receiver_id: targetId,
+        const sent = await sendAgoraChatMessage(user!.id, targetId!, {
           type: 'audio',
-          media_url: audioResult.path,
+          mediaUrl: audioResult.path,
           duration: durationSec,
         });
 
-        if (insertError) {
-          console.warn('语音消息落库失败，已标记为待重发:', insertError.message);
+        if (!sent.ok) {
+          console.warn('语音消息发送失败，已标记为待重发:', sent.error);
           patchMessage?.(msgId, { status: 'failed' });
           return;
         }
 
         const sandboxUri = localUri || (await resolveLocalMedia(msgId, 'audio'));
         patchMessage?.(msgId, {
+          id: sent.msgId || msgId,
           remotePath: audioResult.path,
           localUri: sandboxUri || localUri || tempUri,
         });
 
-        // ⚠️ 与迁移前 JS 严格一致：旧实现直接把 targetId 透传下去。
-        //    静态类型上 targetId 可能为 null/undefined，但此分支只有在
-        //    stopAndSendRecord 真正执行到发送阶段才会到达（此时 targetId 已存在），
-        //    这里用非空断言保持零运行时改动，不新增守卫分支。
-        sendPushNotification(targetId!, '', '[语音消息]', {
+        void sendPushNotification(targetId!, '', '[语音消息]', {
           type: 'chat',
           targetId: user!.id,
         });

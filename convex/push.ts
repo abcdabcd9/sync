@@ -1,0 +1,64 @@
+import { v } from "convex/values";
+import { action } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { requireUserId } from "./lib/authGuard";
+
+/**
+ * 服务端受控推送代理（负责 iOS APNs 与海外安卓 FCM 推送，替代旧 Supabase send-push Edge Function）。
+ * 严格校验发送者登录态与社交关系，客户端零接触对方 Push Token。
+ */
+export const sendPush = action({
+  args: {
+    targetUserId: v.id("users"),
+    title: v.optional(v.string()),
+    body: v.string(),
+    data: v.optional(v.record(v.string(), v.any())),
+  },
+  handler: async (
+    ctx,
+    { targetUserId, title, body, data },
+  ): Promise<{ ok: boolean; skipped?: boolean; reason?: string }> => {
+    const senderId = await requireUserId(ctx);
+    const info:
+      | { allowed: false; reason: "NOT_FOUND" | "FORBIDDEN" }
+      | { allowed: true; senderName: string; targetToken: string | null } =
+      await ctx.runQuery(internal.users.getInternalPushContext, {
+        senderId,
+        targetUserId,
+      });
+    if (!info.allowed) {
+      return { ok: false, reason: info.reason };
+    }
+    if (!info.targetToken) {
+      return { ok: true, skipped: true, reason: "NO_TARGET_TOKEN" };
+    }
+
+    const resolvedTitle = title?.trim() || info.senderName;
+    const cleanBody = body.trim().slice(0, 200) || "发来一条新消息";
+    try {
+      const resp = await fetch("https://exp.host/--/api/v2/push/send", {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          to: info.targetToken,
+          sound: "default",
+          title: resolvedTitle,
+          body: cleanBody,
+          data: {
+            ...(data ?? {}),
+            targetName: info.senderName,
+          },
+        }),
+      });
+      if (!resp.ok) {
+        return { ok: false, reason: `EXPO_PUSH_${resp.status}` };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, reason: "NETWORK_ERROR" };
+    }
+  },
+});

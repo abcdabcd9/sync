@@ -13,13 +13,16 @@ import { ThemeProvider, useAppTheme } from '../context/ThemeContext';
 import FloatingPlayer from '../components/FloatingPlayer';
 import { claimCinemaOrientation } from '../components/cinema/cinemaOrientation';
 import { usePushNotifications } from '../hooks/usePushNotifications';
+import { useQuery } from 'convex/react';
 import { ConvexAuthProvider } from '@convex-dev/auth/react';
+import { api } from '../../convex/_generated/api';
 import {
   convexAuthApi,
   convexClient,
   convexSecureStorage,
   isConvexConfigured,
 } from '../services/convex';
+import ChatCallOverlay from '../components/chat/ChatCallOverlay';
 
 // 🔒 安全审计 #10：无需登录即可访问的公开路由白名单
 const PUBLIC_ROUTES = new Set<string | undefined>(['auth']);
@@ -152,7 +155,34 @@ function RootNavigation() {
         <Stack.Screen name="cinema-downloads" />
       </Stack>
       <FloatingPlayer />
+      <GlobalIncomingCallOverlay />
     </View>
+  );
+}
+
+/**
+ * 全局来电监听弹窗（无论停留在首页/健康/影院/个人页，好友来电 50ms 内弹出接听）
+ */
+function GlobalIncomingCallOverlay() {
+  const { user } = useAuth()!;
+  const incoming = useQuery(api.calls.getIncomingCall, user ? {} : 'skip');
+  const [dismissedCallId, setDismissedCallId] = React.useState<string | null>(null);
+
+  if (!incoming || incoming.callId === dismissedCallId) return null;
+
+  return (
+    <ChatCallOverlay
+      visible
+      initialKind={incoming.kind}
+      direction="incoming"
+      peerId={incoming.callerId}
+      peerName={incoming.callerName}
+      incomingCallId={incoming.callId}
+      incomingChannelName={incoming.channelName}
+      onHangup={() => {
+        setDismissedCallId(incoming.callId);
+      }}
+    />
   );
 }
 

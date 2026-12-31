@@ -232,6 +232,7 @@ export default function ContactProfileScreen() {
       <ChatCallOverlay
         visible={callState.visible}
         initialKind={callState.kind}
+        peerId={id}
         peerName={displayName}
         onHangup={() => setCallState((prev) => ({ ...prev, visible: false }))}
       />

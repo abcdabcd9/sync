@@ -17,6 +17,7 @@ import {
 } from '@convex-dev/auth/methods/username-password/react';
 import { api } from '../../convex/_generated/api';
 import { convexClient } from '../services/convex';
+import { ensureAgoraChatConnected, logoutAgoraChat } from '../services/agoraChat';
 import { setSignedUrlOwner } from './chat/useSignedMediaUrl';
 import { setProfileCacheOwner } from './profile/useProfileCache';
 import { setMediaCacheOwner } from '../services/mediaCache';
@@ -128,6 +129,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
       setSignedUrlOwner(nextOwnerId);
       setProfileCacheOwner(nextOwnerId);
       setMediaCacheOwner(nextOwnerId);
+      if (nextOwnerId) {
+        void ensureAgoraChatConnected(nextOwnerId);
+      } else {
+        void logoutAgoraChat();
+      }
     }
   }, [user?.id, isAuthLoading, bumpAuthEpoch]);
 
@@ -288,7 +294,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
     setIsIdentityTransitioning(true);
     setSignOutError(null);
     try {
-      // 退出登录前先抹除云端设备推送令牌，彻底切断幽灵推送
+      // 退出登录前先断开 Agora Chat 并抹除云端设备推送令牌，彻底切断幽灵推送
+      await logoutAgoraChat().catch(() => {});
       if (convexClient && ownerIdRef.current) {
         await convexClient.mutation(api.users.savePushToken, { expoPushToken: null }).catch(() => {});
       }

@@ -5,18 +5,32 @@ import { convexClient } from './convex';
 export type MediaScope = 'avatar' | 'cover' | 'moment' | 'chat';
 
 export interface UploadedConvexMedia {
-  storageId: Id<'_storage'>;
+  storageId?: Id<'_storage'>;
+  r2Key?: string;
+  /** 统一持久化对象路径：`r2:<key>` 或 `convex:<storageId>` */
+  path: string;
   url: string | null;
 }
 
+function inferExtFromMime(mimeType: string, uri: string): string {
+  const fromUri = uri.split('?')[0]?.split('.').pop()?.toLowerCase();
+  if (fromUri && /^[a-z0-9]{2,5}$/.test(fromUri)) return fromUri;
+  if (mimeType.includes('png')) return 'png';
+  if (mimeType.includes('webp')) return 'webp';
+  if (mimeType.includes('mp4')) return 'mp4';
+  if (mimeType.includes('quicktime')) return 'mov';
+  if (mimeType.includes('audio')) return 'm4a';
+  return 'jpg';
+}
+
 /**
- * 将本地媒体 URI 上传至 Convex File Storage 并登记归属（后续可无缝切 Cloudflare R2 预签名）
+ * 直传 Convex File Storage（主要用于需要 Convex Storage ID 的头像/封面/语音转写）
  */
 export async function uploadLocalUriToConvex(
   localUri: string,
   scope: MediaScope,
   mimeType: string = 'image/jpeg',
-): Promise<UploadedConvexMedia> {
+): Promise<UploadedConvexMedia & { storageId: Id<'_storage'> }> {
   if (!convexClient) {
     throw new Error('Convex 客户端未配置');
   }
@@ -38,5 +52,49 @@ export async function uploadLocalUriToConvex(
     scope,
     mimeType: mimeType || blob.type || undefined,
   });
-  return { storageId: registered.storageId, url: registered.url ?? null };
+  return {
+    storageId: registered.storageId,
+    path: `convex:${registered.storageId}`,
+    url: registered.url ?? null,
+  };
+}
+
+/**
+ * 优先直传 Cloudflare R2 私有桶（零出站流量费 + 7 天鉴权预签名链接），
+ * 若 R2 不可用则自动降级至 Convex File Storage。
+ */
+export async function uploadLocalUriToR2OrConvex(
+  localUri: string,
+  scope: MediaScope,
+  mimeType: string = 'image/jpeg',
+): Promise<UploadedConvexMedia> {
+  if (!convexClient) {
+    throw new Error('Convex 客户端未配置');
+  }
+  try {
+    const ext = inferExtFromMime(mimeType, localUri);
+    const { r2Key, uploadUrl, readUrl } = await convexClient.action(api.r2.createUploadUrl, {
+      scope,
+      mimeType,
+      ext,
+    });
+    const localResp = await fetch(localUri);
+    const blob = await localResp.blob();
+    const putResp = await fetch(uploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': mimeType || blob.type || 'application/octet-stream' },
+      body: blob,
+    });
+    if (!putResp.ok) {
+      throw new Error(`R2 上传失败 (${putResp.status})`);
+    }
+    return {
+      r2Key,
+      path: `r2:${r2Key}`,
+      url: readUrl,
+    };
+  } catch (err) {
+    console.warn('⚠️ R2 上传降级至 Convex Storage:', (err as { message?: string } | null)?.message ?? err);
+    return await uploadLocalUriToConvex(localUri, scope, mimeType);
+  }
 }

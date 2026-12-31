@@ -1,14 +1,16 @@
 import type { ChatSettingsParams } from '../../types/navigation';
-import type { ProfilesRow } from '../../types/database';
 import React, { useEffect, useState } from 'react';
 import { Platform, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
+import { convexClient } from '../../services/convex';
+import { deleteAgoraConversation } from '../../services/agoraChat';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { useHealthData } from '../../hooks/useHealthData';
-import { supabase } from '../../services/supabase';
 import { haptic } from '../../constants/haptics';
 import { useChatPrefs } from '../../hooks/chat/useChatPrefs';
 import { CHAT_BACKGROUNDS, labelOf } from '../../constants/settings';
@@ -36,22 +38,36 @@ export default function ChatSettingsScreen() {
 
   const prefs = useChatPrefs(user);
 
-  const [profile, setProfile] = useState<Pick<
-    ProfilesRow,
-    'id' | 'nickname' | 'username' | 'sync_id' | 'avatar_url'
-  > | null>(null);
+  const [profile, setProfile] = useState<{
+    id: string;
+    nickname: string | null;
+    username: string | null;
+    sync_id: string | null;
+    avatar_url: string | null;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    if (!targetId) return () => { cancelled = true; };
+    if (!targetId || !convexClient) return () => { cancelled = true; };
     (async () => {
       try {
-        const { data } = await supabase!
-          .from('profiles')
-          .select('id, nickname, username, sync_id, avatar_url')
-          .eq('id', targetId)
-          .maybeSingle();
-        if (!cancelled) setProfile(data || null);
+        const rows = await convexClient.query(api.users.getProfilesByIds, {
+          ids: [targetId as Id<'users'>],
+        });
+        const hit = rows?.[0];
+        if (!cancelled) {
+          setProfile(
+            hit
+              ? {
+                  id: hit.id,
+                  nickname: hit.nickname,
+                  username: hit.username,
+                  sync_id: hit.syncId,
+                  avatar_url: hit.avatarUrl,
+                }
+              : null,
+          );
+        }
       } catch {
         if (!cancelled) setProfile(null);
       }
@@ -114,10 +130,7 @@ export default function ChatSettingsScreen() {
           onPress: async () => {
             if (!user || !targetId) return;
             try {
-              const { error } = await supabase!.rpc('delete_conversation', {
-                p_partner_id: targetId,
-              });
-              if (error) throw error;
+              await deleteAgoraConversation(targetId);
 
               await AsyncStorage.multiRemove([
                 `@chatMessages_${user.id}_${targetId}`,

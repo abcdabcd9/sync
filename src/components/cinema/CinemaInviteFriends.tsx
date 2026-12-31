@@ -5,6 +5,7 @@ import * as Haptics from 'expo-haptics';
 import { useQuery } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
 import { useAuth } from '../../hooks/useAuth';
+import { sendAgoraChatMessage } from '../../services/agoraChat';
 import { sendPushNotification } from '../../services/pushService';
 import InviteFriendsContent, { type InviteFriendItem } from './InviteFriendsContent';
 
@@ -65,9 +66,13 @@ export default function CinemaInviteFriends({
     try {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       await Clipboard.setStringAsync(validRoomId).catch(() => {});
+      await sendAgoraChatMessage(user.id, friend.id, {
+        type: 'cinema_invite',
+        text: validRoomId,
+      });
 
-      sendPushNotification(friend.id, '', `邀请你加入同步放映室（房间号：${validRoomId}）`, {
-        type: 'cinema',
+      void sendPushNotification(friend.id, '', '邀请你加入同步放映室，快来！', {
+        type: 'chat',
         roomId: validRoomId,
         targetId: user.id,
       });

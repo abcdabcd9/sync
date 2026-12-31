@@ -20,6 +20,8 @@ export default defineSchema({
     coverUrl: v.optional(v.string()),
     partnerId: v.optional(v.id("users")),
     expoPushToken: v.optional(v.string()),
+    agoraChatUser: v.optional(v.string()),
+    agoraChatUuid: v.optional(v.string()),
     allowSearch: v.optional(v.boolean()),
     allowFriendRequest: v.optional(v.boolean()),
     createdAt: v.number(),
@@ -235,4 +237,23 @@ export default defineSchema({
     .index("by_storage", ["storageId"])
     .index("by_r2Key", ["r2Key"])
     .index("by_owner", ["ownerId"]),
+
+  // 17. 实时音视频通话信令（配合 Agora RTC，支持全 App 任意页面弹出接听界面）
+  callSignals: defineTable({
+    callerId: v.id("users"),
+    calleeId: v.id("users"),
+    channelName: v.string(),
+    kind: v.union(v.literal("audio"), v.literal("video")),
+    status: v.union(
+      v.literal("ringing"),
+      v.literal("accepted"),
+      v.literal("declined"),
+      v.literal("ended"),
+      v.literal("cancelled"),
+    ),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_callee_status", ["calleeId", "status"])
+    .index("by_channel", ["channelName"]),
 });

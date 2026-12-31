@@ -1,0 +1,98 @@
+import { ConvexError, v } from "convex/values";
+import { mutation, query } from "./_generated/server";
+import { areFriends, requireUserId } from "./lib/authGuard";
+
+const RINGING_TTL_MS = 45_000;
+
+export const startCall = mutation({
+  args: {
+    calleeId: v.id("users"),
+    kind: v.union(v.literal("audio"), v.literal("video")),
+  },
+  handler: async (ctx, { calleeId, kind }) => {
+    const me = await requireUserId(ctx);
+    if (me === calleeId) {
+      throw new ConvexError({ code: "INVALID", message: "不能呼叫自己" });
+    }
+    if (!(await areFriends(ctx, me, calleeId))) {
+      throw new ConvexError({ code: "FORBIDDEN", message: "仅可向好友发起通话" });
+    }
+    const now = Date.now();
+    // 清理旧的未应答振铃
+    const stale = await ctx.db
+      .query("callSignals")
+      .withIndex("by_callee_status", (q) => q.eq("calleeId", calleeId).eq("status", "ringing"))
+      .collect();
+    for (const s of stale) {
+      if (s.callerId === me || now - s.createdAt > RINGING_TTL_MS) {
+        await ctx.db.patch(s._id, { status: "ended", updatedAt: now });
+      }
+    }
+    const channelName = `sync_call_${now.toString(36)}_${Math.floor(Math.random() * 1e6).toString(36)}`;
+    const callId = await ctx.db.insert("callSignals", {
+      callerId: me,
+      calleeId,
+      channelName,
+      kind,
+      status: "ringing",
+      createdAt: now,
+      updatedAt: now,
+    });
+    return { callId, channelName };
+  },
+});
+
+export const updateCallStatus = mutation({
+  args: {
+    callId: v.id("callSignals"),
+    status: v.union(
+      v.literal("accepted"),
+      v.literal("declined"),
+      v.literal("ended"),
+      v.literal("cancelled"),
+    ),
+  },
+  handler: async (ctx, { callId, status }) => {
+    const me = await requireUserId(ctx);
+    const call = await ctx.db.get(callId);
+    if (!call) return { ok: false };
+    if (call.callerId !== me && call.calleeId !== me) {
+      throw new ConvexError({ code: "FORBIDDEN", message: "无权操作该通话" });
+    }
+    await ctx.db.patch(callId, { status, updatedAt: Date.now() });
+    return { ok: true };
+  },
+});
+
+export const getCallById = query({
+  args: { callId: v.id("callSignals") },
+  handler: async (ctx, { callId }) => {
+    const me = await requireUserId(ctx);
+    const call = await ctx.db.get(callId);
+    if (!call || (call.callerId !== me && call.calleeId !== me)) return null;
+    return call;
+  },
+});
+
+export const getIncomingCall = query({
+  args: {},
+  handler: async (ctx) => {
+    const me = await requireUserId(ctx);
+    const now = Date.now();
+    const ringing = await ctx.db
+      .query("callSignals")
+      .withIndex("by_callee_status", (q) => q.eq("calleeId", me).eq("status", "ringing"))
+      .order("desc")
+      .first();
+    if (!ringing || now - ringing.createdAt > RINGING_TTL_MS) return null;
+    const caller = await ctx.db.get(ringing.callerId);
+    return {
+      callId: ringing._id,
+      callerId: ringing.callerId,
+      callerName: caller?.nickname?.trim() || caller?.username?.trim() || "Sync 好友",
+      channelName: ringing.channelName,
+      kind: ringing.kind,
+      createdAt: ringing.createdAt,
+    };
+  },
+});

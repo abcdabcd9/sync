@@ -1,12 +1,13 @@
 import type { ChatSearchParams } from '../../types/navigation';
-import type { MessagesRow } from '../../types/database';
+import type { LocalChatMessage } from '../../hooks/chat/useChatMessages';
 import React, { useCallback, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
-import { supabase } from '../../services/supabase';
+import { searchAgoraMessages } from '../../services/agoraChat';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors, chatType } from '../../components/chat/chatDesign';
 import GlassSurface from '../../components/ui/GlassSurface';
@@ -14,9 +15,14 @@ import SemanticIcon from '../../components/ui/SemanticIcon';
 import { SearchResultsSkeleton } from '../../components/ui/SkeletonPresets';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 
+interface SearchResultItem {
+  id: string;
+  text: string;
+  timestamp: number;
+}
+
 /**
- * 聊天记录搜索页（Figma `308:1451` / `308:1507` / `320:1823`）：
- * 保留单边软删除 `deleted_by` 过滤与归属范围校验。
+ * 聊天记录搜索页（Agora Chat 本地数据库检索 + 本地会话缓存兜底）
  */
 export default function ChatSearchScreen() {
   const { isDark } = useAppTheme();
@@ -26,35 +32,58 @@ export default function ChatSearchScreen() {
   const { targetId, targetName } = useLocalSearchParams<Partial<ChatSearchParams>>();
 
   const [keyword, setKeyword] = useState('');
-  const [results, setResults] = useState<
-    Pick<MessagesRow, 'id' | 'text' | 'type' | 'created_at' | 'user_id'>[]
-  >([]);
+  const [results, setResults] = useState<SearchResultItem[]>([]);
   const [searching, setSearching] = useState(false);
   const [searched, setSearched] = useState(false);
 
+  const currentUserId = user?.id ?? null;
   const handleSearch = useCallback(async () => {
     const kw = keyword.trim();
-    if (!kw || !user || !targetId) return;
+    if (!kw || !currentUserId || !targetId) return;
     setSearching(true);
     setSearched(true);
     try {
-      const { data } = await supabase!
-        .from('messages')
-        .select('id, text, type, created_at, user_id')
-        .or(
-          `and(user_id.eq.${user.id},receiver_id.eq.${targetId}),and(user_id.eq.${targetId},receiver_id.eq.${user.id})`,
-        )
-        .not('deleted_by', 'cs', `{${user.id}}`)
-        .ilike('text', `%${kw}%`)
-        .order('created_at', { ascending: false })
-        .limit(50);
-      setResults(data || []);
+      const kwLower = kw.toLowerCase();
+      const [agoraHits, cachedRaw, deletedRaw] = await Promise.all([
+        searchAgoraMessages(currentUserId, targetId, kw),
+        AsyncStorage.getItem(`@chatMessages_${currentUserId}_${targetId}`).catch(() => null),
+        AsyncStorage.getItem(`@deletedMsgIds_${currentUserId}_${targetId}`).catch(() => null),
+      ]);
+
+      const deletedSet = new Set<string>(deletedRaw ? (JSON.parse(deletedRaw) as string[]) : []);
+      const map = new Map<string, SearchResultItem>();
+
+      for (const m of agoraHits) {
+        if (deletedSet.has(m.id)) continue;
+        if (m.text && m.text.toLowerCase().includes(kwLower)) {
+          map.set(m.id, { id: m.id, text: m.text, timestamp: m.timestamp || Date.now() });
+        }
+      }
+
+      if (cachedRaw) {
+        try {
+          const cached = JSON.parse(cachedRaw) as LocalChatMessage[];
+          if (Array.isArray(cached)) {
+            for (const m of cached) {
+              if (!m?.id || deletedSet.has(m.id) || map.has(m.id)) continue;
+              if (typeof m.text === 'string' && m.text.toLowerCase().includes(kwLower)) {
+                map.set(m.id, { id: m.id, text: m.text, timestamp: m.timestamp || Date.now() });
+              }
+            }
+          }
+        } catch {}
+      }
+
+      const sorted = Array.from(map.values())
+        .sort((a, b) => b.timestamp - a.timestamp)
+        .slice(0, 50);
+      setResults(sorted);
     } catch {
       setResults([]);
     } finally {
       setSearching(false);
     }
-  }, [keyword, user, targetId]);
+  }, [keyword, currentUserId, targetId]);
 
   return (
     <ChatSubPageFrame dark={isDark} title="查找聊天记录">
@@ -117,7 +146,7 @@ export default function ChatSearchScreen() {
                 {m.text || '[非文本消息]'}
               </Text>
               <Text style={[chatType.timestamp, font('400'), styles.resultTime, { color: palette.mutedText }]}>
-                {new Date(m.created_at!).toLocaleString('zh-CN')}
+                {new Date(m.timestamp).toLocaleString('zh-CN')}
               </Text>
             </View>
           ))

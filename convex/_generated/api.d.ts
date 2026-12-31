@@ -8,11 +8,15 @@
  * @module
  */
 
+import type * as agora from "../agora.js";
 import type * as auth from "../auth.js";
+import type * as calls from "../calls.js";
 import type * as cinema from "../cinema.js";
 import type * as friends from "../friends.js";
 import type * as health from "../health.js";
 import type * as lib_authGuard from "../lib/authGuard.js";
+import type * as push from "../push.js";
+import type * as r2 from "../r2.js";
 import type * as social from "../social.js";
 import type * as storage from "../storage.js";
 import type * as transcribe from "../transcribe.js";
@@ -25,11 +29,15 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  agora: typeof agora;
   auth: typeof auth;
+  calls: typeof calls;
   cinema: typeof cinema;
   friends: typeof friends;
   health: typeof health;
   "lib/authGuard": typeof lib_authGuard;
+  push: typeof push;
+  r2: typeof r2;
   social: typeof social;
   storage: typeof storage;
   transcribe: typeof transcribe;

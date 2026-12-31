@@ -17,7 +17,7 @@ import SemanticIcon from './ui/SemanticIcon';
 import { getDeviceLayout } from './ui/adaptiveLayout';
 import { primaryNavigationIcons } from './ui/semanticIcons';
 import { ANDROID_GLASS_MATERIAL_DARK, ANDROID_GLASS_MATERIAL_LIGHT } from './ui/androidBlur';
-import { supabase } from '../services/supabase';
+import { getTotalAgoraUnreadCount, subscribeAgoraChatEvents } from '../services/agoraChat';
 
 type ExpoTabBarProps = Parameters<NonNullable<ComponentProps<typeof Tabs>['tabBar']>>[0];
 type CustomTabBarProps = Pick<ExpoTabBarProps, 'state' | 'descriptors'> & {
@@ -72,35 +72,40 @@ export default function CustomTabBar({
   //    改为派生值：聊天 tab 下角标恒为 0，其余 tab 显示真实未读数。
   const displayUnread = isChatTab || unread.ownerKey !== ownerKey ? 0 : unread.count;
 
-  // 🍎 全局雷达：自动获取未读数量，并实时监听新消息（按 ownerKey 生命周期保活，不再随切 Tab 重建）
+  // 🍎 全局雷达：通过 Agora Chat 自动获取未读总数并实时监听新消息
   useEffect(() => {
-    if (!user) return;
+    if (!user?.id) return;
     let active = true;
+    const uid = user.id;
 
     const fetchUnread = async () => {
-      // ⚠️ 软删除过滤：deleted_by 包含当前用户的消息不计入未读角标。
-      //    与 useChatMessages / useChatList 的过滤条件保持一致（单边删除语义）。
-      const { count } = await supabase!
-        .from('messages')
-        .select('*', { count: 'exact', head: true })
-        .eq('receiver_id', user.id)
-        .eq('is_read', false)
-        .not('deleted_by', 'cs', `{${user.id}}`);
-      if (active && count !== null) setUnread({ ownerKey, count });
+      const count = await getTotalAgoraUnreadCount(uid);
+      if (active) setUnread({ ownerKey, count });
     };
-    fetchUnread();
+    void fetchUnread();
 
-    const channel = supabase!.channel('global_unread_radar')
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `receiver_id=eq.${user.id}` }, () => {
-        if (active && !isChatTabRef.current) {
-          setUnread((prev) => ({ ownerKey, count: (prev.ownerKey === ownerKey ? prev.count : 0) + 1 }));
+    const unsub = subscribeAgoraChatEvents({
+      onMessagesReceived(incoming) {
+        if (!active || isChatTabRef.current) return;
+        const fromOthers = incoming.filter((m) => !m.isMe).length;
+        if (fromOthers > 0) {
+          setUnread((prev) => ({
+            ownerKey,
+            count: (prev.ownerKey === ownerKey ? prev.count : 0) + fromOthers,
+          }));
           haptic.success();
         }
-      })
-      .subscribe();
+      },
+      onConversationRead() {
+        void fetchUnread();
+      },
+    });
 
-    return () => { active = false; supabase!.removeChannel(channel); };
-  }, [user, ownerKey]);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [user?.id, ownerKey]);
 
   // 仅旧版底栏才使用 slideAnim；Liquid Dock 模式下跳过空跑动画与键盘监听重绑
   useEffect(() => {

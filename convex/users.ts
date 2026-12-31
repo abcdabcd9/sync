@@ -1,6 +1,6 @@
 import { ConvexError, v } from "convex/values";
-import { internalMutation, mutation, query } from "./_generated/server";
-import { requireUserId } from "./lib/authGuard";
+import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { areFriends, requireUserId } from "./lib/authGuard";
 
 const SYNC_ID_COOLDOWN_MS = 365 * 24 * 60 * 60 * 1000;
 
@@ -178,6 +178,59 @@ export const savePushToken = mutation({
       updatedAt: Date.now(),
     });
     return { ok: true };
+  },
+});
+
+export const getInternalUserForAgora = internalQuery({
+  args: { userId: v.id("users") },
+  handler: async (ctx, { userId }) => {
+    const u = await ctx.db.get(userId);
+    if (!u) return null;
+    return {
+      id: u._id,
+      nickname: u.nickname,
+      agoraChatUser: u.agoraChatUser ?? null,
+      agoraChatUuid: u.agoraChatUuid ?? null,
+    };
+  },
+});
+
+export const saveInternalAgoraBinding = internalMutation({
+  args: {
+    userId: v.id("users"),
+    agoraChatUser: v.string(),
+    agoraChatUuid: v.string(),
+  },
+  handler: async (ctx, { userId, agoraChatUser, agoraChatUuid }) => {
+    await ctx.db.patch(userId, {
+      agoraChatUser,
+      agoraChatUuid,
+      updatedAt: Date.now(),
+    });
+  },
+});
+
+export const getInternalPushContext = internalQuery({
+  args: {
+    senderId: v.id("users"),
+    targetUserId: v.id("users"),
+  },
+  handler: async (ctx, { senderId, targetUserId }) => {
+    const [sender, target] = await Promise.all([
+      ctx.db.get(senderId),
+      ctx.db.get(targetUserId),
+    ]);
+    if (!sender || !target) return { allowed: false as const, reason: "NOT_FOUND" as const };
+    const related =
+      senderId === targetUserId ||
+      sender.partnerId === targetUserId ||
+      (await areFriends(ctx, senderId, targetUserId));
+    if (!related) return { allowed: false as const, reason: "FORBIDDEN" as const };
+    return {
+      allowed: true as const,
+      senderName: sender.nickname?.trim() || sender.username?.trim() || "Sync 好友",
+      targetToken: target.expoPushToken ?? null,
+    };
   },
 });
 

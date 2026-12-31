@@ -19,7 +19,10 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
-import { supabase } from '../../services/supabase';
+import {
+  deleteAgoraConversation,
+  markAgoraConversationRead,
+} from '../../services/agoraChat';
 import { useChatList } from '../../hooks/chat/useChatList';
 import { useOwnerKey } from '../../hooks/useOwnerKey';
 import { useChatPrefs } from '../../hooks/chat/useChatPrefs';
@@ -156,13 +159,8 @@ export default function ChatMainScreen() {
       if (base.includes(chat.id)) return prev;
       return { ownerKey: currentOwnerKey, ids: [...base, chat.id] };
     });
-    await supabase!
-      .from('messages')
-      .update({ is_read: true })
-      .eq('user_id', chat.id)
-      .eq('receiver_id', user.id)
-      .eq('is_read', false);
-    refresh();
+    await markAgoraConversationRead(chat.id);
+    void refresh();
   };
 
   const handleTogglePin = (chat: FriendProfile | null) => {
@@ -192,10 +190,7 @@ export default function ChatMainScreen() {
           onPress: async () => {
             if (!user?.id) return;
             try {
-              const { error: msgErr } = await supabase!.rpc('delete_conversation', {
-                p_partner_id: chat.id,
-              });
-              if (msgErr) throw msgErr;
+              await deleteAgoraConversation(chat.id);
 
               await AsyncStorage.multiRemove([
                 `@chatMessages_${user.id}_${chat.id}`,
@@ -206,7 +201,7 @@ export default function ChatMainScreen() {
               if (isTabletSplit && selectedChat?.id === chat.id) setSelectedChatState(null);
 
               haptic.success();
-              refresh();
+              void refresh();
               Alert.alert('已删除', '聊天记录已从你的设备删除，对方不受影响。');
             } catch (e) {
               haptic.error();

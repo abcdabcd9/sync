@@ -8,26 +8,20 @@ import { File } from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
 import * as Crypto from 'expo-crypto';
 
-import { api } from '../../../convex/_generated/api';
-import type { Id } from '../../../convex/_generated/dataModel';
-import { convexClient } from '../../services/convex';
-import { uploadLocalUriToConvex } from '../../services/convexMedia';
-import { supabase } from '../../services/supabase';
+import { uploadLocalUriToR2OrConvex } from '../../services/convexMedia';
+import { sendAgoraChatMessage } from '../../services/agoraChat';
 import { sendPushNotification } from '../../services/pushService';
 import { persistMedia, resolveLocalMedia } from '../../services/mediaCache';
+import { getSignedUrl } from './useSignedMediaUrl';
 
 const MAX_MEDIA_BYTES = 50 * 1024 * 1024; // 50MB
-const STORAGE_BUCKET = 'chat_media';
-
 export const SIGNED_URL_TTL = 60 * 60 * 24 * 7;
 
-/** 上传结果：`path` 为桶内相对路径，`signedUrl` 为可选的首屏秒开签名 URL。 */
 export interface UploadResult {
   path: string;
   signedUrl: string | null;
 }
 
-/** `useMediaUpload` 的入参（与迁移前 JS 解构签名严格一致）。 */
 export interface MediaUploadUser {
   id: string;
 }
@@ -53,41 +47,16 @@ export interface MediaUploadApi {
   uploadProgress: number;
   pickAndSendMedia: () => Promise<void>;
   sendMediaAssets: (assets: LocalPickedAsset[]) => Promise<void>;
-  uploadToSupabase: typeof uploadToSupabase;
+  uploadMediaFile: typeof uploadMediaFile;
   createSignedMediaUrl: typeof createSignedMediaUrl;
 }
 
-/**
- * 🔧 存储路径清洗归一化。
- *
- * createSignedUrl 只接受「桶内相对路径」（形如 `${userId}/${filename}`）。
- * 一旦传入带桶名前缀或完整 URL 的字符串，Supabase 会把它当作不存在的对象，
- * 直接抛 `StorageApiError: Object not found`。
- *
- * 常见脏输入来源：
- *   - 历史数据里存了完整签名 URL：`https://xxx.supabase.co/storage/v1/object/sign/chat_media/u/f.jpg?token=...`
- *   - 历史数据里存了带桶名前缀的路径：`chat_media/u/f.jpg`
- *   - 本地文件 URI（file:// / content:// / ph://）—— 不是桶内对象，返回空串
- *
- * @param pathOrUrl 原始路径或 URL
- * @returns 纯相对路径；无法解析时返回空串
- */
 export function cleanStoragePath(pathOrUrl: string | null | undefined): string {
   if (!pathOrUrl || typeof pathOrUrl !== 'string') return '';
   const trimmed = pathOrUrl.trim();
   if (!trimmed) return '';
-
-  // 本地文件 URI 不是桶内对象路径，不能拿去签名
   if (/^(file|content|ph|assets-library|data|blob):/i.test(trimmed)) return '';
-
-  // 1. 完整 Supabase URL：截取 /chat_media/ 之后的相对路径（剥离 query / hash）
-  if (trimmed.includes(`/${STORAGE_BUCKET}/`)) {
-    const tail = trimmed.split(`/${STORAGE_BUCKET}/`).pop() || '';
-    return tail.split(/[?#]/)[0]!;
-  }
-
-  // 2. 带桶名前缀的相对路径：剥离 `chat_media/`
-  return trimmed.replace(new RegExp(`^${STORAGE_BUCKET}/`), '');
+  return trimmed;
 }
 
 export async function createSignedMediaUrl(
@@ -96,37 +65,18 @@ export async function createSignedMediaUrl(
 ): Promise<string | null> {
   const objectPath = cleanStoragePath(fileName);
   if (!objectPath) return null;
-
-  try {
-    if (objectPath.startsWith('convex:')) {
-      if (!convexClient) return null;
-      const storageId = objectPath.slice('convex:'.length) as Id<'_storage'>;
-      return await convexClient.query(api.storage.getSignedMediaUrl, { storageId });
-    }
-    if (!supabase) return null;
-    const { data, error } = await supabase.storage
-      .from(STORAGE_BUCKET)
-      .createSignedUrl(objectPath, expiresIn);
-    if (error) throw error;
-    return data?.signedUrl || null;
-  } catch (e) {
-    console.warn(
-      `生成签名 URL 失败: ${(e as { message?: string } | null | undefined)?.message || e}`,
-    );
-    return null;
-  }
+  return await getSignedUrl(objectPath, expiresIn);
 }
 
-export async function uploadToSupabase(
+/**
+ * 统一媒体上传入口（直传 Cloudflare R2 私有桶，零出站流量费；不可用时自动降级 Convex Storage）
+ */
+export async function uploadMediaFile(
   uri: string | null | undefined,
   prefix: string,
   userId: string | null | undefined,
 ): Promise<UploadResult | null> {
-  if (!uri) return null;
-  if (!userId) {
-    console.warn('媒体上传失败: 缺少 userId');
-    return null;
-  }
+  if (!uri || !userId) return null;
   try {
     let safeUri = uri;
     if (Platform.OS === 'ios' && !safeUri.startsWith('file://')) {
@@ -140,13 +90,13 @@ export async function uploadToSupabase(
       else ext = 'jpg';
     }
 
-    const uploaded = await uploadLocalUriToConvex(safeUri, 'chat', guessContentType(ext));
+    const uploaded = await uploadLocalUriToR2OrConvex(safeUri, 'chat', guessContentType(ext));
     return {
-      path: `convex:${uploaded.storageId}`,
+      path: uploaded.path,
       signedUrl: uploaded.url,
     };
   } catch (e) {
-    console.warn('Convex 媒体上传失败:', (e as { message?: string } | null | undefined)?.message || e);
+    console.warn('媒体上传失败:', (e as { message?: string } | null | undefined)?.message || e);
     return null;
   }
 }
@@ -201,124 +151,131 @@ export function useMediaUpload({
   user,
   saveAndSend,
   patchMessage,
-  deleteMessage,
 }: MediaUploadOptions): MediaUploadApi {
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const uploadingRef = useRef(false);
 
-  const sendSingleAsset = useCallback(async (asset: LocalPickedAsset): Promise<void> => {
-    if (!user || !targetId) return;
-    const size = getLocalFileSize(asset.uri);
-    if (size && size > MAX_MEDIA_BYTES) {
-      console.warn('文件过大');
-      return;
-    }
-
-    const isVideo = asset.type === 'video';
-    const msgType = isVideo ? 'video' : 'image';
-    const prefix = isVideo ? 'vid' : 'img';
-
-    const msgId = Crypto.randomUUID();
-    let optimisticInserted = false;
-
-    try {
-      let localThumbUri: string | null = null;
-      if (isVideo) {
-        try {
-          const { uri } = await VideoThumbnails.getThumbnailAsync(asset.uri, { time: 500 });
-          localThumbUri = uri;
-        } catch {}
+  const sendSingleAsset = useCallback(
+    async (asset: LocalPickedAsset): Promise<void> => {
+      if (!user || !targetId) return;
+      const size = getLocalFileSize(asset.uri);
+      if (size && size > MAX_MEDIA_BYTES) {
+        console.warn('文件过大');
+        return;
       }
 
-      const sandboxMediaUri = await persistMedia(asset.uri, msgId, isVideo ? 'video' : 'image');
-      const sandboxThumbUri = localThumbUri
-        ? await persistMedia(localThumbUri, msgId, 'thumb')
-        : null;
+      const isVideo = asset.type === 'video';
+      const msgType = isVideo ? 'video' : 'image';
+      const prefix = isVideo ? 'vid' : 'img';
 
-      const assetW = Number(asset.width) || 0;
-      const assetH = Number(asset.height) || 0;
-      const localMediaUri = sandboxMediaUri || asset.uri;
-      const localThumbFinal = sandboxThumbUri || localThumbUri;
+      const msgId = Crypto.randomUUID();
+      let optimisticInserted = false;
 
-      saveAndSend({
-        id: msgId,
-        type: msgType,
-        mediaUrl: localMediaUri,
-        localUri: localMediaUri,
-        thumbnailUrl: localThumbFinal,
-        localThumbUri: localThumbFinal,
-        mediaWidth: assetW,
-        mediaHeight: assetH,
-        isMe: true,
-        timestamp: Date.now(),
-      });
-      optimisticInserted = true;
+      try {
+        let localThumbUri: string | null = null;
+        if (isVideo) {
+          try {
+            const { uri } = await VideoThumbnails.getThumbnailAsync(asset.uri, { time: 500 });
+            localThumbUri = uri;
+          } catch {}
+        }
 
-      setUploadProgress(0.3);
-      const mediaResult = await uploadToSupabase(asset.uri, prefix, user.id);
-      setUploadProgress(0.6);
+        const sandboxMediaUri = await persistMedia(asset.uri, msgId, isVideo ? 'video' : 'image');
+        const sandboxThumbUri = localThumbUri
+          ? await persistMedia(localThumbUri, msgId, 'thumb')
+          : null;
 
-      let thumbResult: UploadResult | null = null;
-      if (localThumbUri) {
-        thumbResult = await uploadToSupabase(localThumbUri, 'thumb', user.id);
+        const assetW = Number(asset.width) || 0;
+        const assetH = Number(asset.height) || 0;
+        const localMediaUri = sandboxMediaUri || asset.uri;
+        const localThumbFinal = sandboxThumbUri || localThumbUri;
+
+        saveAndSend({
+          id: msgId,
+          type: msgType,
+          mediaUrl: localMediaUri,
+          localUri: localMediaUri,
+          thumbnailUrl: localThumbFinal,
+          localThumbUri: localThumbFinal,
+          mediaWidth: assetW,
+          mediaHeight: assetH,
+          isMe: true,
+          timestamp: Date.now(),
+        });
+        optimisticInserted = true;
+
+        setUploadProgress(0.3);
+        const mediaResult = await uploadMediaFile(asset.uri, prefix, user.id);
+        setUploadProgress(0.6);
+
+        let thumbResult: UploadResult | null = null;
+        if (localThumbUri) {
+          thumbResult = await uploadMediaFile(localThumbUri, 'thumb', user.id);
+        }
+        setUploadProgress(0.9);
+
+        if (!mediaResult?.path) throw new Error('media upload failed');
+
+        const sent = await sendAgoraChatMessage(user.id, targetId, {
+          type: msgType,
+          mediaUrl: mediaResult.path,
+          thumbnailUrl: thumbResult?.path ?? null,
+        });
+        if (!sent.ok) throw new Error(sent.error || 'send failed');
+
+        const sandboxMedia =
+          sandboxMediaUri || (await resolveLocalMedia(msgId, isVideo ? 'video' : 'image'));
+        const sandboxThumb = sandboxThumbUri || (await resolveLocalMedia(msgId, 'thumb'));
+        patchMessage?.(msgId, {
+          id: sent.msgId || msgId,
+          remotePath: mediaResult.path,
+          remoteThumbPath: thumbResult?.path ?? null,
+          localUri: sandboxMedia || localMediaUri,
+          localThumbUri: sandboxThumb || localThumbFinal,
+        });
+
+        const msgLabel = isVideo ? '[视频]' : '[图片]';
+        void sendPushNotification(targetId, '', msgLabel, {
+          type: 'chat',
+          targetId: user.id,
+        });
+
+        setUploadProgress(1);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      } catch (e) {
+        console.warn(
+          '离线/发送失败，已标记为待重发',
+          (e as { message?: string } | null | undefined)?.message || e,
+        );
+        if (optimisticInserted) {
+          patchMessage?.(msgId, { status: 'failed' });
+        }
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       }
-      setUploadProgress(0.9);
+    },
+    [user, targetId, saveAndSend, patchMessage],
+  );
 
-      if (!mediaResult?.path) throw new Error('media upload failed');
-
-      const { error: insertError } = await supabase!.from('messages').insert({
-        id: msgId,
-        user_id: user.id,
-        receiver_id: targetId,
-        type: msgType,
-        media_url: mediaResult.path,
-        thumbnail_url: thumbResult?.path ?? null,
-      });
-      if (insertError) throw insertError;
-
-      const sandboxMedia = sandboxMediaUri || (await resolveLocalMedia(msgId, isVideo ? 'video' : 'image'));
-      const sandboxThumb = sandboxThumbUri || (await resolveLocalMedia(msgId, 'thumb'));
-      patchMessage?.(msgId, {
-        remotePath: mediaResult.path,
-        remoteThumbPath: thumbResult?.path ?? null,
-        localUri: sandboxMedia || localMediaUri,
-        localThumbUri: sandboxThumb || localThumbFinal,
-      });
-
-      const msgLabel = isVideo ? '[视频]' : '[图片]';
-      sendPushNotification(targetId, '', msgLabel, {
-        type: 'chat',
-        targetId: user.id,
-      });
-
-      setUploadProgress(1);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    } catch (e) {
-      console.warn('离线/发送失败，已标记为待重发', (e as { message?: string } | null | undefined)?.message || e);
-      if (optimisticInserted) {
-        patchMessage?.(msgId, { status: 'failed' });
-      }
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-    }
-  }, [user, targetId, saveAndSend, patchMessage]);
-
-  const sendMediaAssets = useCallback(async (assets: LocalPickedAsset[]): Promise<void> => {
-    if (!user || !targetId || !assets.length) return;
-    if (uploadingRef.current) return;
-    uploadingRef.current = true;
-    setUploading(true);
-    setUploadProgress(0);
-    try {
-      for (const item of assets) {
-        await sendSingleAsset(item);
-      }
-    } finally {
-      uploadingRef.current = false;
-      setUploading(false);
+  const sendMediaAssets = useCallback(
+    async (assets: LocalPickedAsset[]): Promise<void> => {
+      if (!user || !targetId || !assets.length) return;
+      if (uploadingRef.current) return;
+      uploadingRef.current = true;
+      setUploading(true);
       setUploadProgress(0);
-    }
-  }, [user, targetId, sendSingleAsset]);
+      try {
+        for (const item of assets) {
+          await sendSingleAsset(item);
+        }
+      } finally {
+        uploadingRef.current = false;
+        setUploading(false);
+        setUploadProgress(0);
+      }
+    },
+    [user, targetId, sendSingleAsset],
+  );
 
   const pickAndSendMedia = useCallback(async (): Promise<void> => {
     if (!user || !targetId) return;
@@ -326,13 +283,8 @@ export function useMediaUpload({
 
     try {
       const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) {
-        console.warn('无相册权限');
-        return;
-      }
-    } catch (e) {
-      console.warn('申请相册权限失败:', (e as { message?: string } | null | undefined)?.message || e);
-    }
+      if (!perm.granted) return;
+    } catch {}
 
     let result: ImagePicker.ImagePickerResult;
     try {
@@ -341,8 +293,7 @@ export function useMediaUpload({
         quality: 0.6,
         videoMaxDuration: 120,
       });
-    } catch (e) {
-      console.warn('打开相册失败:', (e as { message?: string } | null | undefined)?.message || e);
+    } catch {
       return;
     }
 
@@ -364,7 +315,7 @@ export function useMediaUpload({
     uploadProgress,
     pickAndSendMedia,
     sendMediaAssets,
-    uploadToSupabase,
+    uploadMediaFile,
     createSignedMediaUrl,
   };
 }

@@ -1,12 +1,13 @@
 // --- START OF FILE src/app/chat_room.tsx ---
 import type { ChatRoomParams } from '../types/navigation';
-import type { ProfilesRow } from '../types/database';
 import React, { useState, useEffect } from 'react';
 import { View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useAppTheme } from '../context/ThemeContext';
 import { StatusBar } from 'expo-status-bar';
-import { supabase } from '../services/supabase';
+import { api } from '../../convex/_generated/api';
+import type { Id } from '../../convex/_generated/dataModel';
+import { convexClient } from '../services/convex';
 import ChatRoomInner from '../components/ChatRoomInner';
 import { chatColors } from '../components/chat/chatDesign';
 
@@ -20,8 +21,7 @@ const isInvalidTitle = (v: string | undefined) => {
   return INVALID_TITLE_TOKENS.has(s);
 };
 
-/** 从 profiles 行解析展示名：nickname → username（邮箱取 @ 前）→ null */
-const pickDisplayName = (row: Pick<ProfilesRow, 'nickname' | 'username'> | null) => {
+const pickDisplayName = (row: { nickname?: string | null; username?: string | null } | null) => {
   const nick = typeof row?.nickname === 'string' ? row.nickname.trim() : '';
   if (!isInvalidTitle(nick)) return nick;
 
@@ -52,14 +52,17 @@ export default function ChatRoomScreen() {
     let cancelled = false;
     (async () => {
       try {
-        const { data, error } = await supabase!
-          .from('profiles')
-          .select('nickname, username')
-          .eq('id', targetId)
-          .maybeSingle();
+        if (!convexClient) {
+          if (!cancelled) setFetchedTitle({ id: targetId, name: '' });
+          return;
+        }
+        const rows = await convexClient.query(api.users.getProfilesByIds, {
+          ids: [targetId as Id<'users'>],
+        });
+        const data = rows?.[0] ?? null;
 
         if (cancelled) return;
-        if (error || !data) {
+        if (!data) {
           setFetchedTitle({ id: targetId, name: '' });
           return;
         }

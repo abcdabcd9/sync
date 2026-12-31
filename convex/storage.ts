@@ -1,10 +1,9 @@
 import { ConvexError, v } from "convex/values";
-import { mutation, query } from "./_generated/server";
+import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { areFriends, requireUserId } from "./lib/authGuard";
 
 /**
- * 统一受控媒体上传与访问（默认使用 Convex File Storage，后续可无缝切 Cloudflare R2 预签名）
- * 所有文件先登记归属 ownerId，再按作用域校验访问权限后返回 URL。
+ * 统一受控媒体上传与访问（支持 Cloudflare R2 预签名与 Convex File Storage）
  */
 export const generateUploadUrl = mutation({
   args: {},
@@ -31,6 +30,42 @@ export const registerMediaObject = mutation({
     });
     const url = await ctx.storage.getUrl(storageId);
     return { storageId, url };
+  },
+});
+
+export const internalRegisterR2Object = internalMutation({
+  args: {
+    ownerId: v.id("users"),
+    r2Key: v.string(),
+    scope: v.union(v.literal("avatar"), v.literal("cover"), v.literal("moment"), v.literal("chat")),
+    mimeType: v.optional(v.string()),
+  },
+  handler: async (ctx, { ownerId, r2Key, scope, mimeType }) => {
+    await ctx.db.insert("mediaObjects", {
+      ownerId,
+      r2Key,
+      scope,
+      mimeType,
+      createdAt: Date.now(),
+    });
+  },
+});
+
+export const internalCanReadR2Key = internalQuery({
+  args: {
+    requesterId: v.id("users"),
+    r2Key: v.string(),
+  },
+  handler: async (ctx, { requesterId, r2Key }) => {
+    const meta = await ctx.db
+      .query("mediaObjects")
+      .withIndex("by_r2Key", (q) => q.eq("r2Key", r2Key))
+      .unique();
+    if (!meta) return false;
+    if (meta.ownerId === requesterId || meta.scope === "avatar" || meta.scope === "cover") {
+      return true;
+    }
+    return await areFriends(ctx, requesterId, meta.ownerId);
   },
 });
 

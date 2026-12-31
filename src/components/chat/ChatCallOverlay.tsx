@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Platform,
   Modal,
@@ -9,6 +9,21 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useQuery } from 'convex/react';
+import { RtcSurfaceView } from 'react-native-agora';
+
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
+import { convexClient } from '../../services/convex';
+import {
+  joinAgoraRtcCall,
+  leaveAgoraRtcCall,
+  setRtcCameraEnabled,
+  setRtcMicMuted,
+  setRtcSpeakerEnabled,
+  switchRtcCamera,
+} from '../../services/agoraRtc';
+import { sendPushNotification } from '../../services/pushService';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
 import GlassSurface from '../ui/GlassSurface';
@@ -23,7 +38,11 @@ export interface ChatCallOverlayProps {
   visible: boolean;
   initialKind: CallKind;
   direction?: CallDirection;
+  peerId?: string;
   peerName: string;
+  /** 接听来电时传入由 Convex `calls.getIncomingCall` 提供的信令 ID 与频道名 */
+  incomingCallId?: Id<'callSignals'>;
+  incomingChannelName?: string;
   onHangup: (summary: { kind: CallKind; durationSec: number; outcome: CallOutcome }) => void;
 }
 
@@ -34,18 +53,19 @@ function formatCallClock(sec: number): string {
 }
 
 /**
- * 语音通话 / 视频通话全套交互界面（完整还原 Figma `Chat P5` + `Chat P6.3`）：
- * - `311:8029` / `311:8113` 语音/视频呼出
- * - `311:8057` / `311:8141` 语音/视频来电（拒绝 + 接听）
- * - `311:8085` / `311:8169` / `311:8197` 语音/视频通话中 & 视频关闭
- * - `323:1891` / `323:1913` / `323:1937` / `323:1993` 静音与悬浮最小化
- * - `311:8225` / `323:2049` 通话已结束 / 未接通态 + 「返回聊天」按钮
+ * 语音通话 / 视频通话全套交互界面（接入真实 Agora RTC 音视频引擎 + Convex 实时信令）：
+ * - 呼出：创建 Convex `callSignals` + 发送推送提醒对方 + 加入 Agora RTC 频道等待对方接听；
+ * - 来电：全 App 任意页面自动弹出，点击接听立刻加入同一 RTC 频道并开启真实语音/视频流；
+ * - 通话中：真实 `RtcSurfaceView` 远端全屏画面 + 本地右上画中画预览 + 静音/扬声器/摄像头/翻转镜头实时控制。
  */
 export default function ChatCallOverlay({
   visible,
   initialKind,
   direction = 'outgoing',
+  peerId,
   peerName,
+  incomingCallId,
+  incomingChannelName,
   onHangup,
 }: ChatCallOverlayProps) {
   const { isDark } = useAppTheme();
@@ -63,9 +83,54 @@ export default function ChatCallOverlay({
   const [frontCamera, setFrontCamera] = useState(true);
   const [minimized, setMinimized] = useState(false);
 
+  const [activeCallId, setActiveCallId] = useState<Id<'callSignals'> | null>(null);
+  const [remoteUid, setRemoteUid] = useState<number | null>(null);
+  const [rtcJoined, setRtcJoined] = useState(false);
+
+  const activeCallIdRef = useRef<Id<'callSignals'> | null>(null);
+  const phaseRef = useRef(phase);
   useEffect(() => {
-    if (!visible) return;
+    phaseRef.current = phase;
+  }, [phase]);
+
+  // 实时订阅本通通话信令（感知对方接听 / 拒绝 / 挂断）
+  const callSignal = useQuery(
+    api.calls.getCallById,
+    visible && activeCallId ? { callId: activeCallId } : 'skip',
+  );
+
+  const enterRtcChannel = useCallback(async (channelName: string, isVideo: boolean) => {
+    const ok = await joinAgoraRtcCall({
+      channelName,
+      isVideo,
+      onJoinSuccess: () => {
+        setRtcJoined(true);
+      },
+      onRemoteUserJoined: (uid) => {
+        setRemoteUid(uid);
+        setPhase((curr) => (curr === 'calling' || curr === 'incoming' ? 'connected' : curr));
+      },
+      onRemoteUserOffline: () => {
+        setRemoteUid(null);
+        if (phaseRef.current === 'connected') {
+          setOutcome('completed');
+          setPhase('ended');
+          void leaveAgoraRtcCall();
+        }
+      },
+    });
+    if (!ok) {
+      console.warn('⚠️ Agora RTC 引擎未就绪（请使用包含原生 SDK 的最新 Dev Build）');
+    }
+  }, []);
+
+  // 打开通话界面时初始化状态 & 呼出建房
+  useEffect(() => {
+    if (!visible) return undefined;
+    let cancelled = false;
+
     const initTimer = setTimeout(() => {
+      if (cancelled) return;
       setKind(initialKind);
       setPhase(direction === 'incoming' ? 'incoming' : 'calling');
       setOutcome('cancelled');
@@ -74,22 +139,68 @@ export default function ChatCallOverlay({
       setSpeakerOn(initialKind === 'video');
       setCameraOn(true);
       setMinimized(false);
+      setRemoteUid(null);
+      setRtcJoined(false);
     }, 0);
 
-    // 呼出模式：1.8s 后进入通话计时预览（实时音视频信令接入后替换为信令事件）
-    const connectTimer =
-      direction === 'outgoing'
-        ? setTimeout(() => {
-            setPhase((curr) => (curr === 'calling' ? 'connected' : curr));
-          }, 1800)
-        : null;
+    if (direction === 'incoming' && incomingCallId) {
+      activeCallIdRef.current = incomingCallId;
+      setTimeout(() => {
+        if (!cancelled) setActiveCallId(incomingCallId);
+      }, 0);
+    } else if (direction === 'outgoing' && peerId && convexClient) {
+      void (async () => {
+        try {
+          const { callId, channelName } = await convexClient.mutation(api.calls.startCall, {
+            calleeId: peerId as Id<'users'>,
+            kind: initialKind,
+          });
+          if (cancelled) return;
+          activeCallIdRef.current = callId;
+          setActiveCallId(callId);
+          void sendPushNotification(
+            peerId,
+            '',
+            initialKind === 'video' ? '邀请你进行视频通话' : '邀请你进行语音通话',
+            { type: 'call', callId, channelName, kind: initialKind },
+          );
+          await enterRtcChannel(channelName, initialKind === 'video');
+        } catch (err) {
+          console.warn('发起通话失败:', (err as { message?: string } | null)?.message ?? err);
+        }
+      })();
+    }
 
     return () => {
+      cancelled = true;
       clearTimeout(initTimer);
-      if (connectTimer) clearTimeout(connectTimer);
+      void leaveAgoraRtcCall();
     };
-  }, [visible, initialKind, direction]);
+  }, [visible, initialKind, direction, peerId, incomingCallId, enterRtcChannel]);
 
+  // 响应 Convex 信令变更（对方拒绝、取消或挂断）
+  useEffect(() => {
+    if (!visible || !callSignal) return;
+    if (callSignal.status === 'declined' && phase !== 'ended') {
+      const t = setTimeout(() => {
+        setOutcome('declined');
+        setPhase('ended');
+        void leaveAgoraRtcCall();
+      }, 0);
+      return () => clearTimeout(t);
+    }
+    if ((callSignal.status === 'cancelled' || callSignal.status === 'ended') && phase !== 'ended') {
+      const t = setTimeout(() => {
+        setOutcome(phase === 'connected' ? 'completed' : 'missed');
+        setPhase('ended');
+        void leaveAgoraRtcCall();
+      }, 0);
+      return () => clearTimeout(t);
+    }
+    return undefined;
+  }, [visible, callSignal, phase]);
+
+  // 通话计时
   useEffect(() => {
     if (!visible || phase !== 'connected') return;
     const interval = setInterval(() => {
@@ -122,14 +233,43 @@ export default function ChatCallOverlay({
     setMinimized(false);
     setOutcome(nextOutcome);
     setPhase('ended');
+    void leaveAgoraRtcCall();
+    const cid = activeCallIdRef.current;
+    if (cid && convexClient) {
+      const nextSignalStatus =
+        nextOutcome === 'declined'
+          ? 'declined'
+          : nextOutcome === 'cancelled'
+            ? 'cancelled'
+            : 'ended';
+      convexClient
+        .mutation(api.calls.updateCallStatus, { callId: cid, status: nextSignalStatus })
+        .catch(() => {});
+    }
+  };
+
+  const handleAcceptIncoming = async () => {
+    haptic.success();
+    setPhase('connected');
+    const cid = activeCallIdRef.current ?? incomingCallId ?? null;
+    if (cid && convexClient) {
+      convexClient
+        .mutation(api.calls.updateCallStatus, { callId: cid, status: 'accepted' })
+        .catch(() => {});
+    }
+    const ch = incomingChannelName ?? callSignal?.channelName;
+    if (ch) {
+      await enterRtcChannel(ch, kind === 'video');
+    }
   };
 
   const handleReturnToChat = () => {
     haptic.light();
+    void leaveAgoraRtcCall();
     onHangup({ kind, durationSec: elapsedSec, outcome });
   };
 
-  // Figma P6.3 最小化悬浮胶囊（`323:1937` / `323:1993`）
+  // Figma P6.3 最小化悬浮胶囊
   if (minimized && phase !== 'ended') {
     return (
       <View
@@ -183,6 +323,14 @@ export default function ChatCallOverlay({
           { backgroundColor: showVideoCanvas ? remoteCanvasBg : palette.pageBg },
         ]}
       >
+        {/* 远端真实视频全屏画面层（Agora RtcSurfaceView） */}
+        {showVideoCanvas && remoteUid !== null ? (
+          <RtcSurfaceView
+            style={StyleSheet.absoluteFill}
+            canvas={{ uid: remoteUid }}
+          />
+        ) : null}
+
         {/* 顶部栏：通话中/呼出时展示最小化按钮 */}
         <View style={[styles.topBar, { paddingTop: Math.max(insets.top + 10, 20) }]}>
           {phase === 'calling' || phase === 'connected' ? (
@@ -207,12 +355,11 @@ export default function ChatCallOverlay({
 
         {showVideoCanvas ? (
           <>
-            {/* 视频通话居中大标题与计时（Figma `311:8169`） */}
             <View style={styles.videoHeaderInfo}>
-              <Text style={[styles.peerTitle, font('700'), { color: palette.primaryText }]}>
+              <Text style={[styles.peerTitle, font('700'), { color: remoteUid !== null ? '#ffffff' : palette.primaryText }]}>
                 {peerName || '好友'}
               </Text>
-              <Text style={[styles.statusLabel, font('400'), { color: palette.secondaryText }]}>
+              <Text style={[styles.statusLabel, font('400'), { color: remoteUid !== null ? 'rgba(255,255,255,0.84)' : palette.secondaryText }]}>
                 {statusText}
               </Text>
             </View>
@@ -227,31 +374,39 @@ export default function ChatCallOverlay({
                 },
               ]}
             >
-              <Ionicons
-                name={cameraOn ? 'person' : 'videocam-off'}
-                size={34}
-                color="rgba(255,255,255,0.88)"
-              />
-              {!cameraOn ? (
-                <Text style={[styles.localPreviewNote, font('500')]}>摄像头已关</Text>
+              {cameraOn && rtcJoined ? (
+                <RtcSurfaceView
+                  style={StyleSheet.absoluteFill}
+                  zOrderMediaOverlay
+                  canvas={{ uid: 0 }}
+                />
               ) : (
-                <Text style={[styles.localPreviewNote, font('400')]}>
-                  {frontCamera ? '前置' : '后置'}
-                </Text>
+                <>
+                  <Ionicons
+                    name={cameraOn ? 'person' : 'videocam-off'}
+                    size={34}
+                    color="rgba(255,255,255,0.88)"
+                  />
+                  <Text style={[styles.localPreviewNote, font('500')]}>
+                    {cameraOn ? (frontCamera ? '前置' : '后置') : '摄像头已关'}
+                  </Text>
+                </>
               )}
             </View>
 
-            {/* 画面中央远端占位图标 */}
-            <View style={styles.remoteCenterPlaceholder} pointerEvents="none">
-              <Ionicons
-                name="videocam-outline"
-                size={64}
-                color={isDark ? 'rgba(255,255,255,0.24)' : 'rgba(92,110,132,0.45)'}
-              />
-            </View>
+            {remoteUid === null ? (
+              <View style={styles.remoteCenterPlaceholder} pointerEvents="none">
+                <Ionicons
+                  name="videocam-outline"
+                  size={64}
+                  color={isDark ? 'rgba(255,255,255,0.24)' : 'rgba(92,110,132,0.45)'}
+                />
+              </View>
+            ) : (
+              <View style={styles.remoteCenterPlaceholder} pointerEvents="none" />
+            )}
           </>
         ) : (
-          /* 语音通话 / 来电 / 通话结束居中大头像 + 昵称 + 状态（Figma `311:8057` / `311:8085` / `311:8225`） */
           <View style={styles.audioCenter}>
             <View style={[styles.audioAvatarBox, { backgroundColor: avatarBoxBg }]}>
               <Text style={[styles.audioAvatarChar, font('500'), { color: avatarTextColor }]}>
@@ -272,9 +427,7 @@ export default function ChatCallOverlay({
           </View>
         )}
 
-        {/* 底部控制区：按来电 / 结束 / 通话中三种状态分别渲染 */}
         {phase === 'incoming' ? (
-          /* Figma `311:8057` / `311:8141` 来电邀请：拒绝 + 接听双圆钮 */
           <View style={[styles.incomingControlsWrap, { paddingBottom: Math.max(insets.bottom + 40, 52) }]}>
             <View style={styles.incomingAction}>
               <Pressable
@@ -298,8 +451,7 @@ export default function ChatCallOverlay({
             <View style={styles.incomingAction}>
               <Pressable
                 onPress={() => {
-                  haptic.success();
-                  setPhase('connected');
+                  void handleAcceptIncoming();
                 }}
                 accessibilityRole="button"
                 accessibilityLabel="接听通话"
@@ -313,7 +465,6 @@ export default function ChatCallOverlay({
             </View>
           </View>
         ) : phase === 'ended' ? (
-          /* Figma `311:8225` / `323:2049` 通话已结束 / 未接通：返回聊天胶囊按钮 */
           <View style={[styles.endedFooter, { paddingBottom: Math.max(insets.bottom + 36, 48) }]}>
             <Pressable
               onPress={handleReturnToChat}
@@ -329,14 +480,17 @@ export default function ChatCallOverlay({
             </Pressable>
           </View>
         ) : (
-          /* Figma `311:8085` / `311:8169` 通话中：3 个 64×64 玻璃圆钮 + 底部红色挂断 */
           <View style={[styles.controlsWrap, { paddingBottom: Math.max(insets.bottom + 28, 40) }]}>
             <View style={styles.controlRow}>
               <View style={styles.controlItem}>
                 <Pressable
                   onPress={() => {
                     haptic.selection();
-                    setMuted((v) => !v);
+                    setMuted((v) => {
+                      const next = !v;
+                      setRtcMicMuted(next);
+                      return next;
+                    });
                   }}
                   accessibilityRole="button"
                   accessibilityLabel={muted ? '取消静音' : '静音'}
@@ -357,7 +511,7 @@ export default function ChatCallOverlay({
                     />
                   </GlassSurface>
                 </Pressable>
-                <Text style={[styles.controlLabel, font('400'), { color: palette.primaryText }]}>
+                <Text style={[styles.controlLabel, font('400'), { color: remoteUid !== null && isVideo ? '#ffffff' : palette.primaryText }]}>
                   {muted ? '已静音' : '静音'}
                 </Text>
               </View>
@@ -368,7 +522,11 @@ export default function ChatCallOverlay({
                     <Pressable
                       onPress={() => {
                         haptic.selection();
-                        setCameraOn((v) => !v);
+                        setCameraOn((v) => {
+                          const next = !v;
+                          setRtcCameraEnabled(next);
+                          return next;
+                        });
                       }}
                       accessibilityRole="button"
                       accessibilityLabel={cameraOn ? '关闭摄像头' : '开启摄像头'}
@@ -389,7 +547,7 @@ export default function ChatCallOverlay({
                         />
                       </GlassSurface>
                     </Pressable>
-                    <Text style={[styles.controlLabel, font('400'), { color: palette.primaryText }]}>
+                    <Text style={[styles.controlLabel, font('400'), { color: remoteUid !== null ? '#ffffff' : palette.primaryText }]}>
                       {cameraOn ? '摄像头' : '已关闭'}
                     </Text>
                   </View>
@@ -398,6 +556,7 @@ export default function ChatCallOverlay({
                     <Pressable
                       onPress={() => {
                         haptic.light();
+                        switchRtcCamera();
                         setFrontCamera((v) => !v);
                       }}
                       accessibilityRole="button"
@@ -412,7 +571,7 @@ export default function ChatCallOverlay({
                         />
                       </GlassSurface>
                     </Pressable>
-                    <Text style={[styles.controlLabel, font('400'), { color: palette.primaryText }]}>
+                    <Text style={[styles.controlLabel, font('400'), { color: remoteUid !== null ? '#ffffff' : palette.primaryText }]}>
                       翻转镜头
                     </Text>
                   </View>
@@ -423,7 +582,11 @@ export default function ChatCallOverlay({
                     <Pressable
                       onPress={() => {
                         haptic.selection();
-                        setSpeakerOn((v) => !v);
+                        setSpeakerOn((v) => {
+                          const next = !v;
+                          setRtcSpeakerEnabled(next);
+                          return next;
+                        });
                       }}
                       accessibilityRole="button"
                       accessibilityLabel={speakerOn ? '关闭扬声器' : '开启扬声器'}
@@ -455,6 +618,8 @@ export default function ChatCallOverlay({
                         haptic.light();
                         setKind('video');
                         setSpeakerOn(true);
+                        setRtcSpeakerEnabled(true);
+                        setRtcCameraEnabled(true);
                       }}
                       accessibilityRole="button"
                       accessibilityLabel="切换视频通话"
@@ -472,7 +637,6 @@ export default function ChatCallOverlay({
               )}
             </View>
 
-            {/* 红色挂断按钮 */}
             <View style={styles.hangupWrap}>
               <Pressable
                 onPress={() =>
@@ -489,7 +653,7 @@ export default function ChatCallOverlay({
                   style={{ transform: [{ rotate: '135deg' }] }}
                 />
               </Pressable>
-              <Text style={[styles.controlLabel, font('400'), { color: palette.primaryText }]}>
+              <Text style={[styles.controlLabel, font('400'), { color: remoteUid !== null && isVideo ? '#ffffff' : palette.primaryText }]}>
                 挂断
               </Text>
             </View>
@@ -510,6 +674,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 20,
+    zIndex: 10,
   },
   miniBtn: {
     width: 44,
@@ -538,6 +703,7 @@ const styles = StyleSheet.create({
   videoHeaderInfo: {
     alignItems: 'center',
     marginTop: 8,
+    zIndex: 10,
   },
   peerTitle: {
     fontSize: 32,
@@ -561,9 +727,11 @@ const styles = StyleSheet.create({
     width: 104,
     height: 144,
     borderRadius: 18,
+    overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
+    zIndex: 12,
   },
   localPreviewNote: {
     color: 'rgba(255,255,255,0.88)',
@@ -577,12 +745,14 @@ const styles = StyleSheet.create({
   controlsWrap: {
     paddingHorizontal: 32,
     gap: 28,
+    zIndex: 10,
   },
   incomingControlsWrap: {
     flexDirection: 'row',
     justifyContent: 'space-around',
     alignItems: 'center',
     paddingHorizontal: 36,
+    zIndex: 10,
   },
   incomingAction: {
     alignItems: 'center',
@@ -591,6 +761,7 @@ const styles = StyleSheet.create({
   endedFooter: {
     alignItems: 'center',
     paddingHorizontal: 32,
+    zIndex: 10,
   },
   returnChatBtn: {
     height: 52,
