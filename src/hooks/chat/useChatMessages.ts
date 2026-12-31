@@ -38,6 +38,7 @@ export interface LocalChatMessage
   localUri?: string | null;
   localThumbUri?: string | null;
   status?: string;
+  isRead?: boolean;
   resendBlocked?: unknown;
 }
 
@@ -206,6 +207,7 @@ export function useChatMessages(
               ...remoteMsg,
               localUri: localMatch?.localUri || null,
               localThumbUri: localMatch?.localThumbUri || null,
+              isRead: Boolean(remoteMsg.isRead || localMatch?.isRead),
               ...(localMatch?.status === 'failed' ? { status: 'failed' } : {}),
               ...(localMatch?.resendBlocked ? { resendBlocked: localMatch.resendBlocked } : {}),
             };
@@ -266,6 +268,45 @@ export function useChatMessages(
                 }
               : m,
           );
+          AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(next.slice(0, CACHE_LIMIT))).catch(
+            () => {},
+          );
+          return next;
+        });
+      },
+      onMessagesRead(readMsgIds, peerAgoraId) {
+        if (isStale() || peerAgoraId !== targetAgoraId || !readMsgIds.length) return;
+        const idSet = new Set(readMsgIds);
+        setMessages((prev) => {
+          if (!isOwnerKeyCurrent(ownerKeySnapshot)) return prev;
+          let changed = false;
+          const next = prev.map((m) => {
+            if (m.isMe && idSet.has(m.id) && !m.isRead) {
+              changed = true;
+              return { ...m, isRead: true };
+            }
+            return m;
+          });
+          if (!changed) return prev;
+          AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(next.slice(0, CACHE_LIMIT))).catch(
+            () => {},
+          );
+          return next;
+        });
+      },
+      onConversationRead(peerAgoraId) {
+        if (isStale() || peerAgoraId !== targetAgoraId) return;
+        setMessages((prev) => {
+          if (!isOwnerKeyCurrent(ownerKeySnapshot)) return prev;
+          let changed = false;
+          const next = prev.map((m) => {
+            if (m.isMe && m.status !== 'failed' && m.status !== 'error' && !m.isRead) {
+              changed = true;
+              return { ...m, isRead: true };
+            }
+            return m;
+          });
+          if (!changed) return prev;
           AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(next.slice(0, CACHE_LIMIT))).catch(
             () => {},
           );

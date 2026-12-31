@@ -192,6 +192,7 @@ export function useAudioRecorder({
           localUri: localUri || tempUri,
           duration: durationSec,
           isMe: true,
+          status: 'sending',
           timestamp: Date.now(),
         });
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -215,11 +216,19 @@ export function useAudioRecorder({
           return;
         }
 
-        const sandboxUri = localUri || (await resolveLocalMedia(msgId, 'audio'));
+        const finalId = sent.msgId || msgId;
+        const sandboxUri =
+          (finalId !== msgId && (localUri || tempUri)
+            ? await persistMedia(localUri || tempUri, finalId, 'audio')
+            : null) ||
+          localUri ||
+          (await resolveLocalMedia(finalId, 'audio'));
         patchMessage?.(msgId, {
-          id: sent.msgId || msgId,
+          id: finalId,
+          mediaUrl: audioResult.path,
           remotePath: audioResult.path,
           localUri: sandboxUri || localUri || tempUri,
+          status: 'sent',
         });
 
         void sendPushNotification(targetId!, '', '[语音消息]', {

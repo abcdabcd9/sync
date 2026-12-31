@@ -22,6 +22,7 @@ const CUSTOM_EVENT_SYNC_MSG = 'sync_chat_payload_v1';
 export interface AgoraChatEventHandlers {
   onMessagesReceived?: (messages: LocalChatMessage[], peerAgoraId: string) => void;
   onMessagesRecalled?: (recalledIds: string[]) => void;
+  onMessagesRead?: (readMsgIds: string[], peerAgoraId: string) => void;
   onConversationRead?: (peerAgoraId: string) => void;
 }
 
@@ -111,6 +112,7 @@ export function agoraToLocalMessage(
       thumbnailUrl: null,
       duration: 0,
       isMe,
+      isRead: Boolean(msg.hasReadAck),
       timestamp: ts,
     };
   }
@@ -129,6 +131,7 @@ export function agoraToLocalMessage(
       thumbnailUrl: params.thumbnailUrl || null,
       duration: params.duration ? Number(params.duration) || 0 : 0,
       isMe,
+      isRead: Boolean(msg.hasReadAck),
       timestamp: ts,
     };
   }
@@ -142,6 +145,7 @@ export function agoraToLocalMessage(
     thumbnailUrl: null,
     duration: 0,
     isMe,
+    isRead: Boolean(msg.hasReadAck),
     timestamp: ts,
   };
 }
@@ -190,6 +194,24 @@ function attachGlobalListeners(): void {
           } catch {}
         }
       },
+      onMessagesRead(messages: ChatMessage[]) {
+        if (!Array.isArray(messages) || messages.length === 0) return;
+        const grouped = new Map<string, string[]>();
+        for (const m of messages) {
+          const peer = m.from === connectedAgoraUserId ? m.to : m.from;
+          if (!peer || !m.msgId) continue;
+          const ids = grouped.get(peer) ?? [];
+          ids.push(m.msgId);
+          grouped.set(peer, ids);
+        }
+        for (const [peerAgoraId, ids] of grouped.entries()) {
+          for (const sub of subscribers) {
+            try {
+              sub.onMessagesRead?.(ids, peerAgoraId);
+            } catch {}
+          }
+        }
+      },
       onConversationRead(from: string) {
         for (const sub of subscribers) {
           try {
@@ -224,6 +246,7 @@ export async function ensureAgoraChatConnected(convexUserId: string): Promise<bo
           appKey: creds.appKey,
           autoLogin: false,
           debugModel: false,
+          requireAck: true,
         });
         await client.init(options);
         initializedAppKey = creds.appKey;

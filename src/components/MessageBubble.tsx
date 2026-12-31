@@ -201,6 +201,8 @@ export default React.memo(function MessageBubble({
     || null;
 
   const isFailed = item.status === 'failed' || item.status === 'error';
+  const isSending = item.status === 'sending';
+  const receiptLabel = isSending ? '发送中' : item.isRead ? '已读' : '未读';
 
   const handlePlayAudio = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -540,8 +542,8 @@ export default React.memo(function MessageBubble({
 
   return (
     <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther]}>
-      {/* ❗ 红色感叹号：居左放置且消除 40px 悬空留白，贴紧气泡外侧并垂直居中 */}
-      {isMe && isFailed && (
+      {/* ❗ 红色感叹号或轻量化「已读 / 未读 / 发送中」回执标签，紧贴己方气泡左下侧 */}
+      {isMe && isFailed ? (
         <TouchableOpacity
           style={styles.failedBadge}
           onPress={() => {
@@ -554,7 +556,16 @@ export default React.memo(function MessageBubble({
         >
           <Ionicons name="alert-circle" size={18} color="#FF3B30" />
         </TouchableOpacity>
-      )}
+      ) : isMe ? (
+        <Text
+          style={[
+            styles.receiptTag,
+            { color: item.isRead ? chatTheme.mutedText : chatTheme.secondaryText },
+          ]}
+        >
+          {receiptLabel}
+        </Text>
+      ) : null}
 
       <View ref={bubbleRef} style={styles.bubbleWrapper}>
         <Pressable
@@ -563,8 +574,8 @@ export default React.memo(function MessageBubble({
             const isAudio = msgType === 'audio';
             return [
               styles.bubble, isMe ? styles.bubbleMe : styles.bubbleOther,
-              // 🚨 消除 40px 悬空留白：发送失败时去掉 marginLeft: 40，让感叹号紧贴气泡外壁
-              (isMe && isFailed) && { marginLeft: 2 },
+              // 己方左侧已有失败图标或已读回执标签，收紧多余左边距让标签自然贴近气泡外壁
+              isMe && { marginLeft: 4 },
               { 
                 backgroundColor: isMedia ? 'transparent' : (isMe ? chatTheme.bubbleOutBg : chatTheme.bubbleInBg), 
                 borderTopLeftRadius: isMedia ? 16 : isAudio ? 24 : 20,
@@ -695,6 +706,7 @@ const styles = StyleSheet.create({
   messageRow: { flexDirection: 'row', marginBottom: 16, alignItems: 'center' }, messageRowMe: { justifyContent: 'flex-end' }, messageRowOther: { justifyContent: 'flex-start' },
   bubbleWrapper: { maxWidth: '75%', overflow: 'hidden', borderRadius: 20 }, bubble: { borderRadius: 20 }, bubbleMe: { marginLeft: 40 }, bubbleOther: { marginRight: 40 },
   failedBadge: { marginRight: 2, alignSelf: 'center', justifyContent: 'center', alignItems: 'center' },
+  receiptTag: { fontSize: 11, fontWeight: '500', alignSelf: 'flex-end', marginBottom: 4, marginRight: 4 },
   mediaFallback: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 6 },
   mediaFallbackText: { color: 'rgba(255,255,255,0.6)', fontSize: 12, fontWeight: '500' },
   messageText: { fontSize: 16, lineHeight: 22 },

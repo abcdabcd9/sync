@@ -201,6 +201,7 @@ export function useMediaUpload({
           mediaWidth: assetW,
           mediaHeight: assetH,
           isMe: true,
+          status: 'sending',
           timestamp: Date.now(),
         });
         optimisticInserted = true;
@@ -224,15 +225,28 @@ export function useMediaUpload({
         });
         if (!sent.ok) throw new Error(sent.error || 'send failed');
 
+        const finalId = sent.msgId || msgId;
         const sandboxMedia =
-          sandboxMediaUri || (await resolveLocalMedia(msgId, isVideo ? 'video' : 'image'));
-        const sandboxThumb = sandboxThumbUri || (await resolveLocalMedia(msgId, 'thumb'));
+          (finalId !== msgId && (sandboxMediaUri || localMediaUri)
+            ? await persistMedia(sandboxMediaUri || localMediaUri, finalId, isVideo ? 'video' : 'image')
+            : null) ||
+          sandboxMediaUri ||
+          (await resolveLocalMedia(finalId, isVideo ? 'video' : 'image'));
+        const sandboxThumb =
+          (finalId !== msgId && (sandboxThumbUri || localThumbFinal)
+            ? await persistMedia(sandboxThumbUri || localThumbFinal, finalId, 'thumb')
+            : null) ||
+          sandboxThumbUri ||
+          (await resolveLocalMedia(finalId, 'thumb'));
         patchMessage?.(msgId, {
-          id: sent.msgId || msgId,
+          id: finalId,
+          mediaUrl: mediaResult.path,
+          thumbnailUrl: thumbResult?.path ?? null,
           remotePath: mediaResult.path,
           remoteThumbPath: thumbResult?.path ?? null,
           localUri: sandboxMedia || localMediaUri,
           localThumbUri: sandboxThumb || localThumbFinal,
+          status: 'sent',
         });
 
         const msgLabel = isVideo ? '[视频]' : '[图片]';

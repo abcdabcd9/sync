@@ -195,7 +195,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const handleSendText = useCallback(async (text: string) => {
     if (!user || !targetId) return;
     const msgId = Crypto.randomUUID();
-    saveAndSend({ id: msgId, type: 'text', text, isMe: true, timestamp: Date.now() });
+    saveAndSend({ id: msgId, type: 'text', text, isMe: true, status: 'sending', timestamp: Date.now() });
     const sent = await sendAgoraChatMessage(user.id, targetId, {
       type: 'text',
       text,
@@ -205,9 +205,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       patchMessage(msgId, { status: 'failed' });
       return;
     }
-    if (sent.msgId && sent.msgId !== msgId) {
-      patchMessage(msgId, { id: sent.msgId, status: 'sent' });
-    }
+    patchMessage(msgId, { id: sent.msgId || msgId, status: 'sent' });
     void sendPushNotification(targetId, '', text, { type: 'chat', targetId: user.id });
   }, [user, targetId, saveAndSend, patchMessage]);
 
