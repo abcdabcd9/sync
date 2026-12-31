@@ -1,3 +1,4 @@
+import { PermissionsAndroid, Platform } from 'react-native';
 import {
   ChannelProfileType,
   ClientRoleType,
@@ -7,6 +8,27 @@ import {
 } from 'react-native-agora';
 import { api } from '../../convex/_generated/api';
 import { convexClient } from './convex';
+
+async function ensureAndroidCallPermissions(isVideo: boolean): Promise<boolean> {
+  if (Platform.OS !== 'android') return true;
+  try {
+    const perms: (typeof PermissionsAndroid.PERMISSIONS)[keyof typeof PermissionsAndroid.PERMISSIONS][] = [
+      PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+    ];
+    if (isVideo) {
+      perms.push(PermissionsAndroid.PERMISSIONS.CAMERA);
+    }
+    if (typeof Platform.Version === 'number' && Platform.Version >= 31 && PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT) {
+      perms.push(PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT);
+    }
+    const results = await PermissionsAndroid.requestMultiple(perms);
+    const micOk = results[PermissionsAndroid.PERMISSIONS.RECORD_AUDIO] === PermissionsAndroid.RESULTS.GRANTED;
+    const camOk = !isVideo || results[PermissionsAndroid.PERMISSIONS.CAMERA] === PermissionsAndroid.RESULTS.GRANTED;
+    return micOk && camOk;
+  } catch {
+    return false;
+  }
+}
 
 let activeEngine: IRtcEngine | null = null;
 let activeHandler: IRtcEngineEventHandler | null = null;
@@ -23,6 +45,11 @@ export interface JoinRtcCallOptions {
 export async function joinAgoraRtcCall(opts: JoinRtcCallOptions): Promise<boolean> {
   if (!convexClient) return false;
   try {
+    const granted = await ensureAndroidCallPermissions(opts.isVideo);
+    if (!granted) {
+      console.warn('⚠️ Android 音视频通话权限未授予');
+      return false;
+    }
     await leaveAgoraRtcCall();
 
     const { appId, token, channelName, uid } = await convexClient.action(api.agora.getRtcToken, {

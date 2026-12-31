@@ -23,6 +23,12 @@ function inferExtFromMime(mimeType: string, uri: string): string {
   return 'jpg';
 }
 
+function normalizeUploadUri(rawUri: string): string {
+  const trimmed = rawUri.trim();
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return trimmed;
+  return `file://${trimmed}`;
+}
+
 /**
  * 直传 Convex File Storage（主要用于需要 Convex Storage ID 的头像/封面/语音转写）
  */
@@ -34,8 +40,9 @@ export async function uploadLocalUriToConvex(
   if (!convexClient) {
     throw new Error('Convex 客户端未配置');
   }
+  const safeUri = normalizeUploadUri(localUri);
   const uploadUrl = await convexClient.mutation(api.storage.generateUploadUrl, {});
-  const localResp = await fetch(localUri);
+  const localResp = await fetch(safeUri);
   const blob = await localResp.blob();
 
   const uploadResp = await fetch(uploadUrl, {
@@ -72,13 +79,14 @@ export async function uploadLocalUriToR2OrConvex(
     throw new Error('Convex 客户端未配置');
   }
   try {
-    const ext = inferExtFromMime(mimeType, localUri);
+    const safeUri = normalizeUploadUri(localUri);
+    const ext = inferExtFromMime(mimeType, safeUri);
     const { r2Key, uploadUrl, readUrl } = await convexClient.action(api.r2.createUploadUrl, {
       scope,
       mimeType,
       ext,
     });
-    const localResp = await fetch(localUri);
+    const localResp = await fetch(safeUri);
     const blob = await localResp.blob();
     const putResp = await fetch(uploadUrl, {
       method: 'PUT',

@@ -50,6 +50,20 @@
             "backgroundColor": "#0d0d11"
           }
         }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "packagingOptions": {
+              "pickFirst": [
+                "lib/**/libaosl.so",
+                "lib/**/libc++_shared.so"
+              ]
+            },
+            "extraProguardRules": "-keep class io.agora.** { *; }\n-keep class com.hyphenate.** { *; }\n-keep class com.chatsdk.** { *; }"
+          }
+        }
       ]
     ],
     "ios": {

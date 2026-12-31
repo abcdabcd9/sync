@@ -5,6 +5,9 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
 import * as Clipboard from 'expo-clipboard';
 
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
+import { convexClient } from '../../services/convex';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
@@ -134,7 +137,16 @@ export default function FriendSettingsScreen() {
           text: blocked ? '移出' : '加入',
           style: blocked ? 'default' : 'destructive',
           onPress: () => {
+            const nextBlocked = !blocked;
             prefs.toggleBlock(id);
+            if (convexClient && id) {
+              convexClient
+                .mutation(api.friends.updateFriendMeta, {
+                  friendId: id as Id<'users'>,
+                  isBlocked: nextBlocked,
+                })
+                .catch(() => {});
+            }
             haptic.success();
           },
         },
@@ -275,8 +287,17 @@ export default function FriendSettingsScreen() {
           <FigmaSwitch
             value={prefs.isStarred(id)}
             onValueChange={() => {
+              const nextStarred = !prefs.isStarred(id);
               haptic.light();
               prefs.toggleStar(id);
+              if (convexClient && id) {
+                convexClient
+                  .mutation(api.friends.updateFriendMeta, {
+                    friendId: id as Id<'users'>,
+                    isStarred: nextStarred,
+                  })
+                  .catch(() => {});
+              }
             }}
             activeColor={palette.success}
             inactiveColor={isDark ? '#3a3b40' : '#e4e4e9'}

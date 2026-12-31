@@ -4,6 +4,9 @@ import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams } from 'expo-router';
 
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
+import { convexClient } from '../../services/convex';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
@@ -55,6 +58,16 @@ export default function FriendPermissionScreen() {
     haptic.selection();
     setSelected(key);
     AsyncStorage.setItem(storageKey, key).catch(() => {});
+    if (convexClient && id) {
+      const chatOnly = key === 'chat';
+      convexClient
+        .mutation(api.friends.updateFriendMeta, {
+          friendId: id as Id<'users'>,
+          hideMyMoments: chatOnly,
+          hideTheirMoments: chatOnly,
+        })
+        .catch(() => {});
+    }
     haptic.success();
   };
 

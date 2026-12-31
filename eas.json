@@ -8,7 +8,16 @@
       "developmentClient": true,
       "distribution": "internal",
       "channel": "development",
-      "environment": "development"
+      "environment": "development",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_CONVEX_URL": "https://giant-dotterel-118.eu-west-1.convex.cloud",
+        "EXPO_PUBLIC_CONVEX_SITE_URL": "https://giant-dotterel-118.eu-west-1.convex.site",
+        "EXPO_PUBLIC_AGORA_APP_ID": "7f2196c7d1c44c789353be9489552e17",
+        "EXPO_PUBLIC_AGORA_CHAT_APPKEY": "71200105639#200147958"
+      }
     },
     "preview": {
       "distribution": "internal",
@@ -17,12 +26,24 @@
       "developmentClient": false,
       "android": {
         "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_CONVEX_URL": "https://giant-dotterel-118.eu-west-1.convex.cloud",
+        "EXPO_PUBLIC_CONVEX_SITE_URL": "https://giant-dotterel-118.eu-west-1.convex.site",
+        "EXPO_PUBLIC_AGORA_APP_ID": "7f2196c7d1c44c789353be9489552e17",
+        "EXPO_PUBLIC_AGORA_CHAT_APPKEY": "71200105639#200147958"
       }
     },
     "production": {
       "autoIncrement": true,
       "channel": "production",
-      "environment": "production"
+      "environment": "production",
+      "env": {
+        "EXPO_PUBLIC_CONVEX_URL": "https://giant-dotterel-118.eu-west-1.convex.cloud",
+        "EXPO_PUBLIC_CONVEX_SITE_URL": "https://giant-dotterel-118.eu-west-1.convex.site",
+        "EXPO_PUBLIC_AGORA_APP_ID": "7f2196c7d1c44c789353be9489552e17",
+        "EXPO_PUBLIC_AGORA_CHAT_APPKEY": "71200105639#200147958"
+      }
     }
   },
   "submit": {
