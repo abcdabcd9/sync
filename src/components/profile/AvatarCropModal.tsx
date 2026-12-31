@@ -65,10 +65,20 @@ function createCropPanResponder(bridge: CropPanBridge, pan: Animated.ValueXY) {
 let cachedAvatarPhotos: MediaLibrary.Asset[] = [];
 
 async function ensureAvatarMediaPermission(): Promise<boolean> {
-  const current = await MediaLibrary.getPermissionsAsync();
-  if (current.status === 'granted' || current.accessPrivileges === 'limited') return true;
-  const requested = await MediaLibrary.requestPermissionsAsync();
-  return requested.status === 'granted' || requested.accessPrivileges === 'limited';
+  try {
+    const current = await MediaLibrary.getPermissionsAsync();
+    if (current.granted || current.status === 'granted' || current.accessPrivileges === 'limited') {
+      return true;
+    }
+    const requested = await MediaLibrary.requestPermissionsAsync();
+    return Boolean(
+      requested.granted ||
+        requested.status === 'granted' ||
+        requested.accessPrivileges === 'limited',
+    );
+  } catch {
+    return false;
+  }
 }
 
 export default function AvatarCropModal({
@@ -172,7 +182,9 @@ export default function AvatarCropModal({
     haptic.light();
     let uri = selectedAsset.uri;
     try {
-      const info = await MediaLibrary.getAssetInfoAsync(selectedAsset);
+      const info = await MediaLibrary.getAssetInfoAsync(selectedAsset, {
+        shouldDownloadFromNetwork: true,
+      });
       if (info?.localUri) uri = info.localUri;
     } catch {}
     setCropUri(uri);

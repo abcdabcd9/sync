@@ -2,7 +2,10 @@ import type { ContactProfileParams } from '../types/navigation';
 import React, { useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useQuery } from 'convex/react';
 
+import { api } from '../../convex/_generated/api';
+import type { Id } from '../../convex/_generated/dataModel';
 import { useAppTheme } from '../context/ThemeContext';
 import { useHealthData } from '../hooks/useHealthData';
 import { haptic } from '../constants/haptics';
@@ -30,8 +33,17 @@ export default function ContactProfileScreen() {
   const { id, nickname, sync_id, username, remark } =
     useLocalSearchParams<Partial<ContactProfileParams>>();
 
-  const displayName = remark || nickname || username || '未知用户';
-  const displayId = sync_id || username || '';
+  const liveProfiles = useQuery(
+    api.users.getProfilesByIds,
+    id ? { ids: [id as Id<'users'>] } : 'skip',
+  );
+  const liveProfile = liveProfiles?.[0] ?? null;
+
+  const liveNickname = liveProfile?.nickname || nickname || username || '';
+  const displayName = remark || liveNickname || '未知用户';
+  const displayId = liveProfile?.syncId || sync_id || username || '';
+  const avatarUrl = liveProfile?.avatarUrl ?? null;
+  const bioText = liveProfile?.bio?.trim() || '';
   const isBoundPartner = Boolean(id && health?.partnerId === id);
 
   const handleOpenFriendSettings = () => {
@@ -111,6 +123,7 @@ export default function ContactProfileScreen() {
         <ChatAvatar
           seed={id || displayName}
           name={displayName}
+          avatarUrl={avatarUrl}
           size={96}
           radius={24}
           dark={isDark}
@@ -126,11 +139,19 @@ export default function ContactProfileScreen() {
             Sync ID {displayId}
           </Text>
         )}
-        {remark ? (
+        {remark && liveNickname ? (
           <Text style={[chatType.timestamp, font('400'), { color: palette.mutedText }]}>
-            原昵称 {nickname || username}
+            原昵称 {liveNickname}
           </Text>
         ) : null}
+        {bioText !== '' && (
+          <Text
+            numberOfLines={2}
+            style={[chatType.timestamp, font('400'), { color: palette.secondaryText, textAlign: 'center', marginTop: 2 }]}
+          >
+            {bioText}
+          </Text>
+        )}
       </View>
 
       <View style={styles.actionStack}>

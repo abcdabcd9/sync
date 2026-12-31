@@ -488,15 +488,22 @@ export default function AccountInfoScreen() {
       const client = convexClient;
       if (client) {
         uploadLocalUriToConvex(savedUri, 'cover', 'image/jpeg')
-          .then((uploaded) =>
-            client.mutation(api.users.updateProfile, {
+          .then(async (uploaded) => {
+            await client.mutation(api.users.updateProfile, {
               coverStorageId: uploaded.storageId,
-            }),
-          )
-          .catch(() => {});
+            });
+            if (uploaded.url) {
+              const nextProfile = normalizeProfile({ ...profileRef.current, cover_url: uploaded.url });
+              setProfile(nextProfile);
+              writeProfileCache(nextProfile);
+            }
+          })
+          .catch((err) => {
+            console.warn('⚠️ 主页背景云端同步失败:', (err as { message?: string } | null)?.message ?? err);
+          });
       }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      Alert.alert('背景已更新', '新的个人主页背景图片已保存。');
+      Alert.alert('背景已更新', '新的个人主页与朋友圈背景已同步至云端。');
     } catch {
       Alert.alert('更换失败', '请稍后重试选择照片。');
     }
@@ -507,13 +514,24 @@ export default function AccountInfoScreen() {
     if (!user?.id) return;
     setLocalCoverUri(null);
     await AsyncStorage.removeItem(`@profile_cover_${user.id}`).catch(() => {});
+    if (convexClient) {
+      convexClient
+        .mutation(api.users.updateProfile, { clearCover: true })
+        .then(() => {
+          const nextProfile = normalizeProfile({ ...profileRef.current, cover_url: null });
+          setProfile(nextProfile);
+          writeProfileCache(nextProfile);
+        })
+        .catch(() => {});
+    }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   };
 
   const displayNickname = profile?.nickname || '我的昵称';
   const avatarChar = getInitialChar(profile?.nickname || profile?.sync_id, 'S');
   const avatarUri = localAvatarUri || profile?.avatar_url || null;
-  const bioText = health?.motto || '记录生活中的每一个瞬间。';
+  const coverUri = localCoverUri || profile?.cover_url || null;
+  const bioText = health?.motto || profile?.motto || '记录生活中的每一个瞬间。';
 
   return (
     <SettingsPage
@@ -579,14 +597,14 @@ export default function AccountInfoScreen() {
                 setCoverSheetVisible(true);
               }}
               accessibilityRole="button"
-              accessibilityLabel={localCoverUri ? '主页背景，已自定义图片' : '主页背景，默认渐变'}
+              accessibilityLabel={coverUri ? '主页背景，已自定义图片' : '主页背景，默认渐变'}
             >
               <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
                 主页背景
               </Text>
               <View style={styles.rowRight}>
-                {localCoverUri ? (
-                  <Image source={{ uri: localCoverUri }} style={styles.coverThumb} resizeMode="cover" />
+                {coverUri ? (
+                  <Image source={{ uri: coverUri }} style={styles.coverThumb} resizeMode="cover" />
                 ) : (
                   <Text
                     numberOfLines={1}
@@ -783,7 +801,7 @@ export default function AccountInfoScreen() {
               void handlePickCover();
             },
           },
-          ...(localCoverUri
+          ...(coverUri
             ? [
                 {
                   label: '恢复默认风景封面',

@@ -25,12 +25,17 @@ export const listFriends = query({
         const avatarUrl = u.avatarStorageId
           ? (await ctx.storage.getUrl(u.avatarStorageId)) ?? u.avatarUrl ?? null
           : u.avatarUrl ?? null;
+        const coverUrl = u.coverStorageId
+          ? (await ctx.storage.getUrl(u.coverStorageId)) ?? u.coverUrl ?? null
+          : u.coverUrl ?? null;
         return {
           id: u._id,
           syncId: u.syncId,
           nickname: u.nickname,
           username: u.username,
+          bio: u.bio ?? null,
           avatarUrl,
+          coverUrl,
           remark: m?.remark ?? null,
           isStarred: Boolean(m?.isStarred),
           isMuted: Boolean(m?.isMuted),

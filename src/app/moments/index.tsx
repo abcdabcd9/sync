@@ -28,6 +28,7 @@ import { useProfileCache } from '../../hooks/profile/useProfileCache';
 import { useMutation, useQuery } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
+import { convexClient } from '../../services/convex';
 import { uploadLocalUriToConvex } from '../../services/convexMedia';
 import { haptic } from '../../constants/haptics';
 import GlassSurface from '../../components/ui/GlassSurface';
@@ -114,7 +115,7 @@ export default function MomentsScreen() {
   const insets = useSafeAreaInsets();
   const { user } = useAuth()!;
   const { settings } = useAppSettings();
-  const { profile } = useProfileCache(user);
+  const { profile, updateLocalProfile } = useProfileCache(user);
 
   const uid = user?.id || 'guest';
   const storageKey = `@sync_moments_v1_${uid}`;
@@ -270,12 +271,35 @@ export default function MomentsScreen() {
     setCoverUri(saved);
     AsyncStorage.setItem(coverKey, saved).catch(() => {});
     haptic.success();
+    const client = convexClient;
+    if (user?.id && client) {
+      uploadLocalUriToConvex(saved, 'cover', 'image/jpeg')
+        .then(async (uploaded) => {
+          await client.mutation(api.users.updateProfile, {
+            coverStorageId: uploaded.storageId,
+          });
+          if (uploaded.url) {
+            updateLocalProfile({ id: user.id, cover_url: uploaded.url });
+          }
+        })
+        .catch((err) => {
+          console.warn('⚠️ 朋友圈封面云端同步失败:', (err as { message?: string } | null)?.message ?? err);
+        });
+    }
   };
 
   const handleResetCover = () => {
     setCoverSheetOpen(false);
     setCoverUri(null);
     AsyncStorage.removeItem(coverKey).catch(() => {});
+    if (user?.id && convexClient) {
+      convexClient
+        .mutation(api.users.updateProfile, { clearCover: true })
+        .then(() => {
+          updateLocalProfile({ id: user.id, cover_url: null });
+        })
+        .catch(() => {});
+    }
     haptic.light();
   };
 
@@ -410,8 +434,12 @@ export default function MomentsScreen() {
           accessibilityLabel="更换朋友圈封面"
           style={styles.coverWrap}
         >
-          {coverUri ? (
-            <Image source={{ uri: coverUri }} contentFit="cover" style={StyleSheet.absoluteFill} />
+          {coverUri || profile?.cover_url ? (
+            <Image
+              source={{ uri: coverUri || profile?.cover_url || '' }}
+              contentFit="cover"
+              style={StyleSheet.absoluteFill}
+            />
           ) : (
             <LinearGradient
               colors={isDark ? ['#1A293B', '#2A3D52', pageBg] : ['#4C6A8C', '#8FA8C2', pageBg]}
@@ -599,7 +627,7 @@ export default function MomentsScreen() {
               setCoverPickerOpen(true);
             },
           },
-          ...(coverUri
+          ...(coverUri || profile?.cover_url
             ? [
                 {
                   label: '恢复默认风景封面',

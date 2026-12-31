@@ -71,6 +71,7 @@ export default function FriendMomentsScreen() {
 
   const prof = profileRows?.[0];
   const friendAvatarUrl = prof?.avatarUrl ?? null;
+  const friendCoverUrl = prof?.coverUrl ?? null;
   const friendName = prof?.nickname?.trim() || prof?.username?.trim() || nickname || '好友';
   const items = momentsData ?? [];
   const loading = Boolean(authorId) && momentsData === undefined;
@@ -127,18 +128,26 @@ export default function FriendMomentsScreen() {
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom + 36, 48) }}
         showsVerticalScrollIndicator={false}
       >
-        {/* 顶部融合封面（低饱和胶片渐变，底部柔和融入画布底色） */}
+        {/* 顶部融合封面（好友自选云端封面优先，未设置时展示低饱和胶片渐变） */}
         <View style={[styles.coverContainer, { height: coverHeight }]}>
-          <LinearGradient
-            colors={
-              isDark
-                ? ['#263142', '#1C2430', '#181E27']
-                : ['#6F8096', '#4E5F75', '#3A4758']
-            }
-            start={{ x: 0.12, y: 0 }}
-            end={{ x: 0.88, y: 1 }}
-            style={StyleSheet.absoluteFill}
-          />
+          {friendCoverUrl ? (
+            <Image
+              source={{ uri: friendCoverUrl }}
+              contentFit="cover"
+              style={StyleSheet.absoluteFill}
+            />
+          ) : (
+            <LinearGradient
+              colors={
+                isDark
+                  ? ['#263142', '#1C2430', '#181E27']
+                  : ['#6F8096', '#4E5F75', '#3A4758']
+              }
+              start={{ x: 0.12, y: 0 }}
+              end={{ x: 0.88, y: 1 }}
+              style={StyleSheet.absoluteFill}
+            />
+          )}
           <LinearGradient
             colors={['rgba(0,0,0,0.22)', 'rgba(0,0,0,0.02)', pageBg]}
             locations={[0, 0.58, 1]}

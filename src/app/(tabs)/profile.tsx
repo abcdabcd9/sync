@@ -32,7 +32,7 @@ export default function ProfileScreen() {
   const { user } = useAuth()!;
   const { ownerKey } = useOwnerKey();
 
-  const { profile, loading: loadingProfile, refresh } = useProfileCache(user);
+  const { profile, loading: loadingProfile, refresh, updateLocalProfile } = useProfileCache(user);
   const health = useHealthData();
   const { count: favoritesCount } = useChatFavorites(user);
   const { watchList } = useWatchHistory(user?.id);
@@ -199,18 +199,23 @@ export default function ProfileScreen() {
       const client = convexClient;
       if (client) {
         uploadLocalUriToConvex(savedUri, 'cover', 'image/jpeg')
-          .then((uploaded) =>
-            client.mutation(api.users.updateProfile, {
+          .then(async (uploaded) => {
+            await client.mutation(api.users.updateProfile, {
               coverStorageId: uploaded.storageId,
-            }),
-          )
-          .catch(() => {});
+            });
+            if (uploaded.url) {
+              updateLocalProfile({ id: userId, cover_url: uploaded.url });
+            }
+          })
+          .catch((err) => {
+            console.warn('⚠️ 主页封面云端同步失败:', (err as { message?: string } | null)?.message ?? err);
+          });
       }
       haptic.success();
     } catch {
       Alert.alert('更换失败', '请稍后重试选择图片。');
     }
-  }, [userId]);
+  }, [userId, updateLocalProfile]);
 
   const handleEditCover = () => {
     haptic.light();
@@ -296,7 +301,7 @@ export default function ProfileScreen() {
               handlePickCoverImage();
             },
           },
-          ...(localCoverUri
+          ...(localCoverUri || profile?.cover_url
             ? [
                 {
                   label: '恢复默认风景封面',
@@ -306,6 +311,14 @@ export default function ProfileScreen() {
                     if (userId) {
                       setLocalCoverUri(null);
                       AsyncStorage.removeItem(`@profile_cover_${userId}`).catch(() => {});
+                      if (convexClient) {
+                        convexClient
+                          .mutation(api.users.updateProfile, { clearCover: true })
+                          .then(() => {
+                            updateLocalProfile({ id: userId, cover_url: null });
+                          })
+                          .catch(() => {});
+                      }
                       haptic.light();
                     }
                   },

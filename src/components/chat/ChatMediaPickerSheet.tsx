@@ -86,12 +86,20 @@ function resolveMediaTypes(kind: MediaPickerKind): MediaLibrary.MediaTypeValue[]
 }
 
 async function ensureMediaPermission(): Promise<boolean> {
-  const current = await MediaLibrary.getPermissionsAsync();
-  if (current.status === 'granted' || current.accessPrivileges === 'limited') {
-    return true;
+  try {
+    const current = await MediaLibrary.getPermissionsAsync();
+    if (current.granted || current.status === 'granted' || current.accessPrivileges === 'limited') {
+      return true;
+    }
+    const requested = await MediaLibrary.requestPermissionsAsync();
+    return Boolean(
+      requested.granted ||
+        requested.status === 'granted' ||
+        requested.accessPrivileges === 'limited',
+    );
+  } catch {
+    return false;
   }
-  const requested = await MediaLibrary.requestPermissionsAsync();
-  return requested.status === 'granted' || requested.accessPrivileges === 'limited';
 }
 
 // 统一的抽屉弹簧参数：展开、弹回、收回关闭全部共用同一套物理速度曲线（零过冲拖尾、120fps 纯原生驱动）
@@ -1439,7 +1447,7 @@ export default function ChatMediaPickerSheet({
         let uri = asset.uri;
         try {
           const info = await MediaLibrary.getAssetInfoAsync(asset, {
-            shouldDownloadFromNetwork: useOriginal,
+            shouldDownloadFromNetwork: true,
           });
           if (info?.localUri) uri = info.localUri;
         } catch {}

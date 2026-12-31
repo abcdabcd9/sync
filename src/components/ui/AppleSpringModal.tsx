@@ -1,4 +1,4 @@
-import React, { useEffect, useState, type ReactNode } from 'react';
+import React, { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Animated,
   Easing,
@@ -26,6 +26,8 @@ export interface AppleSpringModalProps {
   backdropColor?: string;
   /** 内容外层样式 */
   contentStyle?: StyleProp<ViewStyle>;
+  /** 原生 Modal 完全退场卸载后的回调（用于 iOS 上安全连续拉起下一个 Modal 或系统相册） */
+  onDismissed?: () => void;
 }
 
 /**
@@ -42,6 +44,7 @@ export default function AppleSpringModal({
   avoidKeyboard = false,
   backdropColor = 'rgba(0,0,0,0.38)',
   contentStyle,
+  onDismissed,
 }: AppleSpringModalProps) {
   const reduceMotion = useReduceMotionPreference();
   const [mounted, setMounted] = useState(visible);
@@ -49,6 +52,31 @@ export default function AppleSpringModal({
   const [cardOpacity] = useState(() => new Animated.Value(0));
   const [cardScale] = useState(() => new Animated.Value(variant === 'dialog' ? 0.9 : 1));
   const [cardTranslateY] = useState(() => new Animated.Value(variant === 'sheet' ? 240 : 18));
+
+  const onDismissedRef = useRef(onDismissed);
+  useEffect(() => {
+    onDismissedRef.current = onDismissed;
+  }, [onDismissed]);
+
+  const dismissedSentRef = useRef(false);
+  const dismissFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const notifyDismissedOnce = useCallback(() => {
+    if (dismissFallbackTimerRef.current) {
+      clearTimeout(dismissFallbackTimerRef.current);
+      dismissFallbackTimerRef.current = null;
+    }
+    if (dismissedSentRef.current) return;
+    dismissedSentRef.current = true;
+    onDismissedRef.current?.();
+  }, []);
+
+  useEffect(() => () => {
+    if (dismissFallbackTimerRef.current) {
+      clearTimeout(dismissFallbackTimerRef.current);
+      dismissFallbackTimerRef.current = null;
+    }
+  }, []);
 
   const [prevVisible, setPrevVisible] = useState(visible);
   if (visible !== prevVisible) {
@@ -58,6 +86,11 @@ export default function AppleSpringModal({
 
   useEffect(() => {
     if (visible) {
+      dismissedSentRef.current = false;
+      if (dismissFallbackTimerRef.current) {
+        clearTimeout(dismissFallbackTimerRef.current);
+        dismissFallbackTimerRef.current = null;
+      }
       if (reduceMotion) {
         backdropOpacity.setValue(1);
         cardOpacity.setValue(1);
@@ -108,10 +141,17 @@ export default function AppleSpringModal({
 
     if (!mounted) return undefined;
     let alive = true;
+    const finishUnmount = () => {
+      if (!alive) return;
+      setMounted(false);
+      // iOS 原生 Modal 卸载后留 80ms 给 UIKit 释放 presentation controller，避免紧接着拉起第二个 Modal/PHPicker 被静默丢弃
+      dismissFallbackTimerRef.current = setTimeout(() => {
+        notifyDismissedOnce();
+      }, Platform.OS === 'ios' ? 80 : 16);
+    };
+
     if (reduceMotion) {
-      const t = setTimeout(() => {
-        if (alive) setMounted(false);
-      }, 0);
+      const t = setTimeout(finishUnmount, 0);
       return () => {
         alive = false;
         clearTimeout(t);
@@ -143,14 +183,14 @@ export default function AppleSpringModal({
         easing: Easing.in(Easing.cubic),
         useNativeDriver: true,
       }),
-    ]).start(({ finished }) => {
-      if (alive && finished) setMounted(false);
+    ]).start(() => {
+      finishUnmount();
     });
 
     return () => {
       alive = false;
     };
-  }, [visible, mounted, variant, reduceMotion, backdropOpacity, cardOpacity, cardScale, cardTranslateY]);
+  }, [visible, mounted, variant, reduceMotion, backdropOpacity, cardOpacity, cardScale, cardTranslateY, notifyDismissedOnce]);
 
   if (!mounted) return null;
 
@@ -188,7 +228,14 @@ export default function AppleSpringModal({
   );
 
   return (
-    <Modal visible transparent animationType="none" statusBarTranslucent onRequestClose={onClose}>
+    <Modal
+      visible
+      transparent
+      animationType="none"
+      statusBarTranslucent
+      onDismiss={notifyDismissedOnce}
+      onRequestClose={onClose}
+    >
       {avoidKeyboard ? (
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}

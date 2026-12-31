@@ -833,7 +833,14 @@ function BindPartnerContent({
               accessibilityRole="button"
               accessibilityLabel={`${label}${isBound ? '，当前已绑定' : '，发送搭子邀请'}`}
             >
-              <ChatAvatar seed={item.id} name={label} size={42} radius={12} dark={isDark} />
+              <ChatAvatar
+                seed={item.id}
+                name={label}
+                avatarUrl={item.avatar_url ?? null}
+                size={42}
+                radius={12}
+                dark={isDark}
+              />
               <Text
                 numberOfLines={1}
                 style={[profileType.rowTitle, font('500'), styles.friendName, { color: palette.primaryText }]}

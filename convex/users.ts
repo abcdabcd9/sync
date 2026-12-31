@@ -76,12 +76,17 @@ export const getProfilesByIds = query({
         const avatarUrl = u.avatarStorageId
           ? (await ctx.storage.getUrl(u.avatarStorageId)) ?? u.avatarUrl ?? null
           : u.avatarUrl ?? null;
+        const coverUrl = u.coverStorageId
+          ? (await ctx.storage.getUrl(u.coverStorageId)) ?? u.coverUrl ?? null
+          : u.coverUrl ?? null;
         return {
           id: u._id,
           syncId: u.syncId,
           nickname: u.nickname,
           username: u.username,
+          bio: u.bio ?? null,
           avatarUrl,
+          coverUrl,
           partnerId: u.partnerId ?? null,
         };
       }),
@@ -122,6 +127,7 @@ export const updateProfile = mutation({
     bio: v.optional(v.string()),
     avatarStorageId: v.optional(v.id("_storage")),
     coverStorageId: v.optional(v.id("_storage")),
+    clearCover: v.optional(v.boolean()),
     allowSearch: v.optional(v.boolean()),
     allowFriendRequest: v.optional(v.boolean()),
   },
@@ -133,7 +139,13 @@ export const updateProfile = mutation({
     if (args.email !== undefined) patch.email = args.email.trim().toLowerCase();
     if (args.bio !== undefined) patch.bio = args.bio.trim().slice(0, 160);
     if (args.avatarStorageId !== undefined) patch.avatarStorageId = args.avatarStorageId;
-    if (args.coverStorageId !== undefined) patch.coverStorageId = args.coverStorageId;
+    if (args.coverStorageId !== undefined) {
+      patch.coverStorageId = args.coverStorageId;
+      patch.coverUrl = undefined;
+    } else if (args.clearCover) {
+      patch.coverStorageId = undefined;
+      patch.coverUrl = undefined;
+    }
     if (args.allowSearch !== undefined) patch.allowSearch = args.allowSearch;
     if (args.allowFriendRequest !== undefined) patch.allowFriendRequest = args.allowFriendRequest;
     await ctx.db.patch(userId, patch);

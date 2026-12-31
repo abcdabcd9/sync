@@ -767,7 +767,14 @@ export function HealthProvider({ children }: HealthProviderProps) {
         .catch(() => {});
     }
   }, [setMaxWater, user?.id, todayStr]);
-  const updateMotto = useCallback((text: string) => { setMotto(text); }, [setMotto]);
+  const updateMotto = useCallback((text: string) => {
+    setMotto(text);
+    if (user?.id && convexClient) {
+      convexClient
+        .mutation(api.users.updateProfile, { bio: text })
+        .catch(() => {});
+    }
+  }, [setMotto, user?.id]);
   const updateMealGuide = useCallback((meal: MealName, text: string) => { setMealGuide(meal, text); }, [setMealGuide]);
 
   // 顺序：① storage 纯本地重置 → ② Haptics → ③ cloud.syncToCloud（防抖）
