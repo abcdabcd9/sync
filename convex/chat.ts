@@ -1,0 +1,373 @@
+import { ConvexError, v } from "convex/values";
+import type { Id } from "./_generated/dataModel";
+import { mutation, query } from "./_generated/server";
+import { areFriends, isBlockedBetween, normalizePair, requireUserId } from "./lib/authGuard";
+
+function buildPairKey(a: Id<"users">, b: Id<"users">): string {
+  const [low, high] = normalizePair(a, b);
+  return `${low}::${high}`;
+}
+
+export const sendMessage = mutation({
+  args: {
+    targetUserId: v.id("users"),
+    clientMsgId: v.string(),
+    type: v.string(),
+    subtype: v.optional(v.string()),
+    text: v.optional(v.string()),
+    mediaUrl: v.optional(v.string()),
+    thumbnailUrl: v.optional(v.string()),
+    duration: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const me = await requireUserId(ctx);
+    if (me === args.targetUserId) {
+      throw new ConvexError({ code: "INVALID_TARGET", message: "不能给自己发消息" });
+    }
+    const [friends, blocked] = await Promise.all([
+      areFriends(ctx, me, args.targetUserId),
+      isBlockedBetween(ctx, me, args.targetUserId),
+    ]);
+    if (!friends) {
+      throw new ConvexError({ code: "NOT_FRIENDS", message: "你们还不是好友" });
+    }
+    if (blocked) {
+      throw new ConvexError({ code: "BLOCKED", message: "消息发送受限" });
+    }
+
+    const cleanClientId = args.clientMsgId.trim().slice(0, 128);
+    if (cleanClientId) {
+      const existing = await ctx.db
+        .query("chatMessages")
+        .withIndex("by_clientMsgId", (q) => q.eq("clientMsgId", cleanClientId))
+        .first();
+      if (existing) {
+        return { ok: true, msgId: existing.clientMsgId, createdAt: existing.createdAt };
+      }
+    }
+
+    const now = Date.now();
+    const pairKey = buildPairKey(me, args.targetUserId);
+    const id = await ctx.db.insert("chatMessages", {
+      pairKey,
+      clientMsgId: cleanClientId || `cvx_${now}_${Math.random().toString(36).slice(2, 8)}`,
+      senderId: me,
+      receiverId: args.targetUserId,
+      type: args.type.slice(0, 32),
+      subtype: args.subtype?.slice(0, 64),
+      text: args.text?.slice(0, 4000),
+      mediaUrl: args.mediaUrl?.slice(0, 1024),
+      thumbnailUrl: args.thumbnailUrl?.slice(0, 1024),
+      duration: typeof args.duration === "number" ? args.duration : undefined,
+      isRead: false,
+      isRecalled: false,
+      deletedFor: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+    const inserted = await ctx.db.get(id);
+    return {
+      ok: true,
+      msgId: inserted?.clientMsgId ?? cleanClientId,
+      createdAt: now,
+    };
+  },
+});
+
+export const listConversation = query({
+  args: {
+    targetUserId: v.id("users"),
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, { targetUserId, limit }) => {
+    const me = await requireUserId(ctx);
+    const pairKey = buildPairKey(me, targetUserId);
+    const takeCount = Math.min(Math.max(limit ?? 60, 1), 200);
+    const rows = await ctx.db
+      .query("chatMessages")
+      .withIndex("by_pair_created", (q) => q.eq("pairKey", pairKey))
+      .order("desc")
+      .take(takeCount);
+
+    return rows
+      .filter((r) => !(r.deletedFor ?? []).includes(me))
+      .map((r) => {
+        const isMe = r.senderId === me;
+        const recalled = Boolean(r.isRecalled);
+        return {
+          id: r.clientMsgId,
+          type: recalled ? "action" : r.type,
+          subtype: recalled ? null : (r.subtype ?? null),
+          text: recalled
+            ? isMe
+              ? "你撤回了一条消息"
+              : "对方撤回了一条消息"
+            : (r.text ?? null),
+          mediaUrl: recalled ? null : (r.mediaUrl ?? null),
+          thumbnailUrl: recalled ? null : (r.thumbnailUrl ?? null),
+          duration: r.duration ?? 0,
+          isMe,
+          isRead: Boolean(r.isRead),
+          isRecalled: recalled,
+          timestamp: r.createdAt,
+        };
+      });
+  },
+});
+
+export const listSummaries = query({
+  args: {},
+  handler: async (ctx) => {
+    const me = await requireUserId(ctx);
+    const [sentRows, recvRows] = await Promise.all([
+      ctx.db
+        .query("chatMessages")
+        .withIndex("by_sender_created", (q) => q.eq("senderId", me))
+        .order("desc")
+        .take(200),
+      ctx.db
+        .query("chatMessages")
+        .withIndex("by_receiver_created", (q) => q.eq("receiverId", me))
+        .order("desc")
+        .take(200),
+    ]);
+
+    const merged = [...sentRows, ...recvRows]
+      .filter((r) => !(r.deletedFor ?? []).includes(me))
+      .sort((a, b) => b.createdAt - a.createdAt);
+
+    const summaries: Record<
+      string,
+      {
+        peerId: string;
+        latestId: string;
+        type: string;
+        subtype: string | null;
+        text: string | null;
+        isMe: boolean;
+        isRecalled: boolean;
+        lastTimestamp: number;
+        unreadCount: number;
+      }
+    > = {};
+
+    for (const r of merged) {
+      const peerId = r.senderId === me ? r.receiverId : r.senderId;
+      const key = String(peerId);
+      const isMe = r.senderId === me;
+      const recalled = Boolean(r.isRecalled);
+      const existing = summaries[key];
+      if (!existing) {
+        summaries[key] = {
+          peerId: key,
+          latestId: r.clientMsgId,
+          type: recalled ? "action" : r.type,
+          subtype: recalled ? null : (r.subtype ?? null),
+          text: recalled
+            ? isMe
+              ? "你撤回了一条消息"
+              : "对方撤回了一条消息"
+            : (r.text ?? null),
+          isMe,
+          isRecalled: recalled,
+          lastTimestamp: r.createdAt,
+          unreadCount: !isMe && !r.isRead ? 1 : 0,
+        };
+      } else if (!isMe && !r.isRead) {
+        existing.unreadCount += 1;
+      }
+    }
+
+    return summaries;
+  },
+});
+
+export const markConversationRead = mutation({
+  args: { targetUserId: v.id("users") },
+  handler: async (ctx, { targetUserId }) => {
+    const me = await requireUserId(ctx);
+    const pairKey = buildPairKey(me, targetUserId);
+    const rows = await ctx.db
+      .query("chatMessages")
+      .withIndex("by_pair_created", (q) => q.eq("pairKey", pairKey))
+      .order("desc")
+      .take(150);
+
+    const now = Date.now();
+    let updated = 0;
+    for (const r of rows) {
+      if (r.receiverId === me && !r.isRead) {
+        await ctx.db.patch(r._id, { isRead: true, updatedAt: now });
+        updated += 1;
+      }
+    }
+    return { ok: true, updated };
+  },
+});
+
+export const recallMessage = mutation({
+  args: { clientMsgId: v.string() },
+  handler: async (ctx, { clientMsgId }) => {
+    const me = await requireUserId(ctx);
+    const row = await ctx.db
+      .query("chatMessages")
+      .withIndex("by_clientMsgId", (q) => q.eq("clientMsgId", clientMsgId))
+      .first();
+    if (!row) return { ok: false, error: "消息不存在" };
+    if (row.senderId !== me) {
+      throw new ConvexError({ code: "FORBIDDEN", message: "只能撤回自己发送的消息" });
+    }
+    await ctx.db.patch(row._id, {
+      isRecalled: true,
+      text: undefined,
+      mediaUrl: undefined,
+      thumbnailUrl: undefined,
+      updatedAt: Date.now(),
+    });
+    return { ok: true };
+  },
+});
+
+export const deleteSingleMessage = mutation({
+  args: { clientMsgId: v.string() },
+  handler: async (ctx, { clientMsgId }) => {
+    const me = await requireUserId(ctx);
+    const row = await ctx.db
+      .query("chatMessages")
+      .withIndex("by_clientMsgId", (q) => q.eq("clientMsgId", clientMsgId))
+      .first();
+    if (!row) return { ok: true };
+    if (row.senderId !== me && row.receiverId !== me) {
+      throw new ConvexError({ code: "FORBIDDEN", message: "无权操作该消息" });
+    }
+    const prev = row.deletedFor ?? [];
+    if (!prev.includes(me)) {
+      await ctx.db.patch(row._id, {
+        deletedFor: [...prev, me],
+        updatedAt: Date.now(),
+      });
+    }
+    return { ok: true };
+  },
+});
+
+export const clearConversation = mutation({
+  args: { targetUserId: v.id("users") },
+  handler: async (ctx, { targetUserId }) => {
+    const me = await requireUserId(ctx);
+    const pairKey = buildPairKey(me, targetUserId);
+    const rows = await ctx.db
+      .query("chatMessages")
+      .withIndex("by_pair_created", (q) => q.eq("pairKey", pairKey))
+      .collect();
+
+    const now = Date.now();
+    for (const r of rows) {
+      const prev = r.deletedFor ?? [];
+      if (!prev.includes(me)) {
+        await ctx.db.patch(r._id, {
+          deletedFor: [...prev, me],
+          updatedAt: now,
+        });
+      }
+    }
+    return { ok: true };
+  },
+});
+
+export const searchMessages = query({
+  args: {
+    targetUserId: v.id("users"),
+    keyword: v.string(),
+  },
+  handler: async (ctx, { targetUserId, keyword }) => {
+    const me = await requireUserId(ctx);
+    const kw = keyword.trim().toLowerCase();
+    if (!kw) return [];
+    const pairKey = buildPairKey(me, targetUserId);
+    const rows = await ctx.db
+      .query("chatMessages")
+      .withIndex("by_pair_created", (q) => q.eq("pairKey", pairKey))
+      .order("desc")
+      .take(300);
+
+    return rows
+      .filter((r) => {
+        if (r.isRecalled) return false;
+        if ((r.deletedFor ?? []).includes(me)) return false;
+        return typeof r.text === "string" && r.text.toLowerCase().includes(kw);
+      })
+      .slice(0, 50)
+      .map((r) => ({
+        id: r.clientMsgId,
+        type: r.type,
+        subtype: r.subtype ?? null,
+        text: r.text ?? null,
+        mediaUrl: r.mediaUrl ?? null,
+        thumbnailUrl: r.thumbnailUrl ?? null,
+        duration: r.duration ?? 0,
+        isMe: r.senderId === me,
+        isRead: Boolean(r.isRead),
+        timestamp: r.createdAt,
+      }));
+  },
+});
+
+export const getTotalUnread = query({
+  args: {},
+  handler: async (ctx) => {
+    const me = await requireUserId(ctx);
+    const unread = await ctx.db
+      .query("chatMessages")
+      .withIndex("by_receiver_read", (q) => q.eq("receiverId", me).eq("isRead", false))
+      .collect();
+    return unread.filter((r) => !(r.deletedFor ?? []).includes(me)).length;
+  },
+});
+
+/**
+ * 实时事件订阅源：供前端 `watchQuery` 零轮询监听新消息、撤回与已读回执
+ *（Expo Go 依赖此通道实现完整实时聊天；Dev Build 同时监听此通道以与 Expo Go 对端互通）。
+ */
+export const listRecentActivity = query({
+  args: {},
+  handler: async (ctx) => {
+    const me = await requireUserId(ctx);
+    const [recv, sent] = await Promise.all([
+      ctx.db
+        .query("chatMessages")
+        .withIndex("by_receiver_created", (q) => q.eq("receiverId", me))
+        .order("desc")
+        .take(40),
+      ctx.db
+        .query("chatMessages")
+        .withIndex("by_sender_created", (q) => q.eq("senderId", me))
+        .order("desc")
+        .take(40),
+    ]);
+
+    const visibleRecv = recv.filter((r) => !(r.deletedFor ?? []).includes(me));
+    const visibleSent = sent.filter((r) => !(r.deletedFor ?? []).includes(me));
+
+    return {
+      incoming: visibleRecv.map((r) => ({
+        id: r.clientMsgId,
+        peerId: String(r.senderId),
+        type: r.isRecalled ? "action" : r.type,
+        subtype: r.isRecalled ? null : (r.subtype ?? null),
+        text: r.isRecalled ? "对方撤回了一条消息" : (r.text ?? null),
+        mediaUrl: r.isRecalled ? null : (r.mediaUrl ?? null),
+        thumbnailUrl: r.isRecalled ? null : (r.thumbnailUrl ?? null),
+        duration: r.duration ?? 0,
+        isRecalled: Boolean(r.isRecalled),
+        timestamp: r.createdAt,
+      })),
+      sentReceipts: visibleSent.map((r) => ({
+        id: r.clientMsgId,
+        peerId: String(r.receiverId),
+        isRead: Boolean(r.isRead),
+        isRecalled: Boolean(r.isRecalled),
+      })),
+    };
+  },
+});

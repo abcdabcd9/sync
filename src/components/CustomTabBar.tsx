@@ -96,6 +96,9 @@ export default function CustomTabBar({
           haptic.success();
         }
       },
+      onSelfReadConversation() {
+        void fetchUnread();
+      },
       onConversationRead() {
         void fetchUnread();
       },

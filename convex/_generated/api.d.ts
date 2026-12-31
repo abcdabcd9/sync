@@ -11,6 +11,7 @@
 import type * as agora from "../agora.js";
 import type * as auth from "../auth.js";
 import type * as calls from "../calls.js";
+import type * as chat from "../chat.js";
 import type * as cinema from "../cinema.js";
 import type * as friends from "../friends.js";
 import type * as health from "../health.js";
@@ -32,6 +33,7 @@ declare const fullApi: ApiFromModules<{
   agora: typeof agora;
   auth: typeof auth;
   calls: typeof calls;
+  chat: typeof chat;
   cinema: typeof cinema;
   friends: typeof friends;
   health: typeof health;

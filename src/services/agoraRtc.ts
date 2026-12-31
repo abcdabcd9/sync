@@ -1,13 +1,50 @@
-import { PermissionsAndroid, Platform } from 'react-native';
-import {
-  ChannelProfileType,
-  ClientRoleType,
-  createAgoraRtcEngine,
-  type IRtcEngine,
-  type IRtcEngineEventHandler,
-} from 'react-native-agora';
+import type { ComponentType } from 'react';
+import { PermissionsAndroid, Platform, type StyleProp, type ViewStyle } from 'react-native';
+import type { IRtcEngine, IRtcEngineEventHandler } from 'react-native-agora';
 import { api } from '../../convex/_generated/api';
 import { convexClient } from './convex';
+import { hasNativeModule, isExpoGoRuntime } from './nativeRuntime';
+
+type AgoraRtcModule = typeof import('react-native-agora');
+
+export interface AgoraSurfaceViewProps {
+  style?: StyleProp<ViewStyle>;
+  zOrderMediaOverlay?: boolean;
+  canvas: { uid: number };
+}
+
+let cachedRtcModule: AgoraRtcModule | null | undefined;
+
+function loadAgoraRtcModule(): AgoraRtcModule | null {
+  if (cachedRtcModule !== undefined) return cachedRtcModule;
+  if (isExpoGoRuntime() || !hasNativeModule('AgoraRtcNg')) {
+    cachedRtcModule = null;
+    return null;
+  }
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    cachedRtcModule = require('react-native-agora') as AgoraRtcModule;
+  } catch {
+    cachedRtcModule = null;
+  }
+  return cachedRtcModule;
+}
+
+/**
+ * 当前运行环境是否包含原生 Agora RTC 引擎（Expo Go 自动返回 false 并优雅降级）。
+ */
+export function isAgoraRtcAvailable(): boolean {
+  return loadAgoraRtcModule() !== null;
+}
+
+/**
+ * 懒加载返回 `RtcSurfaceView` 组件；Expo Go 环境下返回 null（绝不触发原生模块崩溃）。
+ */
+export function getAgoraRtcSurfaceView(): ComponentType<AgoraSurfaceViewProps> | null {
+  const mod = loadAgoraRtcModule();
+  if (!mod?.RtcSurfaceView) return null;
+  return mod.RtcSurfaceView as unknown as ComponentType<AgoraSurfaceViewProps>;
+}
 
 async function ensureAndroidCallPermissions(isVideo: boolean): Promise<boolean> {
   if (Platform.OS !== 'android') return true;
@@ -44,6 +81,8 @@ export interface JoinRtcCallOptions {
 
 export async function joinAgoraRtcCall(opts: JoinRtcCallOptions): Promise<boolean> {
   if (!convexClient) return false;
+  const rtc = loadAgoraRtcModule();
+  if (!rtc) return false;
   try {
     const granted = await ensureAndroidCallPermissions(opts.isVideo);
     if (!granted) {
@@ -57,10 +96,10 @@ export async function joinAgoraRtcCall(opts: JoinRtcCallOptions): Promise<boolea
       uid: 0,
     });
 
-    const engine = createAgoraRtcEngine();
+    const engine = rtc.createAgoraRtcEngine();
     engine.initialize({
       appId,
-      channelProfile: ChannelProfileType.ChannelProfileCommunication,
+      channelProfile: rtc.ChannelProfileType.ChannelProfileCommunication,
     });
 
     const handler: IRtcEngineEventHandler = {
@@ -89,7 +128,7 @@ export async function joinAgoraRtcCall(opts: JoinRtcCallOptions): Promise<boolea
     }
 
     engine.joinChannel(token, channelName, uid, {
-      clientRoleType: ClientRoleType.ClientRoleBroadcaster,
+      clientRoleType: rtc.ClientRoleType.ClientRoleBroadcaster,
       autoSubscribeAudio: true,
       autoSubscribeVideo: opts.isVideo,
       publishMicrophoneTrack: true,

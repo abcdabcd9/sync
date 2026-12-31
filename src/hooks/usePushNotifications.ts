@@ -8,6 +8,7 @@ import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
 import { api } from '../../convex/_generated/api';
 import { convexClient } from '../services/convex';
+import { isExpoGoRuntime } from '../services/nativeRuntime';
 import { useAuth } from './useAuth';
 
 Notifications.setNotificationHandler({
@@ -116,6 +117,12 @@ async function registerForPushNotificationsAsync(): Promise<string | null> {
   }
 
   if (!Device.isDevice) {
+    return null;
+  }
+
+  // Expo SDK 53+ 起 Android Expo Go 不再支持远程 FCM Token，提前静默跳过避免控制台报错；
+  // iOS Expo Go 与所有 Dev Build / 正式版正常注册推送。
+  if (isExpoGoRuntime() && Platform.OS === 'android') {
     return null;
   }
 

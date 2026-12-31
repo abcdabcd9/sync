@@ -287,7 +287,11 @@ export const deleteMyAccount = mutation({
     for (const r of sentReqs) await ctx.db.delete(r._id);
     const recvReqs = await ctx.db.query("friendRequests").withIndex("by_to_status", (q) => q.eq("toUserId", userId)).collect();
     for (const r of recvReqs) await ctx.db.delete(r._id);
-    // 清理转写配额与媒体索引
+    // 清理转写配额、云端聊天消息与媒体索引
+    const sentMsgs = await ctx.db.query("chatMessages").withIndex("by_sender_created", (q) => q.eq("senderId", userId)).collect();
+    for (const m of sentMsgs) await ctx.db.delete(m._id);
+    const recvMsgs = await ctx.db.query("chatMessages").withIndex("by_receiver_created", (q) => q.eq("receiverId", userId)).collect();
+    for (const m of recvMsgs) await ctx.db.delete(m._id);
     const quotas = await ctx.db.query("transcribeQuota").withIndex("by_user_date", (q) => q.eq("userId", userId)).collect();
     for (const qt of quotas) await ctx.db.delete(qt._id);
     const mediaRows = await ctx.db.query("mediaObjects").withIndex("by_owner", (q) => q.eq("ownerId", userId)).collect();

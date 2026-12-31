@@ -325,10 +325,14 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
         if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
         void fetchAll();
       },
-      onConversationRead(peerAgoraId) {
+      onSelfReadConversation(targetConvexId) {
         if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
-        const partnerId = agoraToConvexRef.current.get(peerAgoraId) ?? peerAgoraId;
-        setUnreadCounts((prev) => ({ ...prev, [partnerId]: 0 }));
+        setUnreadCounts((prev) => ({ ...prev, [targetConvexId]: 0 }));
+      },
+      onMessageSent(sentMsg, targetConvexId) {
+        if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
+        setLatestMessages((prev) => ({ ...prev, [targetConvexId]: formatAgoraPreview(sentMsg) }));
+        setLastMsgTimes((prev) => ({ ...prev, [targetConvexId]: sentMsg.timestamp || Date.now() }));
       },
     });
   }, [user?.id, ownerKey, isOwnerKeyCurrent, fetchAll]);

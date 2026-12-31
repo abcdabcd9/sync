@@ -256,4 +256,28 @@ export default defineSchema({
   })
     .index("by_callee_status", ["calleeId", "status"])
     .index("by_channel", ["channelName"]),
+
+  // 18. 通用单聊云端消息通道（供 Expo Go 零原生依赖自动降级，并与 Agora Chat 互通去重）
+  chatMessages: defineTable({
+    pairKey: v.string(),
+    clientMsgId: v.string(),
+    senderId: v.id("users"),
+    receiverId: v.id("users"),
+    type: v.string(),
+    subtype: v.optional(v.string()),
+    text: v.optional(v.string()),
+    mediaUrl: v.optional(v.string()),
+    thumbnailUrl: v.optional(v.string()),
+    duration: v.optional(v.number()),
+    isRead: v.boolean(),
+    isRecalled: v.optional(v.boolean()),
+    deletedFor: v.optional(v.array(v.id("users"))),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_pair_created", ["pairKey", "createdAt"])
+    .index("by_receiver_read", ["receiverId", "isRead"])
+    .index("by_sender_created", ["senderId", "createdAt"])
+    .index("by_receiver_created", ["receiverId", "createdAt"])
+    .index("by_clientMsgId", ["clientMsgId"]),
 });

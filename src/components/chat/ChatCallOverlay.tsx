@@ -10,12 +10,13 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery } from 'convex/react';
-import { RtcSurfaceView } from 'react-native-agora';
 
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
 import { convexClient } from '../../services/convex';
 import {
+  getAgoraRtcSurfaceView,
+  isAgoraRtcAvailable,
   joinAgoraRtcCall,
   leaveAgoraRtcCall,
   setRtcCameraEnabled,
@@ -51,6 +52,9 @@ function formatCallClock(sec: number): string {
   const s = sec % 60;
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
+
+const RTC_SUPPORTED = isAgoraRtcAvailable();
+const SafeRtcSurfaceView = getAgoraRtcSurfaceView();
 
 /**
  * 语音通话 / 视频通话全套交互界面（接入真实 Agora RTC 音视频引擎 + Convex 实时信令）：
@@ -149,6 +153,12 @@ export default function ChatCallOverlay({
         if (!cancelled) setActiveCallId(incomingCallId);
       }, 0);
     } else if (direction === 'outgoing' && peerId && convexClient) {
+      if (!RTC_SUPPORTED) {
+        return () => {
+          cancelled = true;
+          clearTimeout(initTimer);
+        };
+      }
       void (async () => {
         try {
           const { callId, channelName } = await convexClient.mutation(api.calls.startCall, {
@@ -213,8 +223,9 @@ export default function ChatCallOverlay({
 
   const initialChar = (peerName || '友').trim().slice(0, 1).toUpperCase();
   const isVideo = kind === 'video';
-  const statusText =
-    phase === 'incoming'
+  const statusText = !RTC_SUPPORTED
+    ? 'Expo Go 预览模式暂不支持实时音视频通话，请使用开发版或正式版'
+    : phase === 'incoming'
       ? isVideo
         ? '视频通话邀请'
         : '语音通话邀请'
@@ -323,9 +334,9 @@ export default function ChatCallOverlay({
           { backgroundColor: showVideoCanvas ? remoteCanvasBg : palette.pageBg },
         ]}
       >
-        {/* 远端真实视频全屏画面层（Agora RtcSurfaceView） */}
-        {showVideoCanvas && remoteUid !== null ? (
-          <RtcSurfaceView
+        {/* 远端真实视频全屏画面层（Agora RtcSurfaceView，Expo Go 下自动跳过） */}
+        {showVideoCanvas && remoteUid !== null && SafeRtcSurfaceView ? (
+          <SafeRtcSurfaceView
             style={StyleSheet.absoluteFill}
             canvas={{ uid: remoteUid }}
           />
@@ -374,8 +385,8 @@ export default function ChatCallOverlay({
                 },
               ]}
             >
-              {cameraOn && rtcJoined ? (
-                <RtcSurfaceView
+              {cameraOn && rtcJoined && SafeRtcSurfaceView ? (
+                <SafeRtcSurfaceView
                   style={StyleSheet.absoluteFill}
                   zOrderMediaOverlay
                   canvas={{ uid: 0 }}
