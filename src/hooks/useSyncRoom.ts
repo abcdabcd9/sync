@@ -33,6 +33,11 @@ import type {
 // 弹幕最大保留条数（防止长时间播放导致数组无限增长 → 内存泄露）
 const MAX_DANMAKU_COUNT = 100;
 
+// Realtime 断线自动重连参数（P2.3）：有限指数退避，避免弱网死循环打爆连接
+const RECONNECT_BASE_MS = 1500;
+const RECONNECT_MAX_MS = 15000;
+const RECONNECT_MAX_ATTEMPTS = 5;
+
 // 设备 ID 持久化 key
 const DEVICE_ID_STORAGE_KEY = '@sync_device_id';
 
@@ -70,7 +75,9 @@ interface BroadcastMessage<T> {
 
 // roomId 允许 null：调用方（useCinema）在未进入放映厅时传入 null，
 // 原 JS 实现以 `if (!roomId || !deviceId) return;` 提前返回，行为不变。
-export function useSyncRoom(roomId: string | null): SyncRoomState {
+// reconnectSignal（可选，默认 0）：由调用方在回前台断线时递增以触发重建通道，
+// 本 Hook 保持零 react-native 依赖，确保纯 Node 沙盒等价性测试兼容。
+export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0): SyncRoomState {
   const [partnerStatus, setPartnerStatus] = useState<string>('等待建立连接...');
   const channelRef = useRef<ReturnType<NonNullable<typeof supabase>['channel']> | null>(null);
   const [remoteCommand, setRemoteCommand] = useState<SyncCommandPayload | null>(null);
@@ -80,6 +87,13 @@ export function useSyncRoom(roomId: string | null): SyncRoomState {
 
   // 🔑 持久化设备 ID（异步就绪，null 表示尚未加载完成）
   const [deviceId, setDeviceId] = useState<string | null>(null);
+
+  // 🔄 P2.3：断线重连代际与退避计数器
+  const [reconnectTick, setReconnectTick] = useState(0);
+  const reconnectAttemptsRef = useRef(0);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevRoomIdRef = useRef<string | null>(roomId);
+  const prevReconnectSignalRef = useRef<number>(reconnectSignal);
 
   // 🆔 C2：身份作用域令牌。切号时旧 channel 回调一律丢弃，并强制重建 channel。
   const { ownerKey, isOwnerKeyCurrent } = useOwnerKey();
@@ -101,6 +115,11 @@ export function useSyncRoom(roomId: string | null): SyncRoomState {
   useEffect(() => {
     if (prevOwnerKeyRef.current === ownerKey) return;
     prevOwnerKeyRef.current = ownerKey;
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    reconnectAttemptsRef.current = 0;
     setRemoteCommand(null);
     setDanmakuList([]);
     setPartnerStatus('等待建立连接...');
@@ -125,6 +144,21 @@ export function useSyncRoom(roomId: string | null): SyncRoomState {
   // 2️⃣ 设备 ID 就绪后才建立 Realtime Channel
   //    必须等 deviceId，否则 presence.key 会是 null，导致自己收到自己的广播
   useEffect(() => {
+    const prevRoomId = prevRoomIdRef.current;
+    // 切换房间或外部显式触发回前台重连时，重置退避计数，避免沿用旧房间/后台耗尽的次数
+    if (prevRoomId !== roomId || prevReconnectSignalRef.current !== reconnectSignal) {
+      prevRoomIdRef.current = roomId;
+      prevReconnectSignalRef.current = reconnectSignal;
+      reconnectAttemptsRef.current = 0;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      // 离开房间（非空 → null）时复位连接文案，防止下次进房短暂闪现旧断线状态
+      if (prevRoomId !== null && !roomId) {
+        setPartnerStatus('等待建立连接...');
+      }
+    }
     if (!roomId || !deviceId) return;
 
     // 🆔 C2-③：捕获本次订阅的 ownerKey 快照，回调内比对
@@ -140,16 +174,20 @@ export function useSyncRoom(roomId: string | null): SyncRoomState {
     channel.on('broadcast', { event: 'sync_command' }, (payload: BroadcastMessage<SyncCommandPayload>) => {
       // 🆔 C2-③：旧订阅回调保护（在 deviceId 比对之外追加 ownerKey 守卫）
       if (!isCurrentRoom()) return;
-      if (payload.payload.senderId !== deviceId) setRemoteCommand(payload.payload);
+      const msg = payload?.payload;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.senderId !== deviceId) setRemoteCommand(msg);
     });
 
     // 🍎 监听对方发来的实时弹幕
     channel.on('broadcast', { event: 'danmaku' }, (payload: BroadcastMessage<DanmakuPayload>) => {
       // 🆔 C2-③：旧订阅回调保护
       if (!isCurrentRoom()) return;
-      if (payload.payload.senderId !== deviceId) {
+      const msg = payload?.payload;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.senderId !== deviceId) {
         // 🛡️ 内存保护：只保留最近 MAX_DANMAKU_COUNT 条
-        setDanmakuList((prev) => [...prev, payload.payload].slice(-MAX_DANMAKU_COUNT));
+        setDanmakuList((prev) => [...prev, msg].slice(-MAX_DANMAKU_COUNT));
       }
     });
 
@@ -166,6 +204,11 @@ export function useSyncRoom(roomId: string | null): SyncRoomState {
       // 🆔 C2-③：旧订阅回调保护
       if (!isCurrentRoom()) return;
       if (status === 'SUBSCRIBED') {
+        reconnectAttemptsRef.current = 0;
+        if (reconnectTimerRef.current) {
+          clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = null;
+        }
         channel.track({ status: 'watching' });
         // 🐞 修复「最小化后点悬浮窗/影院卡回到影院，视频从 0 秒重播」：
         //    remoteCommand 是「一次性」的远端指令，但此前从不重置。
@@ -174,17 +217,36 @@ export function useSyncRoom(roomId: string | null): SyncRoomState {
         //    若指令里的 url 与当前播放源不一致就会 replaceAsync → 从头播放。
         //    订阅成功（新房间连接就绪）时清空旧指令，保证重新挂载的影院页不会重放。
         setRemoteCommand(null);
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+        if (!active) return;
+        const attempt = reconnectAttemptsRef.current;
+        if (attempt < RECONNECT_MAX_ATTEMPTS) {
+          reconnectAttemptsRef.current = attempt + 1;
+          setPartnerStatus('连接已断开，重连中...');
+          const delay = Math.min(RECONNECT_BASE_MS * Math.pow(2, attempt), RECONNECT_MAX_MS);
+          if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = setTimeout(() => {
+            if (!isCurrentRoom()) return;
+            setReconnectTick((n) => n + 1);
+          }, delay);
+        } else {
+          setPartnerStatus('连接已断开，请重试');
+        }
       }
     });
     channelRef.current = channel;
 
     return () => {
       active = false;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
       supabase!.removeChannel(channel);
       channelRef.current = null;
     };
     // 🆔 C2：ownerKey 纳入依赖 —— 切号时强制重建 channel，旧 channel 回调失效
-  }, [roomId, deviceId, ownerKey, isOwnerKeyCurrent]);
+  }, [roomId, deviceId, ownerKey, isOwnerKeyCurrent, reconnectTick, reconnectSignal]);
 
   const emitCommand = (
     type: PlaybackCommandType,
@@ -198,6 +260,7 @@ export function useSyncRoom(roomId: string | null): SyncRoomState {
       if (meta?.title) payload.title = meta.title;
       if (meta?.episodeLabel) payload.episodeLabel = meta.episodeLabel;
       if (typeof meta?.playing === 'boolean') payload.playing = meta.playing;
+      if (typeof meta?.sentAt === 'number' && Number.isFinite(meta.sentAt)) payload.sentAt = meta.sentAt;
       channelRef.current.send({
         type: 'broadcast',
         event: 'sync_command',

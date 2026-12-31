@@ -238,7 +238,7 @@ export default function CinemaScreen() {
   
   const {
     player, partnerStatus, emitCommand, setIsMinimized, cinemaRoomId, setCinemaRoomId, danmakuList, emitDanmaku,
-    loadUrl, retryPlayback, currentUrl, customTitle, isLocalMedia,
+    loadUrl, retryPlayback, reconnectSyncRoom, currentUrl, customTitle, isLocalMedia,
     // 🎚️ 拖动进度条开关（拖动期间屏蔽同步漂移检测）
     setScrubbing,
     // 📺 选集
@@ -2230,6 +2230,12 @@ export default function CinemaScreen() {
       flashIndicator('本地离线视频不支持双人同步');
       return;
     }
+    if (safePartnerStatus.includes('已断开')) {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      reconnectSyncRoom();
+      flashIndicator('正在重新连接房间...');
+      return;
+    }
     if (!partnerJoined) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
       flashIndicator('等待对方加入房间');
@@ -2437,8 +2443,20 @@ export default function CinemaScreen() {
             episodeLabel={isLocalMedia ? '本地视频' : (currentEpisodeLabel || '第 1 集')}
             mediaTitle={mediaTitle}
             roomTitle={isLocalMedia ? '本地离线播放' : '双人观影'}
-            roomSubtitle={isLocalMedia ? '无需联网 · 秒开秒拖' : (partnerJoined ? '播放已同步' : '等待对方加入')}
-            connectionLabel={isLocalMedia ? '离线本地' : (partnerJoined ? '连接正常' : '等待连接')}
+            roomSubtitle={
+              isLocalMedia
+                ? '无需联网 · 秒开秒拖'
+                : safePartnerStatus.includes('已断开')
+                  ? safePartnerStatus
+                  : (partnerJoined ? '播放已同步' : '等待对方加入')
+            }
+            connectionLabel={
+              isLocalMedia
+                ? '离线本地'
+                : safePartnerStatus.includes('已断开')
+                  ? '连接断开'
+                  : (partnerJoined ? '连接正常' : '等待连接')
+            }
             onlineLabel={`${roomMembers.length} 人在线`}
             connected={partnerJoined}
             roomMembers={roomMembers}

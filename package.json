@@ -1,6 +1,6 @@
 {
   "name": "sync",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "description": "A personal mobile app built with Expo + React Native: health check-ins, chat, a movie room and a browser in one shell.",
   "license": "AGPL-3.0-only",
   "author": "abcdabcd9",
@@ -80,8 +80,19 @@
     "typescript": "6.0.3"
   },
   "overrides": {
-    "minimatch": "11.0.3",
-    "glob": "14.0.3"
+    "minimatch": "^11.0.25",
+    "glob": "^15.0.20",
+    "cross-spawn": "^7.1.1",
+    "domutils": "^4.1.0",
+    "css-what": "^8.1.0",
+    "node-forge": "^1.4.4",
+    "terser": "^5.51.3",
+    "js-yaml": "^4.3.3",
+    "ws@7": "^7.5.14",
+    "ws@8": "^8.23.0",
+    "semver@6": "^6.3.2",
+    "semver@7": "^7.8.6",
+    "ua-parser-js@1": "^1.0.42"
   },
   "private": true
 }
