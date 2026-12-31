@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react';
-import { PermissionsAndroid, Platform, type StyleProp, type ViewStyle } from 'react-native';
+import { DeviceEventEmitter, PermissionsAndroid, Platform, type StyleProp, type ViewStyle } from 'react-native';
+import { setAudioModeAsync } from 'expo-audio';
 import type { IRtcEngine, IRtcEngineEventHandler } from 'react-native-agora';
 import { api } from '../../convex/_generated/api';
 import { convexClient } from './convex';
@@ -69,7 +70,13 @@ async function ensureAndroidCallPermissions(isVideo: boolean): Promise<boolean> 
 
 let activeEngine: IRtcEngine | null = null;
 let activeHandler: IRtcEngineEventHandler | null = null;
+let activeChannelName: string | null = null;
 let joinSeq = 0;
+
+/** 当前是否处于活跃或正在建立的 RTC 音视频通话中（供全局来电拦截与录音卸载保护判断） */
+export function isRtcCallActive(): boolean {
+  return activeEngine !== null;
+}
 
 export interface JoinRtcCallOptions {
   channelName: string;
@@ -77,6 +84,7 @@ export interface JoinRtcCallOptions {
   onJoinSuccess?: () => void;
   onRemoteUserJoined?: (remoteUid: number) => void;
   onRemoteUserOffline?: (remoteUid: number) => void;
+  onConnectionStateChanged?: (reconnecting: boolean) => void;
   onError?: (code: number, msg: string) => void;
 }
 
@@ -96,6 +104,9 @@ export async function joinAgoraRtcCall(opts: JoinRtcCallOptions): Promise<boolea
     await releaseCurrentEngine();
     if (mySeq !== joinSeq) return false;
 
+    // 通知后台影院悬浮播放器自动暂停，避免电影原声串入通话麦克风
+    DeviceEventEmitter.emit('SYNC_CALL_CONNECTED');
+
     const { appId, token, channelName, uid } = await convexClient.action(api.agora.getRtcToken, {
       channelName: opts.channelName,
       uid: 0,
@@ -109,8 +120,24 @@ export async function joinAgoraRtcCall(opts: JoinRtcCallOptions): Promise<boolea
       channelProfile: rtc.ChannelProfileType.ChannelProfileCommunication,
     });
 
+    const renewRtcToken = async () => {
+      if (!convexClient || activeEngine !== engine || !activeChannelName) return;
+      try {
+        const refreshed = await convexClient.action(api.agora.getRtcToken, {
+          channelName: activeChannelName,
+          uid: 0,
+        });
+        if (activeEngine === engine && refreshed?.token) {
+          engine.renewToken(refreshed.token);
+        }
+      } catch {}
+    };
+
     const handler: IRtcEngineEventHandler = {
       onJoinChannelSuccess: () => {
+        try {
+          engine.setEnableSpeakerphone(opts.isVideo);
+        } catch {}
         opts.onJoinSuccess?.();
       },
       onUserJoined: (_connection, remoteUid) => {
@@ -119,12 +146,28 @@ export async function joinAgoraRtcCall(opts: JoinRtcCallOptions): Promise<boolea
       onUserOffline: (_connection, remoteUid) => {
         opts.onRemoteUserOffline?.(remoteUid);
       },
+      onTokenPrivilegeWillExpire: () => {
+        void renewRtcToken();
+      },
+      onRequestToken: () => {
+        void renewRtcToken();
+      },
+      onConnectionStateChanged: (_connection, state) => {
+        // 4 = ConnectionStateReconnecting, 3 = ConnectionStateConnected
+        opts.onConnectionStateChanged?.(Number(state) === 4);
+      },
+      onConnectionLost: () => {
+        opts.onConnectionStateChanged?.(true);
+      },
       onError: (err, msg) => {
         opts.onError?.(err, msg);
       },
     };
     engine.registerEventHandler(handler);
     engine.enableAudio();
+    try {
+      engine.setDefaultAudioRouteToSpeakerphone(opts.isVideo);
+    } catch {}
     if (opts.isVideo) {
       engine.enableVideo();
       engine.startPreview();
@@ -144,6 +187,7 @@ export async function joinAgoraRtcCall(opts: JoinRtcCallOptions): Promise<boolea
 
     activeEngine = engine;
     activeHandler = handler;
+    activeChannelName = channelName;
     createdEngine = null;
     return true;
   } catch (e) {
@@ -172,23 +216,35 @@ export function setRtcSpeakerEnabled(enabled: boolean): void {
 }
 
 export function setRtcCameraEnabled(enabled: boolean): void {
-  try {
-    if (!activeEngine) return;
-    if (enabled) {
-      activeEngine.enableVideo();
-      activeEngine.muteLocalVideoStream(false);
-      activeEngine.startPreview();
-      activeEngine.updateChannelMediaOptions({
-        publishCameraTrack: true,
-        autoSubscribeVideo: true,
-      });
-    } else {
-      activeEngine.muteLocalVideoStream(true);
-      activeEngine.updateChannelMediaOptions({
-        publishCameraTrack: false,
-      });
-    }
-  } catch {}
+  const apply = () => {
+    try {
+      if (!activeEngine) return;
+      if (enabled) {
+        activeEngine.enableVideo();
+        activeEngine.muteLocalVideoStream(false);
+        activeEngine.startPreview();
+        activeEngine.updateChannelMediaOptions({
+          publishCameraTrack: true,
+          autoSubscribeVideo: true,
+        });
+      } else {
+        activeEngine.muteLocalVideoStream(true);
+        activeEngine.updateChannelMediaOptions({
+          publishCameraTrack: false,
+        });
+      }
+    } catch {}
+  };
+
+  if (enabled && Platform.OS === 'android') {
+    void PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA)
+      .then((res) => {
+        if (res === PermissionsAndroid.RESULTS.GRANTED) apply();
+      })
+      .catch(() => {});
+    return;
+  }
+  apply();
 }
 
 export function switchRtcCamera(): void {
@@ -202,6 +258,7 @@ async function releaseCurrentEngine(): Promise<void> {
   const handler = activeHandler;
   activeEngine = null;
   activeHandler = null;
+  activeChannelName = null;
   if (!engine) return;
   try {
     if (handler) engine.unregisterEventHandler(handler);
@@ -209,6 +266,14 @@ async function releaseCurrentEngine(): Promise<void> {
     engine.leaveChannel();
     engine.release();
   } catch {}
+  // 恢复全局媒体播放音频模式，防止通话结束后 iOS 影院/语音消息卡在听筒低音量模式
+  setAudioModeAsync({
+    playsInSilentMode: true,
+    shouldPlayInBackground: true,
+    interruptionMode: 'mixWithOthers',
+    shouldRouteThroughEarpiece: false,
+    allowsRecording: false,
+  }).catch(() => {});
 }
 
 export async function leaveAgoraRtcCall(): Promise<void> {

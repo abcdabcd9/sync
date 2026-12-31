@@ -7,7 +7,9 @@ import { useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
 import { useAppTheme } from '../context/ThemeContext';
+import { useAuth } from '../hooks/useAuth';
 import { useHealthData } from '../hooks/useHealthData';
+import { sendAgoraChatMessage } from '../services/agoraChat';
 import { haptic } from '../constants/haptics';
 import ChatAvatar from '../components/chat/ChatAvatar';
 import ChatSubPageFrame from '../components/chat/ChatSubPageFrame';
@@ -28,6 +30,7 @@ export default function ContactProfileScreen() {
   const palette = isDark ? chatColors.dark : chatColors.light;
   const font = useSharedTypography();
   const router = useRouter();
+  const { user } = useAuth()!;
   const health = useHealthData();
 
   const { id, nickname, sync_id, username, remark } =
@@ -260,7 +263,22 @@ export default function ContactProfileScreen() {
         initialKind={callState.kind}
         peerId={id}
         peerName={displayName}
-        onHangup={() => setCallState((prev) => ({ ...prev, visible: false }))}
+        onHangup={(summary) => {
+          setCallState((prev) => ({ ...prev, visible: false }));
+          if (!user?.id || !id) return;
+          const label =
+            summary.outcome === 'completed'
+              ? `${summary.kind === 'video' ? '视频通话' : '语音通话'} ${String(Math.floor(summary.durationSec / 60)).padStart(2, '0')}:${String(summary.durationSec % 60).padStart(2, '0')}`
+              : summary.outcome === 'declined'
+                ? '对方已拒绝通话'
+                : '已取消通话';
+          void sendAgoraChatMessage(user.id, String(id), {
+            type: 'text',
+            subtype: summary.kind === 'video' ? 'SYNC_CALL_VIDEO' : 'SYNC_CALL_AUDIO',
+            text: label,
+            duration: summary.durationSec,
+          });
+        }}
       />
     </>
   );

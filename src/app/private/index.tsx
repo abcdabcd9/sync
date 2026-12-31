@@ -19,9 +19,14 @@ import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useMutation, useQuery } from 'convex/react';
+import { useQuery } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
+import {
+  enqueueOutboxOp,
+  onOutboxNoteSynced,
+  useOutboxPrivateNoteOverlay,
+} from '../../services/offlineOutbox';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
@@ -243,8 +248,6 @@ export default function PrivateSpaceScreen() {
   const [swipedNoteId, setSwipedNoteId] = useState<string | null>(null);
 
   const cloudNotes = useQuery(api.social.listPrivateNotes, user ? {} : 'skip');
-  const upsertCloudNote = useMutation(api.social.upsertPrivateNote);
-  const deleteCloudNote = useMutation(api.social.deletePrivateNote);
 
   const [editingNote, setEditingNote] = useState<PrivateNote | null>(null);
   const [noteModalOpen, setNoteModalOpen] = useState(false);
@@ -276,20 +279,57 @@ export default function PrivateSpaceScreen() {
     };
   }, [storageKey]);
 
-  // 纯派生合并 Convex 云端笔记与本机未同步笔记（避免 effect 内同步 setState）
+  const noteOverlay = useOutboxPrivateNoteOverlay(user?.id);
+
+  // 离线新建笔记自动上云成功后，移除对应的本地临时占位条
+  useEffect(() => {
+    return onOutboxNoteSynced((localId) => {
+      setVault((prev) => {
+        const nextNotes = prev.notes.filter((n) => n.id !== localId);
+        if (nextNotes.length === prev.notes.length) return prev;
+        const next = { ...prev, notes: nextNotes };
+        AsyncStorage.setItem(storageKey, JSON.stringify(next)).catch(() => {});
+        return next;
+      });
+    });
+  }, [storageKey]);
+
+  // 纯派生合并 Convex 云端笔记 + 离线队列增改删覆盖层 + 本机未同步笔记（离线改云端笔记 0 丢失、联网 0 闪回）
   const visibleNotes = useMemo<PrivateNote[]>(() => {
-    if (!cloudNotes || !user?.id) return vault.notes;
-    const cloudMapped: PrivateNote[] = cloudNotes.map((cn) => ({
-      id: cn._id,
-      cloudId: cn._id,
-      title: cn.title || '无标题笔记',
-      body: cn.content,
-      updatedAt: cn.updatedAt,
-    }));
-    const cloudIdSet = new Set(cloudMapped.map((n) => n.id));
-    const unsyncedLocal = vault.notes.filter((n) => !n.cloudId && !cloudIdSet.has(n.id));
-    return [...cloudMapped, ...unsyncedLocal].sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [cloudNotes, user, vault.notes]);
+    const upsertByNoteId = new Map<string, (typeof noteOverlay.upserts)[number]>();
+    const pendingCreates: PrivateNote[] = [];
+    for (const u of noteOverlay.upserts) {
+      if (u.noteId) {
+        upsertByNoteId.set(u.noteId, u);
+      } else {
+        pendingCreates.push({
+          id: u.localId,
+          title: u.title || '无标题笔记',
+          body: u.content,
+          updatedAt: u.updatedAt,
+        });
+      }
+    }
+
+    const cloudMapped: PrivateNote[] = (cloudNotes ?? [])
+      .filter((cn) => !noteOverlay.deletedIds.has(String(cn._id)))
+      .map((cn) => {
+        const pendingEdit = upsertByNoteId.get(String(cn._id));
+        return {
+          id: cn._id,
+          cloudId: cn._id,
+          title: (pendingEdit ? pendingEdit.title : cn.title) || '无标题笔记',
+          body: pendingEdit ? pendingEdit.content : cn.content,
+          updatedAt: pendingEdit ? pendingEdit.updatedAt : cn.updatedAt,
+        };
+      });
+
+    const knownIds = new Set([...cloudMapped.map((n) => n.id), ...pendingCreates.map((n) => n.id)]);
+    const unsyncedLocal = vault.notes.filter(
+      (n) => !n.cloudId && !knownIds.has(n.id) && !noteOverlay.deletedIds.has(n.id),
+    );
+    return [...cloudMapped, ...pendingCreates, ...unsyncedLocal].sort((a, b) => b.updatedAt - a.updatedAt);
+  }, [cloudNotes, vault.notes, noteOverlay]);
 
   const commitVault = useCallback(
     (updater: (prev: PrivateVaultData) => PrivateVaultData) => {
@@ -318,7 +358,7 @@ export default function PrivateSpaceScreen() {
     setNoteModalOpen(true);
   };
 
-  const handleSaveNote = async () => {
+  const handleSaveNote = () => {
     const t = noteTitle.trim() || '无标题笔记';
     const b = noteBody.trim();
     if (!noteTitle.trim() && !b) {
@@ -327,14 +367,14 @@ export default function PrivateSpaceScreen() {
     }
     const localTempId = editingNote ? editingNote.id : `pn_${Date.now()}`;
     const existingCloudId = editingNote?.cloudId;
-    if (editingNote) {
+    if (editingNote && !existingCloudId) {
       commitVault((prev) => ({
         ...prev,
         notes: prev.notes.map((n) =>
           n.id === editingNote.id ? { ...n, title: t, body: b, updatedAt: Date.now() } : n,
         ),
       }));
-    } else {
+    } else if (!editingNote && !user?.id) {
       const nextNote: PrivateNote = {
         id: localTempId,
         title: t,
@@ -347,21 +387,15 @@ export default function PrivateSpaceScreen() {
     haptic.success();
 
     if (user?.id) {
-      try {
-        const res = await upsertCloudNote({
-          noteId: existingCloudId,
+      enqueueOutboxOp(user.id, {
+        kind: 'social.upsertPrivateNote',
+        payload: {
+          localId: localTempId,
+          ...(existingCloudId ? { noteId: String(existingCloudId) } : {}),
           title: t,
           content: b,
-        });
-        if (res?.id && !existingCloudId) {
-          commitVault((prev) => ({
-            ...prev,
-            notes: prev.notes.filter((n) => n.id !== localTempId),
-          }));
-        }
-      } catch {
-        // 离线保留在本地
-      }
+        },
+      });
     }
   };
 
@@ -377,7 +411,10 @@ export default function PrivateSpaceScreen() {
           commitVault((prev) => ({ ...prev, notes: prev.notes.filter((n) => n.id !== noteId) }));
           setNoteModalOpen(false);
           if (target?.cloudId && user?.id) {
-            deleteCloudNote({ noteId: target.cloudId }).catch(() => {});
+            enqueueOutboxOp(user.id, {
+              kind: 'social.deletePrivateNote',
+              payload: { noteId: String(target.cloudId) },
+            });
           }
           haptic.success();
         },

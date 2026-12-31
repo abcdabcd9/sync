@@ -13,6 +13,7 @@ import { AppState } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { api } from '../../convex/_generated/api';
 import { convexClient } from '../services/convex';
+import { enqueueOutboxOp } from '../services/offlineOutbox';
 import { sendPushNotification } from '../services/pushService';
 import { useAuth } from './useAuth';
 import { useTimeSync } from './health/useTimeSync';
@@ -373,7 +374,12 @@ export function HealthProvider({ children }: HealthProviderProps) {
           getSessionEpoch() === loadEpoch
         ) {
           hydrateFromCloud(
-            { waterAmount: myData.water_amount, mealsStatus: myData.meals_status } as HydrateFromCloudData,
+            {
+              waterAmount: myData.water_amount,
+              mealsStatus: myData.meals_status,
+              maxWater: myData.max_water,
+              motto: myData.motto,
+            } as HydrateFromCloudData,
             loadOwnerId,
             loadEpoch
           );
@@ -395,10 +401,10 @@ export function HealthProvider({ children }: HealthProviderProps) {
   useEffect(() => { loadAllDataRef.current = loadAllData; });
 
   useEffect(() => {
-    // 包一层微任务：避免在 effect 体内同步触发 setState（React 编译器规则）
+    // 仅在 userId 或 authEpoch 真实变化时重载，避免保存推送 Token / 改头像触发重复全量重载与重置交互标记
     const t = setTimeout(() => { loadAllDataRef.current(); }, 0);
     return () => clearTimeout(t);
-  }, [user]);
+  }, [user?.id, authEpoch]);
 
   // 👤 个人资料独立加载：与健康数据解耦，断网时也能第 0 帧显示缓存
   useEffect(() => {
@@ -761,27 +767,29 @@ export function HealthProvider({ children }: HealthProviderProps) {
 
   const updateMaxWater = useCallback((val: number) => {
     setMaxWater(val);
-    if (user?.id && convexClient && Number.isFinite(val) && val > 0) {
+    if (user?.id && Number.isFinite(val) && val > 0) {
       const rounded = Math.round(val);
-      convexClient
-        .mutation(api.health.upsertMyDay, { date: todayStr, waterGoalMl: rounded })
-        .catch(() => {});
-      convexClient
-        .mutation(api.health.patchMyPlanPrefs, { waterGoalMl: rounded })
-        .catch(() => {});
+      enqueueOutboxOp(user.id, {
+        kind: 'health.patchPlanPrefs',
+        payload: { waterGoalMl: rounded },
+      });
+      if (convexClient) {
+        convexClient
+          .mutation(api.health.upsertMyDay, { date: todayStr, waterGoalMl: rounded })
+          .catch(() => {});
+      }
     }
-  }, [setMaxWater, user?.id, todayStr]);
+  }, [setMaxWater, user, todayStr]);
   const updateMotto = useCallback((text: string) => {
     setMotto(text);
-    if (user?.id && convexClient) {
-      convexClient
-        .mutation(api.health.patchMyPlanPrefs, { motto: text })
-        .catch(() => {});
-      convexClient
-        .mutation(api.users.updateProfile, { bio: text })
-        .catch(() => {});
+    if (user?.id) {
+      // 仅更新健康首页寄语，不再误覆盖个人资料个性签名（users.bio），且走离线队列断网也可改
+      enqueueOutboxOp(user.id, {
+        kind: 'health.patchPlanPrefs',
+        payload: { motto: text },
+      });
     }
-  }, [setMotto, user?.id]);
+  }, [setMotto, user]);
   const updateMealGuide = useCallback((meal: MealName, text: string) => { setMealGuide(meal, text); }, [setMealGuide]);
 
   // 顺序：① storage 纯本地重置 → ② Haptics → ③ cloud.syncToCloud（防抖）

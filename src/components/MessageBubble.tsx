@@ -172,8 +172,8 @@ export default React.memo(function MessageBubble({
     return null;
   })();
 
-  const { url: signedMediaUrl } = useSignedMediaUrl(needsMedia ? item.mediaUrl : null);
-  const { url: signedThumbUrl } = useSignedMediaUrl(needsMedia ? item.thumbnailUrl : null);
+  const { url: signedMediaUrl, retry: retryMediaUrl } = useSignedMediaUrl(needsMedia ? item.mediaUrl : null);
+  const { url: signedThumbUrl, retry: retryThumbUrl } = useSignedMediaUrl(needsMedia ? item.thumbnailUrl : null);
   const { url: signedAudioUrl } = useSignedMediaUrl(rawAudioPath);
 
   const isHttpUrl = (v: unknown): v is string =>
@@ -193,10 +193,11 @@ export default React.memo(function MessageBubble({
     || (isHttpUrl(item.mediaUrl) ? item.mediaUrl : null)
     || null;
 
+  // 本地沙盒缩略图优先于远程签名图，彻底消除离线白屏与签名返回瞬间的闪烁切换
   const rawVideoPosterLocal = sandboxThumbUri || item.localThumbUri || null;
-  const videoPosterUri = signedThumbUrl
+  const videoPosterUri = (isLocalUri(rawVideoPosterLocal) ? normalizeFileUri(rawVideoPosterLocal) : null)
+    || signedThumbUrl
     || getMemoryCachedSignedUrl(item.thumbnailUrl)
-    || (isLocalUri(rawVideoPosterLocal) ? normalizeFileUri(rawVideoPosterLocal) : null)
     || (isHttpUrl(item.thumbnailUrl) ? item.thumbnailUrl : null)
     || null;
 
@@ -671,7 +672,9 @@ export default React.memo(function MessageBubble({
                   style={styles.bubbleMedia}
                   resizeMode="cover"
                   contentFit="cover"
+                  cachePolicy="memory-disk"
                   transition={0}
+                  onError={retryMediaUrl}
                 />
               )}
               {msgType === 'video' && (
@@ -682,7 +685,9 @@ export default React.memo(function MessageBubble({
                       style={styles.bubbleMedia}
                       resizeMode="cover"
                       contentFit="cover"
+                      cachePolicy="memory-disk"
                       transition={0}
+                      onError={retryThumbUrl}
                     />
                   )}
                   <View style={styles.playIconOverlay}><Ionicons name="play-circle" size={54} color="rgba(255, 255, 255, 0.85)" /></View>

@@ -35,11 +35,12 @@ const normalize = (raw: unknown): ChatPrefs => {
   };
 };
 
-// ── 按 storageKey 隔离的全局共享响应式 Store：子页改背景/置顶/免打扰/星标/黑名单，全端同帧秒生效且永不互相覆盖 ──
+// ── 按 storageKey 隔离的全局共享响应式 Store：子页改背景/置顶/免打扰/星标/黑名单，全端同帧秒生效且水合前写入永不抹除旧数据 ──
 interface StoreBucket {
   loaded: boolean;
   prefs: ChatPrefs;
   loadingPromise: Promise<void> | null;
+  pendingOps: ((base: ChatPrefs) => ChatPrefs)[];
   listeners: Set<() => void>;
 }
 
@@ -48,7 +49,7 @@ const buckets = new Map<string, StoreBucket>();
 function getBucket(storageKey: string): StoreBucket {
   let b = buckets.get(storageKey);
   if (!b) {
-    b = { loaded: false, prefs: EMPTY, loadingPromise: null, listeners: new Set() };
+    b = { loaded: false, prefs: EMPTY, loadingPromise: null, pendingOps: [], listeners: new Set() };
     buckets.set(storageKey, b);
   }
   return b;
@@ -69,12 +70,24 @@ function hydrateBucket(storageKey: string): Promise<void> {
   bucket.loadingPromise = (async () => {
     try {
       const raw = await AsyncStorage.getItem(storageKey);
-      // 仅当尚无用户先一步写入时才用磁盘值初始化
-      if (!bucket.loaded) {
-        bucket.prefs = raw ? normalize(JSON.parse(raw)) : EMPTY;
+      let base = raw ? normalize(JSON.parse(raw)) : EMPTY;
+      const ops = bucket.pendingOps;
+      bucket.pendingOps = [];
+      for (const op of ops) {
+        base = op(base);
+      }
+      bucket.prefs = base;
+      if (ops.length > 0) {
+        AsyncStorage.setItem(storageKey, JSON.stringify(base)).catch(() => {});
       }
     } catch {
-      if (!bucket.loaded) bucket.prefs = EMPTY;
+      let base = EMPTY;
+      const ops = bucket.pendingOps;
+      bucket.pendingOps = [];
+      for (const op of ops) {
+        base = op(base);
+      }
+      bucket.prefs = base;
     } finally {
       bucket.loaded = true;
       bucket.loadingPromise = null;
@@ -87,11 +100,42 @@ function hydrateBucket(storageKey: string): Promise<void> {
 function mutateBucket(storageKey: string, compute: (base: ChatPrefs) => ChatPrefs): void {
   const bucket = getBucket(storageKey);
   const next = compute(bucket.prefs);
-  if (next === bucket.prefs) return;
-  bucket.prefs = next;
-  bucket.loaded = true;
-  notifyBucket(bucket);
-  AsyncStorage.setItem(storageKey, JSON.stringify(next)).catch(() => {});
+  if (next !== bucket.prefs) {
+    bucket.prefs = next;
+    notifyBucket(bucket);
+  }
+  if (!bucket.loaded) {
+    bucket.pendingOps.push(compute);
+    void hydrateBucket(storageKey);
+    return;
+  }
+  AsyncStorage.setItem(storageKey, JSON.stringify(bucket.prefs)).catch(() => {});
+}
+
+/** 同步读取当前账号某好友的本地免打扰快照（供通知拦截器在无 React 上下文时读取） */
+export function isPeerMutedSnapshot(userId: string | null | undefined, peerId: string | null | undefined): boolean {
+  if (!userId || !peerId) return false;
+  const bucket = buckets.get(`${KEY_PREFIX}${userId}`);
+  if (!bucket) return false;
+  return bucket.prefs.muted.includes(peerId);
+}
+
+/** 清理某好友在本地聊天偏好中的所有残留（删好友时调用） */
+export function cleanupFriendChatPrefs(userId: string | null | undefined, peerId: string | null | undefined): void {
+  if (!userId || !peerId) return;
+  const storageKey = `${KEY_PREFIX}${userId}`;
+  mutateBucket(storageKey, (prev) => {
+    const nextBackgrounds = { ...prev.backgrounds };
+    delete nextBackgrounds[peerId];
+    return {
+      pinned: prev.pinned.filter((x) => x !== peerId),
+      hidden: prev.hidden.filter((x) => x !== peerId),
+      muted: prev.muted.filter((x) => x !== peerId),
+      starred: prev.starred.filter((x) => x !== peerId),
+      blocked: prev.blocked.filter((x) => x !== peerId),
+      backgrounds: nextBackgrounds,
+    };
+  });
 }
 
 export interface ChatPrefsApi {

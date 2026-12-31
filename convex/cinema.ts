@@ -63,9 +63,9 @@ export const joinOrCreateRoom = mutation({
       .query("cinemaMembers")
       .withIndex("by_room_device", (q) => q.eq("roomId", roomId).eq("deviceId", deviceId))
       .first();
-    if (existingMember && existingMember.userId === me) {
-      await ctx.db.patch(existingMember._id, { lastSeenAt: now });
-    } else if (!existingMember) {
+    if (existingMember) {
+      await ctx.db.patch(existingMember._id, { userId: me, lastSeenAt: now });
+    } else {
       await ctx.db.insert("cinemaMembers", { roomId, userId: me, deviceId, lastSeenAt: now });
     }
     return room;
@@ -79,13 +79,23 @@ export const heartbeatMember = mutation({
   },
   handler: async (ctx, { roomId, deviceId }) => {
     const me = await requireUserId(ctx);
+    const room = await ctx.db
+      .query("cinemaRooms")
+      .withIndex("by_roomId", (q) => q.eq("roomId", roomId))
+      .unique();
+    if (!room || !(await canAccessRoom(ctx, me, room))) {
+      throw new ConvexError({ code: "FORBIDDEN", message: "无权访问该放映厅" });
+    }
     const now = Date.now();
     const existing = await ctx.db
       .query("cinemaMembers")
       .withIndex("by_room_device", (q) => q.eq("roomId", roomId).eq("deviceId", deviceId))
       .unique();
     if (existing) {
-      await ctx.db.patch(existing._id, { userId: me, lastSeenAt: now });
+      if (existing.userId !== me) {
+        throw new ConvexError({ code: "FORBIDDEN", message: "无权覆盖他人成员心跳" });
+      }
+      await ctx.db.patch(existing._id, { lastSeenAt: now });
     } else {
       await ctx.db.insert("cinemaMembers", { roomId, userId: me, deviceId, lastSeenAt: now });
     }

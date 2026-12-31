@@ -3,7 +3,6 @@ import {
   Platform,
   ActivityIndicator,
   Alert,
-  Image,
   Pressable,
   StyleSheet,
   Text,
@@ -11,6 +10,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { Image } from 'expo-image';
 import * as Haptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
 import { File, Paths } from 'expo-file-system';
@@ -25,7 +25,7 @@ import { useHealthData } from '../hooks/useHealthData';
 import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
 import { convexClient } from '../services/convex';
-import { uploadLocalUriToConvex } from '../services/convexMedia';
+import { enqueueOutboxOp } from '../services/offlineOutbox';
 import {
   readProfileCache,
   writeProfileCache,
@@ -435,27 +435,23 @@ export default function AccountInfoScreen() {
     if (!user?.id) return;
     setAvatarCropVisible(false);
     setUploadingAvatar(true);
-    flashAvatarToast('uploading', '正在上传头像…', 0);
     try {
       const savedUri = persistPickedImage(sourceUri, 'profile_avatar', user.id);
       setLocalAvatarUri(savedUri);
       await AsyncStorage.setItem(`@profile_avatar_${user.id}`, savedUri);
-      if (convexClient) {
-        const uploaded = await uploadLocalUriToConvex(savedUri, 'avatar', 'image/jpeg');
-        await convexClient.mutation(api.users.updateProfile, {
-          avatarStorageId: uploaded.storageId,
-        });
-        if (uploaded.url) {
-          const nextProfile = normalizeProfile({ ...profileRef.current, avatar_url: uploaded.url });
-          setProfile(nextProfile);
-          writeProfileCache(nextProfile);
-        }
-      }
+      const nextProfile = normalizeProfile({ ...profileRef.current, avatar_url: savedUri });
+      setProfile(nextProfile);
+      writeProfileCache(nextProfile);
+      // 本地优先：立刻生效，后台离线队列静默上传云端（断网也不报错、联网自动补传）
+      enqueueOutboxOp(user.id, {
+        kind: 'profile.update',
+        payload: { avatarLocalUri: savedUri },
+      });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      flashAvatarToast('success', '头像已更新', 2200);
+      flashAvatarToast('success', '头像已更新', 2000);
     } catch {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      flashAvatarToast('error', '头像上传失败，请重试。', 2600);
+      flashAvatarToast('error', '头像保存失败，请重试。', 2600);
     } finally {
       setUploadingAvatar(false);
     }
@@ -501,25 +497,15 @@ export default function AccountInfoScreen() {
       const savedUri = persistPickedImage(picked.uri, 'profile_cover', user.id);
       setLocalCoverUri(savedUri);
       await AsyncStorage.setItem(`@profile_cover_${user.id}`, savedUri);
-      const client = convexClient;
-      if (client) {
-        uploadLocalUriToConvex(savedUri, 'cover', 'image/jpeg')
-          .then(async (uploaded) => {
-            await client.mutation(api.users.updateProfile, {
-              coverStorageId: uploaded.storageId,
-            });
-            if (uploaded.url) {
-              const nextProfile = normalizeProfile({ ...profileRef.current, cover_url: uploaded.url });
-              setProfile(nextProfile);
-              writeProfileCache(nextProfile);
-            }
-          })
-          .catch((err) => {
-            console.warn('⚠️ 主页背景云端同步失败:', (err as { message?: string } | null)?.message ?? err);
-          });
-      }
+      const nextProfile = normalizeProfile({ ...profileRef.current, cover_url: savedUri });
+      setProfile(nextProfile);
+      writeProfileCache(nextProfile);
+      enqueueOutboxOp(user.id, {
+        kind: 'profile.update',
+        payload: { coverLocalUri: savedUri },
+      });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      Alert.alert('背景已更新', '新的个人主页与朋友圈背景已同步至云端。');
+      Alert.alert('背景已更新', '新的个人主页与朋友圈背景已生效。');
     } catch {
       Alert.alert('更换失败', '请稍后重试选择照片。');
     }

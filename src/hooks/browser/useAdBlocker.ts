@@ -107,16 +107,23 @@ export function useAdBlocker(
     }
   }, [webViewRef, adCleanupScript]);
 
-  // 🛡️ 切换广告拦截开关：关闭时立即移除已注入的隐藏样式，恢复页面原貌
+  // 🛡️ 切换广告拦截开关：关闭时停用所有观察器并移除样式；重新开启时即时运行清理脚本，双向原地实时生效
   const toggleAdBlock = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     const next = !isAdBlockEnabled;
     setIsAdBlockEnabled(next);
     isAdBlockEnabledRef.current = next;
-    if (!next && webViewRef.current) {
-      webViewRef.current.injectJavaScript(REMOVE_AD_STYLE_SCRIPT);
+    if (!webViewRef.current) return;
+    if (!next) {
+      webViewRef.current.injectJavaScript(
+        `try{window.__syncAdBlockEnabled=false;if(Array.isArray(window.__syncAdObservers)){window.__syncAdObservers.forEach(function(o){try{o&&o.disconnect();}catch(e){}});window.__syncAdObservers=[];}}catch(e){};${REMOVE_AD_STYLE_SCRIPT}`,
+      );
+    } else {
+      webViewRef.current.injectJavaScript(
+        `try{window.__syncAdBlockEnabled=true;window.__ad_cleanup_installed=false;}catch(e){};${adCleanupScript}`,
+      );
     }
-  }, [isAdBlockEnabled, webViewRef]);
+  }, [isAdBlockEnabled, webViewRef, adCleanupScript]);
 
   return {
     isAdBlockEnabled,

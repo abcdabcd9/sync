@@ -3,6 +3,7 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
+import * as FileSystemLegacy from 'expo-file-system/legacy';
 import * as ImagePicker from 'expo-image-picker';
 import * as VideoThumbnails from 'expo-video-thumbnails';
 import { MOBILE_UA, inferVideoContentType } from '../../hooks/cinema/videoSource';
@@ -573,12 +574,14 @@ export async function importLocalVideoFromUri(
   let finalUri = pickedUri;
   let fileSize = 0;
   try {
-    const srcFile = new File(pickedUri);
-    srcFile.copy(destFile);
+    // 异步拷贝到应用沙盒目录，避免同步 File.copy 阻塞 JS 线程；并避免持久化会失效的 Android content:// URI
+    await FileSystemLegacy.copyAsync({ from: pickedUri, to: destFile.uri });
     finalUri = destFile.uri;
     fileSize = destFile.info().size ?? 0;
   } catch {
-    // 兜底：部分 Android content:// 无法直接 copy，保留原 URI 也可由 ExoPlayer 直接播放
+    if (/^content:\/\//i.test(pickedUri)) {
+      throw new Error('无法导入该本地视频，请尝试从文件管理器重新选择');
+    }
     finalUri = pickedUri;
     try {
       fileSize = new File(pickedUri).info().size ?? 0;

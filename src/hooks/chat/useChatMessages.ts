@@ -24,6 +24,8 @@ const FETCH_LIMIT = 50;
 
 export interface LocalChatMessage
   extends Omit<ChatMessage, 'subtype' | 'text' | 'mediaUrl' | 'thumbnailUrl' | 'duration'> {
+  /** 不可变客户端稳定键，防止发送成功 id 替换为服务端 msgId 时整条气泡卸载重挂闪屏 */
+  clientKey?: string;
   subtype?: ChatMessage['subtype'];
   text?: ChatMessage['text'];
   mediaUrl?: ChatMessage['mediaUrl'];
@@ -340,8 +342,12 @@ export function useChatMessages(
 
   const saveAndSend = useCallback(
     (newMsg: LocalChatMessage) => {
+      const normalized: LocalChatMessage = {
+        ...newMsg,
+        clientKey: newMsg.clientKey || newMsg.id,
+      };
       setMessages((prev) => {
-        const next = [newMsg, ...prev.filter((m) => m.id !== newMsg.id)].sort(
+        const next = [normalized, ...prev.filter((m) => m.id !== normalized.id)].sort(
           (a, b) => (b.timestamp || 0) - (a.timestamp || 0),
         );
         AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(next.slice(0, CACHE_LIMIT))).catch(
@@ -356,7 +362,9 @@ export function useChatMessages(
   const patchMessage = useCallback(
     (id: string, patch: Partial<LocalChatMessage>) => {
       setMessages((prev) => {
-        const next = prev.map((m) => (m.id === id ? { ...m, ...patch } : m));
+        const next = prev.map((m) =>
+          m.id === id ? { ...m, ...patch, clientKey: m.clientKey || m.id } : m,
+        );
         AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(next.slice(0, CACHE_LIMIT))).catch(
           () => {},
         );

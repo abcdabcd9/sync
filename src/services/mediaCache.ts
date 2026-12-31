@@ -573,6 +573,52 @@ export async function getMediaCacheSize(): Promise<DirMeasure> {
   }
 }
 
+export async function clearMediaCacheForOwner(ownerId: string | null | undefined): Promise<{
+  ok: boolean;
+  removedBytes: number;
+  removedFiles: number;
+}> {
+  if (!ownerId) return { ok: true, removedBytes: 0, removedFiles: 0 };
+  try {
+    if (!indexLoaded) {
+      try {
+        const raw = await AsyncStorage.getItem(INDEX_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as unknown;
+          if (parsed && typeof parsed === 'object') {
+            mediaIndex = parsed as Record<string, MediaIndexValue>;
+          }
+        }
+      } catch {}
+      indexLoaded = true;
+    }
+    const ownerDir = ownerRoot(ownerId);
+    const before = await measureDir(ownerDir);
+    const info = await FileSystem.getInfoAsync(ownerDir);
+    if (info.exists) {
+      await FileSystem.deleteAsync(ownerDir, { idempotent: true });
+    }
+    const nextIndex: Record<string, MediaIndexValue> = {};
+    for (const [k, v] of Object.entries(mediaIndex)) {
+      if (typeof v === 'object' && v !== null && v.ownerId === ownerId) {
+        continue;
+      }
+      nextIndex[k] = v;
+    }
+    mediaIndex = nextIndex;
+    for (const dirKey of Array.from(ensuredDirs)) {
+      if (dirKey.startsWith(ownerDir)) ensuredDirs.delete(dirKey);
+    }
+    await AsyncStorage.setItem(INDEX_KEY, JSON.stringify(mediaIndex));
+    if (currentOwnerId === ownerId) {
+      currentEpoch += 1;
+    }
+    return { ok: true, removedBytes: before.totalBytes, removedFiles: before.fileCount };
+  } catch {
+    return { ok: false, removedBytes: 0, removedFiles: 0 };
+  }
+}
+
 export async function clearMediaCache(): Promise<{
   ok: boolean;
   removedBytes: number;
@@ -604,6 +650,7 @@ export default {
   downloadToSandbox,
   getMediaCacheSize,
   clearMediaCache,
+  clearMediaCacheForOwner,
   setMediaCacheOwner,
   getMediaCacheIdentity,
 };

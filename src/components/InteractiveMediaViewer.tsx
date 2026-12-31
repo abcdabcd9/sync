@@ -4,9 +4,10 @@ import type { BubbleMessage } from './MessageBubble';
 import React, { useRef, useState, useEffect, useMemo } from 'react';
 import { 
   View, StyleSheet, Animated, PanResponder, ScrollView, 
-  TouchableWithoutFeedback, Image, FlatList, TouchableOpacity, Platform, Text, Pressable, StatusBar,
+  TouchableWithoutFeedback, FlatList, TouchableOpacity, Platform, Text, Pressable, StatusBar,
   useWindowDimensions,
 } from 'react-native';
+import { Image } from 'expo-image';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { Ionicons } from '@expo/vector-icons';
 import { Asset, requestPermissionsAsync } from 'expo-media-library';
@@ -537,42 +538,19 @@ const GalleryItem = React.memo(function GalleryItem({ item, isActive, isZoomed, 
   const primaryUri = isLocalFile ? localSandboxPath : cloudMediaUri;
 
   // 🎬 对方视频「后台静默落盘 → 本地秒播」闭环
-  //
-  // 背景：对方首次发来的视频在本地沙盒中并不存在，只能在线播放（受网络波动影响）。
-  //      这里在「视频卡片被激活（isActive）」时，后台静默把云端视频下载到沙盒
-  //      `chat_media/video/${item.id}.mp4`（downloadToSandbox 内部使用
-  //      Paths.document 跨平台适配，绝不硬编码 iOS / Android 绝对路径）。
-  //      下载成功后立刻把播放源切换为本地 file:// 物理文件 → 双端 100% 稳定秒播；
-  //      下次打开或飞行模式下也会直接命中沙盒，达成 100% 离线播放。
-  //
-  // 🚨 UI 锁死：本逻辑只影响「播放源字符串」，不触碰任何样式 / 尺寸 / contain 比例。
-  const [offlineVideoUri, setOfflineVideoUri] = useState<string | null>(null);
-
+  // 🎬 后台静默缓存到沙盒供下次离线秒开，但**绝不**热替换正在播放中的 url，避免播到一半强制从 00:00 重播黑闪
   useEffect(() => {
     if (item.type !== 'video' || !item.id) return undefined;
-    // 已是本地物理文件：无需下载
     if (isLocalFile) return undefined;
-    // 非激活卡片不触发下载（避免打开弹窗时并发下载多个视频）
     if (!isActive) return undefined;
-    // 没有可用的云端地址（离线且无缓存）：跳过
     if (!cloudMediaUri || !/^https?:\/\//i.test(cloudMediaUri)) return undefined;
 
-    let cancelled = false;
-    downloadToSandbox(cloudMediaUri, item.id, 'video')
-      .then((localUri) => {
-        if (cancelled || !localUri) return;
-        const normalized = normalizeFileUri(localUri);
-        if (normalized) setOfflineVideoUri(normalized);
-      })
-      .catch(() => {});
-
-    return () => { cancelled = true; };
+    void downloadToSandbox(cloudMediaUri, item.id, 'video').catch(() => {});
+    return undefined;
   }, [item.type, item.id, isActive, isLocalFile, cloudMediaUri]);
 
-  // 🎬 最终播放源：本地沙盒（含刚下载完成的）绝对优先，其次云端地址
-  const videoPlayUri = isLocalFile
-    ? localSandboxPath
-    : (offlineVideoUri || cloudMediaUri);
+  // 🎬 最终播放源：打开时命中本地沙盒优先，否则保持稳定云端地址（不中途打断播放）
+  const videoPlayUri = isLocalFile ? localSandboxPath : cloudMediaUri;
 
   // 即时占位源：本地沙盒缩略图 → localThumbUri → 本地主图 → 同步缓存 → 已签名缩略图
   // 🎬 视频封面兜底：对方发来的视频 thumbnailUrl 是云端相对路径，签名未回调时
@@ -726,7 +704,9 @@ export default function InteractiveMediaViewer({ mediaList, initialIndex, onClos
 
         return isVerticalDrag && Math.abs(gestureState.dy) > triggerThreshold;
       },
-      onPanResponderMove: Animated.event([null, { dx: pan.x, dy: pan.y }], { useNativeDriver: false }),
+      onPanResponderMove: (_evt, gestureState) => {
+        pan.setValue({ x: gestureState.dx, y: gestureState.dy });
+      },
       onPanResponderRelease: (evt, gestureState) => {
         if (Math.abs(gestureState.dy) > 100 || Math.abs(gestureState.vy) > 1.2) {
           smoothClose(gestureState.dy, gestureState.dx, gestureState.vy);

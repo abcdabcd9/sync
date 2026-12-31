@@ -3,7 +3,7 @@ import type { LocalChatMessage } from '../hooks/chat/useChatMessages';
 import type { ChatActionMessage } from './ChatContextMenu';
 import type { ChatInputHandle } from './ChatInputBar';
 import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { View, Text, StyleSheet, FlatList, Keyboard, Modal, Alert, Platform, Pressable } from 'react-native';
+import { DeviceEventEmitter, View, Text, StyleSheet, FlatList, Keyboard, Modal, Alert, Platform, Pressable } from 'react-native';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -276,19 +276,46 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       });
       if (!sent.ok) throw new Error(sent.error || 'SEND_FAILED');
 
+      const finalId = sent.msgId || msg.id;
+      let sandboxUri = msg.localUri || null;
+      let sandboxThumbUri = msg.localThumbUri || null;
+      if (isMediaMsg && finalId !== msg.id) {
+        const mediaKind = msg.type === 'video' ? 'video' : msg.type === 'audio' ? 'audio' : 'image';
+        const srcMedia = msg.localUri || msg.uri || (await resolveLocalMedia(msg.id, mediaKind).catch(() => null));
+        if (srcMedia) {
+          sandboxUri = (await persistMedia(srcMedia, finalId, mediaKind).catch(() => null)) || srcMedia;
+        }
+        if (msg.type === 'video' || msg.type === 'image') {
+          const srcThumb = msg.localThumbUri || (await resolveLocalMedia(msg.id, 'thumb').catch(() => null));
+          if (srcThumb) {
+            sandboxThumbUri = (await persistMedia(srcThumb, finalId, 'thumb').catch(() => null)) || srcThumb;
+          }
+        }
+      }
+
       patchMessage(msg.id, {
-        id: sent.msgId || msg.id,
+        id: finalId,
         status: 'sent',
         mediaUrl,
         thumbnailUrl,
         remotePath: mediaUrl,
         remoteThumbPath: thumbnailUrl,
+        localUri: sandboxUri,
+        localThumbUri: sandboxThumbUri,
         resendBlocked: null,
         duration: msg.duration,
       });
-      if (msg.type === 'text' && msg.text) {
-        void sendPushNotification(targetId, '', msg.text, { type: 'chat', targetId: user.id });
-      }
+      const pushBody =
+        msg.type === 'text'
+          ? msg.text || '发来一条新消息'
+          : msg.type === 'image'
+            ? '[图片]'
+            : msg.type === 'video'
+              ? '[视频]'
+              : msg.type === 'audio'
+                ? '[语音消息]'
+                : msg.text || '发来一条新消息';
+      void sendPushNotification(targetId, '', pushBody, { type: 'chat', targetId: user.id });
     } catch (e) {
       const code = (e as { message?: unknown } | null)?.message || '';
       console.warn('重发依然失败，保持失败状态', code);
@@ -306,7 +333,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     }
   }, [user, targetId, patchMessage]);
 
-  const handleAcceptPartner = async (msg: LocalChatMessage) => {
+  const handleAcceptPartner = useCallback(async (msg: LocalChatMessage) => {
     if (!user?.id || !targetId || !convexClient) return;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     try {
@@ -328,9 +355,9 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       const em = (err as { data?: { message?: string } } | null)?.data?.message;
       Alert.alert('绑定失败', em || '请检查网络后重试');
     }
-  };
+  }, [user, targetId, patchMessage, refreshPartner]);
 
-  const handleRejectPartner = async (msg: LocalChatMessage) => {
+  const handleRejectPartner = useCallback(async (msg: LocalChatMessage) => {
     if (!user?.id || !targetId) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     patchMessage(msg.id, { subtype: 'SYNC_PARTNER_REJECTED' });
@@ -339,22 +366,48 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       subtype: 'SYNC_PARTNER_REJECTED',
       text: '已拒绝健康搭子邀请',
     });
-  };
+  }, [user, targetId, patchMessage]);
+
+  const handleJoinCinema = useCallback(
+    (roomId: string) => {
+      router.push({ pathname: '/cinema', params: { roomId } });
+    },
+    [router],
+  );
+
+  // 断网重连后静默自动补发本会话中处于 failed 状态的离线消息（微信离线排队体验）
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      const pendingFailed = messagesRef.current
+        .filter((m) => m.isMe && m.status === 'failed' && !m.resendBlocked)
+        .reverse();
+      if (pendingFailed.length === 0) return;
+      void (async () => {
+        for (const m of pendingFailed) {
+          await handleResendMessage(m);
+        }
+      })();
+    });
+    return () => sub.remove();
+  }, [messagesRef, handleResendMessage]);
 
   const handleNudge = useCallback(() => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     handleSendText('向对方发送了震动提醒');
   }, [handleSendText]);
 
-  // ===== 语音播放 =====
+  // ===== 语音播放（带并发代际锁，快速连点不同语音绝不抢播错乱） =====
+  const audioPlaySeqRef = useRef(0);
   const handleToggleAudio = useCallback(async (id: string, url: string, options: { isLocal?: boolean } = {}) => {
     if (playingAudioId === id) {
+      audioPlaySeqRef.current += 1;
       globalAudioPlayer.pause();
       setPlayingAudioId(null);
       setAudioPlayback(null);
       return;
     }
     if (!url) return;
+    const playSeq = ++audioPlaySeqRef.current;
 
     try {
       if (typeof setAudioModeAsync === 'function') {
@@ -369,6 +422,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     } catch (e) {
       console.warn('语音播放前设置音频模式失败(忽略):', (e as { message?: unknown } | null)?.message ?? e);
     }
+    if (playSeq !== audioPlaySeqRef.current) return;
 
     let playUri = url;
     const alreadyLocal = options.isLocal || isLocalUri(url);
@@ -380,6 +434,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         if (local) playUri = normalizeFileUri(local) || local;
       } catch {}
     }
+    if (playSeq !== audioPlaySeqRef.current) return;
 
     wasCinemaPlayingRef.current = cinemaPlayer ? cinemaPlayer.playing : false;
     setPlayingAudioId(id);
@@ -550,8 +605,12 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
 
   const handleStartCall = useCallback((type: 'audio' | 'video') => {
     Keyboard.dismiss();
+    audioPlaySeqRef.current += 1;
+    try { globalAudioPlayer.pause(); } catch {}
+    setPlayingAudioId(null);
+    setAudioPlayback(null);
     setCallState({ visible: true, kind: type });
-  }, []);
+  }, [globalAudioPlayer]);
 
   const openChatSettings = useCallback(() => {
     if (!targetId) return;
@@ -642,7 +701,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       >
         <View style={[styles.chatArea, !customPhotoBg && { backgroundColor: effectiveBg }]}>
           <FlatList
-            ref={flatListRef} data={messages} keyExtractor={(item) => item.id}
+            ref={flatListRef} data={messages} keyExtractor={(item) => item.clientKey || item.id}
             renderItem={({ item, index }) => {
               const itemTime = getMsgTime(item);
               const prevMsg = messages[index + 1];
@@ -669,7 +728,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
                     audioProgress={isItemPlaying && audioPlayback?.id === item.id ? audioPlayback.progress : 0}
                     audioCurrentTime={isItemPlaying && audioPlayback?.id === item.id ? audioPlayback.currentTime : 0}
                     onToggleAudio={handleToggleAudio} onAudioFinish={handleAudioFinish}
-                    onLongPressMessage={handleLongPressMessage} onJoinCinema={(roomId) => router.push({ pathname: '/cinema', params: { roomId } })}
+                    onLongPressMessage={handleLongPressMessage} onJoinCinema={handleJoinCinema}
                     onAcceptPartner={handleAcceptPartner} onRejectPartner={handleRejectPartner}
                     onResendMessage={handleResendMessage}
                     onRedialCall={handleStartCall}
@@ -691,7 +750,13 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
           />
           <ChatInputBar
             ref={chatInputRef} palette={palette} isChatLoaded={true} onSendText={handleSendText}
-            onStartRecord={() => { setPlayingAudioId(null); setAudioPlayback(null); startRecord(); }} onStopRecord={stopAndSendRecord} onCancelRecord={cancelRecord}
+            onStartRecord={() => {
+              audioPlaySeqRef.current += 1;
+              try { globalAudioPlayer.pause(); } catch {}
+              setPlayingAudioId(null);
+              setAudioPlayback(null);
+              startRecord();
+            }} onStopRecord={stopAndSendRecord} onCancelRecord={cancelRecord}
             onStopRecordForTranscribe={stopRecordForTranscribe}
             onSendRecordedAudio={handleSendRecordedAudio}
             onPickMedia={() => {

@@ -14,10 +14,11 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
+import { useAppSettings } from '../../hooks/useAppSettings';
 import { haptic } from '../../constants/haptics';
 import {
   deleteAgoraConversation,
@@ -57,6 +58,7 @@ export default function ChatMainScreen() {
 
   const {
     conversations,
+    requests,
     unreadCounts,
     friendsMap,
     latestMessages,
@@ -71,27 +73,9 @@ export default function ChatMainScreen() {
   const isOwnerMismatch = listOwnerKey !== currentOwnerKey;
 
   const prefs = useChatPrefs(user);
-  const [showMessagePreview, setShowMessagePreview] = useState(true);
-
-  useFocusEffect(
-    useCallback(() => {
-      let active = true;
-      AsyncStorage.getItem('@app_settings')
-        .then((raw) => {
-          if (!active) return;
-          if (!raw) {
-            setShowMessagePreview(true);
-            return;
-          }
-          const parsed = JSON.parse(raw) as { messagePreview?: unknown };
-          setShowMessagePreview(typeof parsed?.messagePreview === 'boolean' ? parsed.messagePreview : true);
-        })
-        .catch(() => {});
-      return () => {
-        active = false;
-      };
-    }, []),
-  );
+  const { settings: appSettings } = useAppSettings();
+  const showMessagePreview = appSettings.messagePreview !== false;
+  const pendingRequestCount = requests.length;
 
   const [selectedChatState, setSelectedChatState] = useState<{
     ownerKey: string;
@@ -322,7 +306,11 @@ export default function ChatMainScreen() {
                     previewText={previewText}
                     lastMsgTime={lastMsgTimes[item.id]}
                     unreadNum={unreadNum}
-                    isMuted={!!friendsMap[item.id]?.is_muted || prefs.isMuted(item.id)}
+                    isMuted={
+                      typeof friendsMap[item.id]?.is_muted === 'boolean'
+                        ? Boolean(friendsMap[item.id]?.is_muted)
+                        : prefs.isMuted(item.id)
+                    }
                     isPinned={prefs.isPinned(item.id)}
                     isSelected={isTabletSplit && selectedChat?.id === item.id}
                     showDivider={idx < visibleConversations.length - 1}
@@ -353,6 +341,7 @@ export default function ChatMainScreen() {
         >
           <GlassSurface dark={isDark} radius={22} style={styles.plusBtn}>
             <SemanticIcon name="add" size={22} color={palette.primaryText} />
+            {pendingRequestCount > 0 ? <View style={styles.plusBadgeDot} /> : null}
           </GlassSurface>
         </Pressable>
       </View>
@@ -371,7 +360,12 @@ export default function ChatMainScreen() {
                 <ChatRoomInner
                   key={selectedChat.id}
                   targetId={selectedChat.id}
-                  targetName={selectedChat.name}
+                  targetName={
+                    (() => {
+                      const live = conversations.find((c) => c.id === selectedChat.id);
+                      return live ? getDisplayName(live) : selectedChat.name;
+                    })()
+                  }
                   isTabletMode
                 />
               </View>
@@ -508,9 +502,18 @@ export default function ChatMainScreen() {
                 accessibilityRole="button"
                 accessibilityLabel="联系人"
               >
-                <Text style={[styles.plusRowText, font('500'), { color: palette.primaryText }]}>
-                  联系人
-                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Text style={[styles.plusRowText, font('500'), { color: palette.primaryText }]}>
+                    联系人
+                  </Text>
+                  {pendingRequestCount > 0 ? (
+                    <View style={styles.requestCountPill}>
+                      <Text style={styles.requestCountText}>
+                        {pendingRequestCount > 99 ? '99+' : pendingRequestCount}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
                 <SemanticIcon name="chevronRight" size={12} color={palette.mutedText} />
               </Pressable>
 
@@ -556,6 +559,29 @@ const styles = StyleSheet.create({
     height: 44,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  plusBadgeDot: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#ff3b30',
+  },
+  requestCountPill: {
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 5,
+    backgroundColor: '#ff3b30',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  requestCountText: {
+    color: '#ffffff',
+    fontSize: 11,
+    fontWeight: '700',
   },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   emptyBox: {

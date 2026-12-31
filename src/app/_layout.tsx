@@ -2,7 +2,7 @@
 import type { AuthContextValue } from '../types/auth';
 import type { ThemeColors } from '../types/settings';
 import React, { useEffect } from 'react';
-import { View, Text, StyleSheet, Platform, Pressable } from 'react-native';
+import { AppState, DeviceEventEmitter, View, Text, StyleSheet, Platform, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { HealthProvider, useHealthData } from '../hooks/useHealthData';
@@ -13,7 +13,7 @@ import { ThemeProvider, useAppTheme } from '../context/ThemeContext';
 import FloatingPlayer from '../components/FloatingPlayer';
 import { claimCinemaOrientation } from '../components/cinema/cinemaOrientation';
 import { usePushNotifications } from '../hooks/usePushNotifications';
-import { useQuery } from 'convex/react';
+import { useConvexConnectionState, useQuery } from 'convex/react';
 import { ConvexAuthProvider } from '@convex-dev/auth/react';
 import { api } from '../../convex/_generated/api';
 import {
@@ -22,6 +22,10 @@ import {
   convexSecureStorage,
   isConvexConfigured,
 } from '../services/convex';
+import { isRtcCallActive } from '../services/agoraRtc';
+import { flushOutboxNow } from '../services/offlineOutbox';
+import { retryHealthV2PendingSync } from '../hooks/health/useHealthV2Store';
+import { triggerSignedUrlRetry } from '../hooks/chat/useSignedMediaUrl';
 import ChatCallOverlay from '../components/chat/ChatCallOverlay';
 
 // 🔒 安全审计 #10：无需登录即可访问的公开路由白名单
@@ -156,13 +160,54 @@ function RootNavigation() {
       </Stack>
       <FloatingPlayer />
       <GlobalIncomingCallOverlay />
+      <OfflineSyncBridge />
     </View>
   );
 }
 
 /**
+ * 全局断网重连 & 前后台切换静默同步桥：
+ * - Convex WebSocket 重连或 App 回到前台时，后台静默回放离线队列、补传健康 V2 快照、重签离线失败的媒体 URL，
+ *   并广播 `SYNC_NETWORK_RECONNECTED` 通知聊天室静默补发离线消息——全程零弹窗、零闪回、不打断当前页面。
+ */
+function OfflineSyncBridge() {
+  const { user } = useAuth()!;
+  const conn = useConvexConnectionState();
+  const prevConnectedRef = React.useRef<boolean>(false);
+
+  useEffect(() => {
+    const isNowConnected = Boolean(conn.isWebSocketConnected);
+    if (isNowConnected && !prevConnectedRef.current && user?.id) {
+      void flushOutboxNow(user.id);
+      retryHealthV2PendingSync();
+      triggerSignedUrlRetry();
+      DeviceEventEmitter.emit('SYNC_NETWORK_RECONNECTED');
+    }
+    prevConnectedRef.current = isNowConnected;
+  }, [conn.isWebSocketConnected, user?.id]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (!user?.id) return;
+      if (state === 'active') {
+        void flushOutboxNow(user.id);
+        retryHealthV2PendingSync();
+        triggerSignedUrlRetry();
+        DeviceEventEmitter.emit('SYNC_NETWORK_RECONNECTED');
+      } else if (state === 'background' || state === 'inactive') {
+        retryHealthV2PendingSync();
+      }
+    });
+    return () => sub.remove();
+  }, [user?.id]);
+
+  return null;
+}
+
+/**
  * 全局来电监听弹窗（无论停留在首页/健康/影院/个人页，好友来电 50ms 内弹出接听）
- * 锁存已接听的来电对象，避免点击接听将信令置为 `accepted` 后因 `getIncomingCall` 返回 null 而误卸载通话页。
+ * - 使用非 `<Modal>` 顶级浮层（asOverlay），避免在相册/看大图/菜单弹窗打开时被 iOS UIKit 静默丢弃；
+ * - 锁存当前已接听来电（`!latchedCall && !isRtcCallActive()`），防止通话中被第三方来电劫持或外呼冲突。
  */
 function GlobalIncomingCallOverlay() {
   const { user } = useAuth()!;
@@ -178,20 +223,23 @@ function GlobalIncomingCallOverlay() {
     setDismissedCallId(null);
   }
   if (
+    !latchedCall &&
     curUserId &&
     incoming &&
     incoming.callId !== dismissedCallId &&
-    latchedCall?.callId !== incoming.callId
+    !isRtcCallActive()
   ) {
     setLatchedCall(incoming);
   }
 
-  const activeCall = latchedCall ?? (incoming && incoming.callId !== dismissedCallId ? incoming : null);
+  const activeCall =
+    latchedCall ?? (!isRtcCallActive() && incoming && incoming.callId !== dismissedCallId ? incoming : null);
   if (!user || !activeCall) return null;
 
   return (
     <ChatCallOverlay
       visible
+      asOverlay
       initialKind={activeCall.kind}
       direction="incoming"
       peerId={activeCall.callerId}

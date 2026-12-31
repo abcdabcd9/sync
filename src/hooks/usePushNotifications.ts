@@ -11,15 +11,44 @@ import { convexClient } from '../services/convex';
 import { isExpoGoRuntime } from '../services/nativeRuntime';
 import { getAppSettingsSnapshot } from './useAppSettings';
 import { useAuth } from './useAuth';
+import { getActiveChatConvexPeerId } from '../services/agoraChat';
+import { isPeerMutedSnapshot } from './chat/useChatPrefs';
+
+let currentNotificationOwnerId: string | null = null;
+const handledColdStartIds = new Set<string>();
 
 Notifications.setNotificationHandler({
-  handleNotification: async () => {
+  handleNotification: async (notification) => {
     const s = getAppSettingsSnapshot();
-    const allowShow = s.notifyMessage !== false;
+    const data = (notification?.request?.content?.data ?? {}) as PushNotificationData;
+    const isCall = data?.type === 'call';
+    if (!isCall && s.notifyMessage === false) {
+      return {
+        shouldShowBanner: false,
+        shouldShowList: false,
+        shouldPlaySound: false,
+        shouldSetBadge: false,
+      };
+    }
+    if (data?.type === 'chat' && data?.targetId) {
+      // 当前正停留在与该好友的聊天室里，或该好友已设消息免打扰：静默抑制前台横幅与铃声
+      const activePeer = getActiveChatConvexPeerId();
+      if (
+        (activePeer && activePeer === data.targetId) ||
+        isPeerMutedSnapshot(currentNotificationOwnerId, data.targetId)
+      ) {
+        return {
+          shouldShowBanner: false,
+          shouldShowList: false,
+          shouldPlaySound: false,
+          shouldSetBadge: false,
+        };
+      }
+    }
     return {
-      shouldShowBanner: allowShow,
-      shouldShowList: allowShow,
-      shouldPlaySound: allowShow && s.notifySound !== false,
+      shouldShowBanner: true,
+      shouldShowList: true,
+      shouldPlaySound: isCall || s.notifySound !== false,
       shouldSetBadge: false,
     };
   },
@@ -43,6 +72,7 @@ export async function presentLocalChatNotification(opts: {
 }): Promise<void> {
   const s = getAppSettingsSnapshot();
   if (s.notifyMessage === false) return;
+  if (isPeerMutedSnapshot(currentNotificationOwnerId, opts.targetId)) return;
   try {
     await Notifications.scheduleNotificationAsync({
       content: {
@@ -73,7 +103,29 @@ export function usePushNotifications(): void {
   const userId = user?.id ?? null;
 
   useEffect(() => {
+    currentNotificationOwnerId = userId;
     let cancelled = false;
+
+    const navigateFromData = (data: PushNotificationData | null | undefined) => {
+      if (!data) return;
+      if (data.type === 'chat' && data.targetId) {
+        const name = typeof data.targetName === 'string' ? data.targetName.trim() : '';
+        router.push({
+          pathname: '/chat_room',
+          params: { targetId: data.targetId, targetName: name },
+        });
+      } else if (data.type === 'friend_request') {
+        router.push('/chat/contacts');
+      } else if (data.type === 'cinema') {
+        router.push('/cinema');
+      } else if (data.type === 'health') {
+        router.push('/health');
+      } else if (data.type === 'call') {
+        // 全局 GlobalIncomingCallOverlay 会自动弹出实时来电；切回聊天 Tab 兜底
+        router.push('/(tabs)/chat');
+      }
+    };
+
     if (!userId) {
       registeredUserIdRef.current = null;
     } else if (registeredUserIdRef.current !== userId) {
@@ -95,23 +147,29 @@ export function usePushNotifications(): void {
         });
     }
 
+    // 冷启动点推送恢复跳转（每个通知 identifier 仅消费一次）
+    if (userId) {
+      Notifications.getLastNotificationResponseAsync()
+        .then((last) => {
+          if (cancelled || !last) return;
+          const nid = last.notification.request.identifier;
+          if (nid && handledColdStartIds.has(nid)) return;
+          if (nid) handledColdStartIds.add(nid);
+          const data = last.notification.request.content.data as PushNotificationData | null | undefined;
+          navigateFromData(data);
+        })
+        .catch(() => {});
+    }
+
     notificationListener.current = Notifications.addNotificationReceivedListener(() => {
       // 前台通知已由 setNotificationHandler 展示
     });
 
     responseListener.current = Notifications.addNotificationResponseReceivedListener((response) => {
+      const nid = response.notification.request.identifier;
+      if (nid) handledColdStartIds.add(nid);
       const data = response.notification.request.content.data as PushNotificationData | null | undefined;
-      if (data?.type === 'chat' && data?.targetId) {
-        const name = typeof data.targetName === 'string' ? data.targetName.trim() : '';
-        router.push({
-          pathname: '/chat_room',
-          params: { targetId: data.targetId, targetName: name },
-        });
-      } else if (data?.type === 'cinema') {
-        router.push('/cinema');
-      } else if (data?.type === 'health') {
-        router.push('/health');
-      }
+      navigateFromData(data);
     });
 
     return () => {
@@ -125,10 +183,17 @@ export function usePushNotifications(): void {
 async function registerForPushNotificationsAsync(): Promise<string | null> {
   if (Platform.OS === 'android') {
     await Notifications.setNotificationChannelAsync('default', {
-      name: 'default',
+      name: '消息通知',
       importance: AndroidImportance.MAX,
       vibrationPattern: [0, 250, 250, 250],
       lightColor: '#FF231F7C',
+    });
+    await Notifications.setNotificationChannelAsync('incoming_call', {
+      name: '语音与视频来电',
+      importance: AndroidImportance.MAX,
+      vibrationPattern: [0, 500, 300, 500],
+      lightColor: '#34C759',
+      sound: 'default',
     });
   }
 

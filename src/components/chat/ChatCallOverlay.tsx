@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Alert,
+  BackHandler,
   Platform,
   Modal,
   Pressable,
@@ -44,6 +46,8 @@ export interface ChatCallOverlayProps {
   /** 接听来电时传入由 Convex `calls.getIncomingCall` 提供的信令 ID 与频道名 */
   incomingCallId?: Id<'callSignals'>;
   incomingChannelName?: string;
+  /** 根布局全局来电使用非 Modal 顶层浮层，避免与其他 Modal（相册/看大图/菜单）冲突导致 iOS 漏接 */
+  asOverlay?: boolean;
   onHangup: (summary: { kind: CallKind; durationSec: number; outcome: CallOutcome }) => void;
 }
 
@@ -70,6 +74,7 @@ export default function ChatCallOverlay({
   peerName,
   incomingCallId,
   incomingChannelName,
+  asOverlay = false,
   onHangup,
 }: ChatCallOverlayProps) {
   const { isDark } = useAppTheme();
@@ -86,6 +91,7 @@ export default function ChatCallOverlay({
   const [cameraOn, setCameraOn] = useState(true);
   const [frontCamera, setFrontCamera] = useState(true);
   const [minimized, setMinimized] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
 
   const [activeCallId, setActiveCallId] = useState<Id<'callSignals'> | null>(null);
   const [remoteUid, setRemoteUid] = useState<number | null>(null);
@@ -93,25 +99,28 @@ export default function ChatCallOverlay({
 
   const activeCallIdRef = useRef<Id<'callSignals'> | null>(null);
   const phaseRef = useRef(phase);
+  const userEndedBeforeStartRef = useRef(false);
   useEffect(() => {
     phaseRef.current = phase;
   }, [phase]);
 
-  // 实时订阅本通通话信令（感知对方接听 / 拒绝 / 挂断）
+  // 实时订阅本通通话信令（感知对方接听 / 拒绝 / 挂断 / 其他设备已接听）
   const callSignal = useQuery(
     api.calls.getCallById,
     visible && activeCallId ? { callId: activeCallId } : 'skip',
   );
 
-  const enterRtcChannel = useCallback(async (channelName: string, isVideo: boolean) => {
+  const enterRtcChannel = useCallback(async (channelName: string, isVideo: boolean): Promise<boolean> => {
     const ok = await joinAgoraRtcCall({
       channelName,
       isVideo,
       onJoinSuccess: () => {
         setRtcJoined(true);
+        setReconnecting(false);
       },
       onRemoteUserJoined: (uid) => {
         setRemoteUid(uid);
+        setReconnecting(false);
         setPhase((curr) => (curr === 'calling' || curr === 'incoming' ? 'connected' : curr));
       },
       onRemoteUserOffline: () => {
@@ -122,22 +131,31 @@ export default function ChatCallOverlay({
           void leaveAgoraRtcCall();
         }
       },
+      onConnectionStateChanged: (isReconn) => {
+        setReconnecting(isReconn);
+      },
+      onError: (_code, msg) => {
+        console.warn('⚠️ Agora RTC 运行错误:', msg);
+      },
     });
     if (!ok) {
-      console.warn('⚠️ Agora RTC 引擎未就绪（请使用包含原生 SDK 的最新 Dev Build）');
+      console.warn('⚠️ Agora RTC 引擎未就绪（请检查麦克风/摄像头权限或使用 Dev Build）');
     }
+    return ok;
   }, []);
 
   // 打开通话界面时初始化状态 & 呼出建房（关闭或新一通外呼前必须重置 activeCallId，防止残留上次已结束信令导致秒挂）
   useEffect(() => {
     if (!visible) {
       activeCallIdRef.current = null;
+      userEndedBeforeStartRef.current = false;
       const clearTimer = setTimeout(() => {
         setActiveCallId(null);
       }, 0);
       return () => clearTimeout(clearTimer);
     }
     let cancelled = false;
+    userEndedBeforeStartRef.current = false;
 
     const initTimer = setTimeout(() => {
       if (cancelled) return;
@@ -149,6 +167,7 @@ export default function ChatCallOverlay({
       setSpeakerOn(initialKind === 'video');
       setCameraOn(true);
       setMinimized(false);
+      setReconnecting(false);
       setRemoteUid(null);
       setRtcJoined(false);
       if (direction === 'outgoing') {
@@ -175,7 +194,13 @@ export default function ChatCallOverlay({
             calleeId: peerId as Id<'users'>,
             kind: initialKind,
           });
-          if (cancelled) return;
+          // 若主叫在 startCall 返回前已挂断/退出，立刻撤回服务端振铃信令，避免幽灵来电
+          if (cancelled || userEndedBeforeStartRef.current || phaseRef.current === 'ended') {
+            convexClient
+              .mutation(api.calls.updateCallStatus, { callId, status: 'cancelled' })
+              .catch(() => {});
+            return;
+          }
           activeCallIdRef.current = callId;
           setActiveCallId(callId);
           void sendPushNotification(
@@ -184,9 +209,21 @@ export default function ChatCallOverlay({
             initialKind === 'video' ? '邀请你进行视频通话' : '邀请你进行语音通话',
             { type: 'call', callId, channelName, kind: initialKind },
           );
-          await enterRtcChannel(channelName, initialKind === 'video');
+          const joined = await enterRtcChannel(channelName, initialKind === 'video');
+          if (!joined && !cancelled && (phaseRef.current as string) !== 'ended') {
+            convexClient
+              .mutation(api.calls.updateCallStatus, { callId, status: 'cancelled' })
+              .catch(() => {});
+            setOutcome('cancelled');
+            setPhase('ended');
+            Alert.alert('无法发起通话', '请检查麦克风/摄像头权限后重试。');
+          }
         } catch (err) {
           console.warn('发起通话失败:', (err as { message?: string } | null)?.message ?? err);
+          if (!cancelled && phaseRef.current !== 'ended') {
+            setOutcome('cancelled');
+            setPhase('ended');
+          }
         }
       })();
     }
@@ -207,9 +244,17 @@ export default function ChatCallOverlay({
     };
   }, [visible, initialKind, direction, peerId, incomingCallId, enterRtcChannel]);
 
-  // 响应 Convex 信令变更（对方拒绝、取消或挂断）
+  // 响应 Convex 信令变更（对方拒绝/取消/挂断、他端已接听、未接来电取消自动收起）
   useEffect(() => {
     if (!visible || !callSignal) return;
+    // 被叫多端在线时，另一台设备已接听：本端立刻静默收起来电页，避免双端同时入房
+    if (direction === 'incoming' && phase === 'incoming' && callSignal.status === 'accepted') {
+      const t = setTimeout(() => {
+        void leaveAgoraRtcCall();
+        onHangup({ kind, durationSec: 0, outcome: 'cancelled' });
+      }, 0);
+      return () => clearTimeout(t);
+    }
     if (callSignal.status === 'declined' && phase !== 'ended') {
       const t = setTimeout(() => {
         setOutcome('declined');
@@ -220,14 +265,19 @@ export default function ChatCallOverlay({
     }
     if ((callSignal.status === 'cancelled' || callSignal.status === 'ended') && phase !== 'ended') {
       const t = setTimeout(() => {
+        void leaveAgoraRtcCall();
+        // 全局来电浮层未接听时主叫取消/45秒超时：直接自动收起，不阻挡当前首页/影院界面
+        if (direction === 'incoming' && phase === 'incoming') {
+          onHangup({ kind, durationSec: 0, outcome: 'missed' });
+          return;
+        }
         setOutcome(phase === 'connected' ? 'completed' : 'missed');
         setPhase('ended');
-        void leaveAgoraRtcCall();
       }, 0);
       return () => clearTimeout(t);
     }
     return undefined;
-  }, [visible, callSignal, phase]);
+  }, [visible, callSignal, phase, direction, kind, onHangup]);
 
   // 通话计时
   useEffect(() => {
@@ -238,28 +288,46 @@ export default function ChatCallOverlay({
     return () => clearInterval(interval);
   }, [visible, phase]);
 
+  // 非 Modal 顶层浮层模式下接管 Android 硬件返回键
+  useEffect(() => {
+    if (!visible || !asOverlay || minimized) return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (phaseRef.current === 'ended') {
+        void leaveAgoraRtcCall();
+        onHangup({ kind, durationSec: elapsedSec, outcome });
+      } else {
+        setMinimized(true);
+      }
+      return true;
+    });
+    return () => sub.remove();
+  }, [visible, asOverlay, minimized, kind, elapsedSec, outcome, onHangup]);
+
   if (!visible) return null;
 
   const initialChar = (peerName || '友').trim().slice(0, 1).toUpperCase();
   const isVideo = kind === 'video';
   const statusText = !RTC_SUPPORTED
     ? 'Expo Go 预览模式暂不支持实时音视频通话，请使用开发版或正式版'
-    : phase === 'incoming'
-      ? isVideo
-        ? '视频通话邀请'
-        : '语音通话邀请'
-      : phase === 'calling'
-        ? '正在等待对方接受邀请…'
-        : phase === 'ended'
-          ? outcome === 'completed'
-            ? '通话已结束'
-            : outcome === 'declined'
-              ? '已拒绝通话'
-              : '未接通'
-          : formatCallClock(elapsedSec);
+    : reconnecting && phase === 'connected'
+      ? '网络切换中，正在重连…'
+      : phase === 'incoming'
+        ? isVideo
+          ? '视频通话邀请'
+          : '语音通话邀请'
+        : phase === 'calling'
+          ? '正在等待对方接受邀请…'
+          : phase === 'ended'
+            ? outcome === 'completed'
+              ? '通话已结束'
+              : outcome === 'declined'
+                ? '已拒绝通话'
+                : '未接通'
+            : formatCallClock(elapsedSec);
 
   const handleTransitionToEnded = (nextOutcome: CallOutcome) => {
     haptic.medium();
+    userEndedBeforeStartRef.current = true;
     setMinimized(false);
     setOutcome(nextOutcome);
     setPhase('ended');
@@ -280,17 +348,30 @@ export default function ChatCallOverlay({
 
   const handleAcceptIncoming = async () => {
     haptic.success();
-    setPhase('connected');
     const cid = activeCallIdRef.current ?? incomingCallId ?? null;
     if (cid && convexClient) {
-      convexClient
-        .mutation(api.calls.updateCallStatus, { callId: cid, status: 'accepted' })
-        .catch(() => {});
+      try {
+        await convexClient.mutation(api.calls.updateCallStatus, { callId: cid, status: 'accepted' });
+      } catch {
+        setOutcome('missed');
+        setPhase('ended');
+        return;
+      }
     }
     const ch = incomingChannelName ?? callSignal?.channelName;
     if (ch) {
-      await enterRtcChannel(ch, kind === 'video');
+      const joined = await enterRtcChannel(ch, kind === 'video');
+      if (!joined) {
+        if (cid && convexClient) {
+          convexClient.mutation(api.calls.updateCallStatus, { callId: cid, status: 'ended' }).catch(() => {});
+        }
+        setOutcome('missed');
+        setPhase('ended');
+        Alert.alert('无法接通', '请检查麦克风/摄像头权限或网络状态后重试。');
+        return;
+      }
     }
+    setPhase('connected');
   };
 
   const handleReturnToChat = () => {
@@ -337,16 +418,7 @@ export default function ChatCallOverlay({
   const avatarTextColor = isDark ? '#8db7e5' : '#4b6d91';
   const showVideoCanvas = isVideo && (phase === 'calling' || phase === 'connected');
 
-  return (
-    <Modal
-      visible
-      transparent={false}
-      animationType="slide"
-      onRequestClose={() => {
-        if (phase === 'ended') handleReturnToChat();
-        else handleTransitionToEnded(phase === 'connected' ? 'completed' : 'cancelled');
-      }}
-    >
+  const overlayBody = (
       <View
         style={[
           styles.root,
@@ -690,6 +762,27 @@ export default function ChatCallOverlay({
           </View>
         )}
       </View>
+  );
+
+  if (asOverlay) {
+    return (
+      <View style={[StyleSheet.absoluteFill, { zIndex: 99999, elevation: 99999 }]}>
+        {overlayBody}
+      </View>
+    );
+  }
+
+  return (
+    <Modal
+      visible
+      transparent={false}
+      animationType="slide"
+      onRequestClose={() => {
+        if (phase === 'ended') handleReturnToChat();
+        else handleTransitionToEnded(phase === 'connected' ? 'completed' : 'cancelled');
+      }}
+    >
+      {overlayBody}
     </Modal>
   );
 }

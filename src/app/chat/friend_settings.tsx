@@ -6,13 +6,14 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
 import * as Clipboard from 'expo-clipboard';
 
+import { useQuery } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
-import type { Id } from '../../../convex/_generated/dataModel';
-import { convexClient } from '../../services/convex';
+import { deleteAgoraConversation } from '../../services/agoraChat';
+import { enqueueOutboxOp, useOutboxFriendMetaOverlay } from '../../services/offlineOutbox';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
-import { useChatPrefs } from '../../hooks/chat/useChatPrefs';
+import { cleanupFriendChatPrefs, useChatPrefs } from '../../hooks/chat/useChatPrefs';
 import { useFriendActions } from '../../hooks/chat/useFriendActions';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors, chatType } from '../../components/chat/chatDesign';
@@ -35,31 +36,43 @@ export default function FriendSettingsScreen() {
   }>();
 
   const prefs = useChatPrefs(user);
-  const { deleteFriend, updateRemark } = useFriendActions(user);
+  const { deleteFriend } = useFriendActions(user);
+  const liveFriends = useQuery(api.friends.listFriends, user ? {} : 'skip');
+  const liveFriend = liveFriends?.find((f) => String(f.id) === String(id)) ?? null;
+  const metaOverlay = useOutboxFriendMetaOverlay(user?.id, id);
 
-  // 修复 P04-BUG-01（备注修改后界面不刷新）：
-  // `remark` 来自路由参数，是不可变快照；保存成功后立即更新本地 state 并同步刷新草稿。
-  const [currentRemark, setCurrentRemark] = useState(remark || '');
+  // 本地优先：离线编辑与云端实时值自动融合，不依赖静态路由快照
+  const [localRemarkOverride, setLocalRemarkOverride] = useState<string | null>(null);
+  const currentRemark =
+    localRemarkOverride ??
+    metaOverlay?.remark ??
+    liveFriend?.remark ??
+    remark ??
+    '';
 
-  const displayName = currentRemark || nickname || username || '未知用户';
-  const displayId = sync_id || username || '暂无 ID';
+  const effectiveStarred =
+    metaOverlay?.isStarred ?? (liveFriend ? Boolean(liveFriend.isStarred) : prefs.isStarred(id));
+  const effectiveBlocked =
+    metaOverlay?.isBlocked ?? (liveFriend ? Boolean(liveFriend.isBlocked) : prefs.isBlocked(id));
+
+  const displayName = currentRemark || liveFriend?.nickname || nickname || username || '未知用户';
+  const displayId = liveFriend?.syncId || sync_id || username || '暂无 ID';
 
   const [remarkEditing, setRemarkEditing] = useState(false);
   const [remarkDraft, setRemarkDraft] = useState(remark || '');
 
-  // ===== 1. 设置朋友资料（备注）=====
+  // ===== 1. 设置朋友资料（备注，本地优先立刻生效 + 离线队列后台静默同步）=====
   const handleSaveRemark = async () => {
     const nextRemark = remarkDraft.trim();
-    const res = await updateRemark(id, nextRemark);
-    if (res.ok) {
-      haptic.success();
-      setCurrentRemark(nextRemark);
-      setRemarkDraft(nextRemark);
-      setRemarkEditing(false);
-      Alert.alert('已保存', '备注已更新。');
-    } else {
-      haptic.error();
-      Alert.alert('保存失败', res.error || '请稍后重试。');
+    haptic.success();
+    setLocalRemarkOverride(nextRemark);
+    setRemarkDraft(nextRemark);
+    setRemarkEditing(false);
+    if (user?.id && id) {
+      enqueueOutboxOp(user.id, {
+        kind: 'friend.updateMeta',
+        payload: { friendId: String(id), remark: nextRemark },
+      });
     }
   };
 
@@ -126,7 +139,7 @@ export default function FriendSettingsScreen() {
   // ===== 6. 加入黑名单 =====
   const handleBlock = () => {
     haptic.warning();
-    const blocked = prefs.isBlocked(id);
+    const blocked = effectiveBlocked;
     Alert.alert(
       blocked ? '移出黑名单' : '加入黑名单',
       blocked
@@ -139,14 +152,12 @@ export default function FriendSettingsScreen() {
           style: blocked ? 'default' : 'destructive',
           onPress: () => {
             const nextBlocked = !blocked;
-            prefs.toggleBlock(id);
-            if (convexClient && id) {
-              convexClient
-                .mutation(api.friends.updateFriendMeta, {
-                  friendId: id as Id<'users'>,
-                  isBlocked: nextBlocked,
-                })
-                .catch(() => {});
+            if (prefs.isBlocked(id) !== nextBlocked) prefs.toggleBlock(id);
+            if (user?.id && id) {
+              enqueueOutboxOp(user.id, {
+                kind: 'friend.updateMeta',
+                payload: { friendId: String(id), isBlocked: nextBlocked },
+              });
             }
             haptic.success();
           },
@@ -179,6 +190,8 @@ export default function FriendSettingsScreen() {
             const res = await deleteFriend(id);
             if (res.ok) {
               if (user?.id && id) {
+                void deleteAgoraConversation(String(id));
+                cleanupFriendChatPrefs(user.id, String(id));
                 AsyncStorage.multiRemove([
                   `@chatMessages_${user.id}_${id}`,
                   `@deletedMsgIds_${user.id}_${id}`,
@@ -291,18 +304,16 @@ export default function FriendSettingsScreen() {
             </Text>
           </View>
           <FigmaSwitch
-            value={prefs.isStarred(id)}
+            value={effectiveStarred}
             onValueChange={() => {
-              const nextStarred = !prefs.isStarred(id);
+              const nextStarred = !effectiveStarred;
               haptic.light();
-              prefs.toggleStar(id);
-              if (convexClient && id) {
-                convexClient
-                  .mutation(api.friends.updateFriendMeta, {
-                    friendId: id as Id<'users'>,
-                    isStarred: nextStarred,
-                  })
-                  .catch(() => {});
+              if (prefs.isStarred(id) !== nextStarred) prefs.toggleStar(id);
+              if (user?.id && id) {
+                enqueueOutboxOp(user.id, {
+                  kind: 'friend.updateMeta',
+                  payload: { friendId: String(id), isStarred: nextStarred },
+                });
               }
             }}
             activeColor={palette.success}
@@ -355,10 +366,10 @@ export default function FriendSettingsScreen() {
           ]}
           onPress={handleBlock}
           accessibilityRole="button"
-          accessibilityLabel={prefs.isBlocked(id) ? '移出黑名单' : '加入黑名单'}
+          accessibilityLabel={effectiveBlocked ? '移出黑名单' : '加入黑名单'}
         >
           <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>
-            {prefs.isBlocked(id) ? '移出黑名单' : '加入黑名单'}
+            {effectiveBlocked ? '移出黑名单' : '加入黑名单'}
           </Text>
           <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
         </Pressable>

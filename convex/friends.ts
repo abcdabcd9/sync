@@ -100,6 +100,26 @@ export const sendRequest = mutation({
     if (await areFriends(ctx, me, toUserId)) {
       return { ok: true, alreadyFriends: true };
     }
+    // 若对方已发来反向待审好友申请，直接双向自动通过，避免产生重复待审
+    const reverseReqs = await ctx.db
+      .query("friendRequests")
+      .withIndex("by_from_to", (q) => q.eq("fromUserId", toUserId).eq("toUserId", me))
+      .collect();
+    const reversePending = reverseReqs.find((r) => r.status === "pending");
+    if (reversePending) {
+      const now = Date.now();
+      await ctx.db.patch(reversePending._id, { status: "accepted", respondedAt: now });
+      const [userLow, userHigh] = normalizePair(me, toUserId);
+      const exists = await ctx.db
+        .query("friendships")
+        .withIndex("by_pair", (q) => q.eq("userLow", userLow).eq("userHigh", userHigh))
+        .unique();
+      if (!exists) {
+        await ctx.db.insert("friendships", { userLow, userHigh, createdAt: now });
+      }
+      return { ok: true, alreadyFriends: true, autoAccepted: true };
+    }
+
     const existing = await ctx.db
       .query("friendRequests")
       .withIndex("by_from_to", (q) => q.eq("fromUserId", me).eq("toUserId", toUserId))
@@ -196,7 +216,14 @@ export const updateFriendMeta = mutation({
   },
   handler: async (ctx, args) => {
     const me = await requireUserId(ctx);
-    if (!(await areFriends(ctx, me, args.friendId)) && args.isBlocked === undefined) {
+    const isFriend = await areFriends(ctx, me, args.friendId);
+    const hasNonBlockFields =
+      args.remark !== undefined ||
+      args.isStarred !== undefined ||
+      args.isMuted !== undefined ||
+      args.hideMyMoments !== undefined ||
+      args.hideTheirMoments !== undefined;
+    if (!isFriend && (args.isBlocked === undefined || hasNonBlockFields)) {
       throw new ConvexError({ code: "FORBIDDEN", message: "仅可更新好友设置" });
     }
     const existing = await ctx.db

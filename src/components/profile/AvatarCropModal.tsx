@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Alert,
   Platform,
   Animated,
   FlatList,
@@ -12,6 +13,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { Image } from 'expo-image';
+import * as ImageManipulator from 'expo-image-manipulator';
 import { Ionicons } from '@expo/vector-icons';
 import * as MediaLibrary from 'expo-media-library/legacy';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -100,7 +102,14 @@ export default function AvatarCropModal({
   const [assets, setAssets] = useState<MediaLibrary.Asset[]>(() => cachedAvatarPhotos);
   const [selectedAsset, setSelectedAsset] = useState<MediaLibrary.Asset | null>(null);
   const [cropUri, setCropUri] = useState<string | null>(null);
+  const [cropDims, setCropDims] = useState<{ width: number; height: number } | null>(null);
   const [scale, setScale] = useState(1);
+  const [resolving, setResolving] = useState(false);
+  const [cropping, setCropping] = useState(false);
+  const endCursorRef = useRef<string | undefined>(undefined);
+  const hasNextPageRef = useRef<boolean>(false);
+  const loadingMoreRef = useRef<boolean>(false);
+  const pendingFallbackRef = useRef<boolean>(false);
 
   if (visible !== prevVisible) {
     setPrevVisible(visible);
@@ -162,6 +171,8 @@ export default function AvatarCropModal({
         if (!cancelled) {
           const list = page.assets || [];
           cachedAvatarPhotos = list;
+          endCursorRef.current = page.endCursor;
+          hasNextPageRef.current = Boolean(page.hasNextPage);
           setAssets(list);
           setLoading(false);
         }
@@ -177,27 +188,112 @@ export default function AvatarCropModal({
     };
   }, [visible, pan, panBridge]);
 
-  const handleNextToCrop = async () => {
-    if (!selectedAsset) return;
-    haptic.light();
-    let uri = selectedAsset.uri;
+  const loadMoreAssets = useCallback(async () => {
+    if (!hasNextPageRef.current || loadingMoreRef.current || !endCursorRef.current) return;
+    loadingMoreRef.current = true;
     try {
-      const info = await MediaLibrary.getAssetInfoAsync(selectedAsset, {
-        shouldDownloadFromNetwork: true,
+      const page = await MediaLibrary.getAssetsAsync({
+        first: 80,
+        after: endCursorRef.current,
+        mediaType: [MediaLibrary.MediaType.photo],
+        sortBy: [[MediaLibrary.SortBy.creationTime, false]],
       });
-      if (info?.localUri) uri = info.localUri;
-    } catch {}
-    setCropUri(uri);
-    setScale(1);
-    resetCropPanBridge(panBridge);
-    pan.setValue({ x: 0, y: 0 });
-    setStep('crop');
+      endCursorRef.current = page.endCursor;
+      hasNextPageRef.current = Boolean(page.hasNextPage);
+      if (page.assets?.length) {
+        setAssets((prev) => {
+          const seen = new Set(prev.map((a) => a.id));
+          const merged = [...prev, ...page.assets.filter((a) => !seen.has(a.id))];
+          cachedAvatarPhotos = merged;
+          return merged;
+        });
+      }
+    } catch {} finally {
+      loadingMoreRef.current = false;
+    }
+  }, []);
+
+  const handleNextToCrop = async () => {
+    if (!selectedAsset || resolving) return;
+    haptic.light();
+    setResolving(true);
+    try {
+      let uri = selectedAsset.uri;
+      let imgW = selectedAsset.width || 0;
+      let imgH = selectedAsset.height || 0;
+      try {
+        const info = await MediaLibrary.getAssetInfoAsync(selectedAsset, {
+          shouldDownloadFromNetwork: true,
+        });
+        if (info?.localUri) uri = info.localUri;
+        if (info?.width) imgW = info.width;
+        if (info?.height) imgH = info.height;
+      } catch {}
+      if (/^ph:\/\//i.test(uri)) {
+        Alert.alert('图片下载失败', '该 iCloud 照片尚未下载到本机，请检查网络后重试。');
+        return;
+      }
+      setCropUri(uri);
+      setCropDims(imgW > 0 && imgH > 0 ? { width: imgW, height: imgH } : null);
+      setScale(1);
+      resetCropPanBridge(panBridge);
+      pan.setValue({ x: 0, y: 0 });
+      setStep('crop');
+    } finally {
+      setResolving(false);
+    }
+  };
+
+  // 按用户实际拖动 pan 与缩放 scale 像素级真实裁剪并输出 640×640 高清头像
+  const handleConfirmCrop = async () => {
+    if (!cropUri || cropping) return;
+    setCropping(true);
+    try {
+      const naturalW = cropDims?.width ?? 0;
+      const naturalH = cropDims?.height ?? 0;
+      const actions: ImageManipulator.Action[] = [];
+      if (naturalW > 0 && naturalH > 0) {
+        // 预览图以 cover 模式铺满 cropDiameter × cropDiameter 并乘以 scale、偏移 panBridge
+        const baseFit = Math.max(cropDiameter / naturalW, cropDiameter / naturalH);
+        const totalScale = baseFit * Math.max(1, scale);
+        const cropW = Math.min(naturalW, Math.max(1, Math.round(cropDiameter / totalScale)));
+        const cropH = Math.min(naturalH, Math.max(1, Math.round(cropDiameter / totalScale)));
+        const centerX = naturalW / 2 - panBridge.x / totalScale;
+        const centerY = naturalH / 2 - panBridge.y / totalScale;
+        const originX = Math.max(0, Math.min(naturalW - cropW, Math.round(centerX - cropW / 2)));
+        const originY = Math.max(0, Math.min(naturalH - cropH, Math.round(centerY - cropH / 2)));
+        actions.push({ crop: { originX, originY, width: cropW, height: cropH } });
+      }
+      actions.push({ resize: { width: 640 } });
+      const result = await ImageManipulator.manipulateAsync(cropUri, actions, {
+        compress: 0.88,
+        format: ImageManipulator.SaveFormat.JPEG,
+      });
+      haptic.success();
+      onConfirmUri(result.uri);
+    } catch {
+      haptic.success();
+      onConfirmUri(cropUri);
+    } finally {
+      setCropping(false);
+    }
   };
 
   if (!visible) return null;
 
   return (
-    <Modal visible transparent={false} animationType="slide" onRequestClose={onClose}>
+    <Modal
+      visible
+      transparent={false}
+      animationType="slide"
+      onRequestClose={onClose}
+      onDismiss={() => {
+        if (pendingFallbackRef.current) {
+          pendingFallbackRef.current = false;
+          setTimeout(() => onFallbackSystemPicker(), Platform.OS === 'ios' ? 80 : 0);
+        }
+      }}
+    >
       <View
         style={[
           styles.root,
@@ -267,19 +363,19 @@ export default function AvatarCropModal({
             </Pressable>
           ) : (
             <Pressable
-              disabled={!cropUri}
+              disabled={!cropUri || cropping}
               onPress={() => {
-                if (!cropUri) return;
-                haptic.success();
-                onConfirmUri(cropUri);
+                void handleConfirmCrop();
               }}
               style={({ pressed }) => [
                 styles.topActionPill,
-                { backgroundColor: palette.accent },
+                { backgroundColor: palette.accent, opacity: cropping ? 0.6 : 1 },
                 pressed && styles.pressed,
               ]}
             >
-              <Text style={[styles.topActionText, font('600'), { color: '#ffffff' }]}>完成</Text>
+              <Text style={[styles.topActionText, font('600'), { color: '#ffffff' }]}>
+                {cropping ? '裁剪中' : '完成'}
+              </Text>
             </Pressable>
           )}
         </View>
@@ -300,8 +396,12 @@ export default function AvatarCropModal({
                 </Text>
                 <Pressable
                   onPress={() => {
+                    pendingFallbackRef.current = true;
                     onClose();
-                    onFallbackSystemPicker();
+                    if (Platform.OS !== 'ios') {
+                      pendingFallbackRef.current = false;
+                      setTimeout(() => onFallbackSystemPicker(), 60);
+                    }
                   }}
                   style={({ pressed }) => [pressed && styles.pressed]}
                 >
@@ -318,6 +418,10 @@ export default function AvatarCropModal({
                 key={columns}
                 numColumns={columns}
                 keyExtractor={(item) => item.id}
+                onEndReached={() => {
+                  void loadMoreAssets();
+                }}
+                onEndReachedThreshold={0.4}
                 initialNumToRender={12}
                 maxToRenderPerBatch={8}
                 windowSize={3}

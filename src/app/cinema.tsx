@@ -80,7 +80,6 @@ import {
   splitDuration,
 } from '../hooks/browser/skipIntroOutroLogic';
 
-const IS_ANDROID = Platform.OS === 'android';
 const IS_IOS = Platform.OS === 'ios';
 
 // 🐞 模块级「最近一次使用的影院房间号」：
@@ -645,8 +644,45 @@ export default function CinemaScreen() {
     queueMicrotask(() => {
       setActiveRoomId(targetRoom);
     });
-    (async () => { await Brightness.requestPermissionsAsync(); })();
   }, [routeRoomId, roomId, cinemaRoomId, setCinemaRoomId, currentOwnerKey]);
+
+  // 进入影院前记录原始亮度，离开影院或切后台时恢复系统亮度（窗口级调节无需申请 Android WRITE_SETTINGS 权限）
+  const initialBrightnessRef = useRef<number | null>(null);
+  useEffect(() => {
+    let mounted = true;
+    Brightness.getBrightnessAsync()
+      .then((val) => {
+        if (mounted && typeof val === 'number' && val >= 0) {
+          initialBrightnessRef.current = val;
+        }
+      })
+      .catch(() => {});
+    const restoreBrightness = () => {
+      if (Platform.OS === 'android') {
+        Brightness.restoreSystemBrightnessAsync().catch(() => {});
+      } else if (initialBrightnessRef.current !== null) {
+        Brightness.setBrightnessAsync(initialBrightnessRef.current).catch(() => {});
+      }
+    };
+    const appSub = AppState.addEventListener('change', (state) => {
+      if (state === 'background') restoreBrightness();
+    });
+    return () => {
+      mounted = false;
+      appSub.remove();
+      restoreBrightness();
+    };
+  }, []);
+
+  // 接通实时语音/视频通话时自动暂停影院播放，防止电影外放串入麦克风
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('SYNC_CALL_CONNECTED', () => {
+      try {
+        if (safePlayer?.playing) safePlayer.pause();
+      } catch {}
+    });
+    return () => sub.remove();
+  }, [safePlayer]);
 
   const wasImmersiveRef = useRef(false);
   const effectiveScreenLocked = isImmersive && isScreenLocked;
@@ -674,9 +710,10 @@ export default function CinemaScreen() {
   }, [isImmersive, effectiveScreenLocked]));
 
   useEffect(() => {
-    if (IS_ANDROID && isImmersive) StatusBar.setHidden(true, 'fade');
+    // 双端全屏统一平滑隐藏状态栏（覆盖 iPad 与竖屏全屏场景）
+    StatusBar.setHidden(isImmersive, 'fade');
     return () => {
-      if (IS_ANDROID) StatusBar.setHidden(false, 'fade');
+      StatusBar.setHidden(false, 'fade');
     };
   }, [isImmersive]);
 

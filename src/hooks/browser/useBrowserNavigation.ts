@@ -2,7 +2,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import type { MutableRefObject } from 'react';
 import { Platform, Keyboard, LayoutAnimation, BackHandler } from 'react-native';
-import { useRouter, useNavigation } from 'expo-router';
+import { useFocusEffect, useRouter, useNavigation } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { isSafeUrl } from '../../constants/browser';
 // 🧭 TASK-P1.3 R0：URL 决策纯函数（行为与内联实现逐字节等价）
@@ -172,22 +172,23 @@ export function useBrowserNavigation({
   }, [router]);
 
   // 📱 安卓系统返回键 / 全面屏返回手势拦截：
-  //    网页内可回退时消费事件（阻止退出浏览器），否则放行给系统退出。
-  useEffect(() => {
-    if (Platform.OS !== 'android') return undefined;
+  //    仅在浏览器页面处于栈顶聚焦态（useFocusEffect）时拦截，避免进入历史/书签/设置子页后吞噬返回键。
+  useFocusEffect(
+    useCallback(() => {
+      if (Platform.OS !== 'android') return undefined;
 
-    const onHardwareBackPress = (): boolean => {
-      // 通过 ref 读取最新 canGoBack，避免 effect 因状态变化反复解绑/重绑导致连按漏手势
-      if (canGoBackRef.current && webViewRef.current) {
-        webViewRef.current.goBack();
-        return true; // 拦截：不退出浏览器
-      }
-      return false; // 放行：系统手势退出浏览器，回到 App 主界面
-    };
+      const onHardwareBackPress = (): boolean => {
+        if (canGoBackRef.current && webViewRef.current) {
+          webViewRef.current.goBack();
+          return true;
+        }
+        return false;
+      };
 
-    const subscription = BackHandler.addEventListener('hardwareBackPress', onHardwareBackPress);
-    return () => subscription.remove();
-  }, [webViewRef]);
+      const subscription = BackHandler.addEventListener('hardwareBackPress', onHardwareBackPress);
+      return () => subscription.remove();
+    }, [webViewRef]),
+  );
 
   // 🍎 iOS 原生 Stack 右滑手势与 WKWebView 内部前进/后退手势解耦：
   //    网页内可回退时禁用原生 Stack 手势，避免抢占网页内部右滑；
@@ -285,14 +286,19 @@ export function useBrowserNavigation({
     }
   }, [isDesktopMode, closeMenu, webViewRef]);
 
-  // 🔄 WebView 导航状态同步 + SPA 路由兜底写历史
+  const inputUrlRef = useRef(inputUrl);
+  useEffect(() => {
+    inputUrlRef.current = inputUrl;
+  }, [inputUrl]);
+
+  // 🔄 WebView 导航状态同步 + SPA 路由兜底写历史（使用 inputUrlRef 避免每次按键重建回调）
   const handleNavigationStateChange = useCallback(
     (navState: BrowserNavigationState) => {
       updateNavigationAvailability(navState);
       actualLoadedUrl.current = navState.url;
       // 🏷️ 同步网页标题（空标题时保留空串，书签页会退化为只显示网址）
       actualLoadedTitle.current = typeof navState.title === 'string' ? navState.title.trim() : '';
-      if (shouldSyncInputUrl(navState.url, inputUrl)) {
+      if (shouldSyncInputUrl(navState.url, inputUrlRef.current)) {
         setInputUrl(navState.url);
       }
       // 🕘 单页应用（SPA）路由切换不会触发 onLoadEnd，这里兜底记录
@@ -302,7 +308,7 @@ export function useBrowserNavigation({
         onUrlVisited?.(navState.url);
       }
     },
-    [inputUrl, addHistory, onUrlVisited, updateNavigationAvailability]
+    [addHistory, onUrlVisited, updateNavigationAvailability]
   );
 
   const recordLoadedPage = useCallback((url: string, title?: string | null) => {

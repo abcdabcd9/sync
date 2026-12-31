@@ -485,11 +485,23 @@ export default function BrowserScreen() {
     const native = event.nativeEvent;
     updateNavigationAvailability(native);
     if (native.url !== lastStartedUrl.current) {
+      const prevUrl = lastStartedUrl.current;
       lastStartedUrl.current = native.url;
       setAndroidScrollY(0);
+      // 跨页切换（origin + pathname 实际变更）且非续播中时清空旧页媒体列表，避免旧片源跨页串扰
+      try {
+        const nextParsed = new URL(native.url);
+        const prevParsed = prevUrl ? new URL(prevUrl) : null;
+        if (
+          !pendingResumeRef.current &&
+          (!prevParsed || `${prevParsed.origin}${prevParsed.pathname}` !== `${nextParsed.origin}${nextParsed.pathname}`)
+        ) {
+          clearSniffedMedia();
+        }
+      } catch {}
     }
     handleLoadStart();
-  }, [handleLoadStart, updateNavigationAvailability]);
+  }, [handleLoadStart, updateNavigationAvailability, clearSniffedMedia]);
   const onNativeLoadProgress = useCallback<NonNullable<BrowserWebViewProps['onLoadProgress']>>((event) => {
     updateNavigationAvailability(event.nativeEvent);
     handleLoadProgress(event);
@@ -677,7 +689,8 @@ export default function BrowserScreen() {
           if (!browserAliveRef.current || active?.taskId !== manualResumeTask.taskId || isResumeTaskExpired(active)) return false;
           committedHandoffRef.current = active.taskId;
           updatePendingResumeStatus(active.taskId, RESUME_TASK_STATUS.MATCHED);
-          loadUrl(target, pageUrl);
+          const seekSec = Number(active?.seekSeconds);
+          loadUrl(target, pageUrl, Number.isFinite(seekSec) && seekSec > 0 ? { initialSeek: seekSec } : undefined);
           return true;
         });
       } else {

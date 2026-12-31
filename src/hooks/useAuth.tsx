@@ -22,6 +22,8 @@ import { leaveAgoraRtcCall } from '../services/agoraRtc';
 import { setSignedUrlOwner } from './chat/useSignedMediaUrl';
 import { setProfileCacheOwner } from './profile/useProfileCache';
 import { setMediaCacheOwner } from '../services/mediaCache';
+import { flushHealthV2ForSignOut, setHealthV2Owner } from './health/useHealthV2Store';
+import { flushOutboxNow, setOutboxOwner } from '../services/offlineOutbox';
 import type {
   AuthContextValue,
   AuthCredentialsResult,
@@ -130,6 +132,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
       setSignedUrlOwner(nextOwnerId);
       setProfileCacheOwner(nextOwnerId);
       setMediaCacheOwner(nextOwnerId);
+      setHealthV2Owner(nextOwnerId);
+      setOutboxOwner(nextOwnerId);
       if (nextOwnerId) {
         void ensureAgoraChatConnected(nextOwnerId);
       } else {
@@ -214,6 +218,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
           setSignedUrlOwner(uid, true);
           setProfileCacheOwner(uid, true);
           setMediaCacheOwner(uid, true);
+          setHealthV2Owner(uid);
+          setOutboxOwner(uid);
         }
         return { data: { user: nextUser, session: nextSession }, error: null };
       } catch (e) {
@@ -296,7 +302,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
     setIsIdentityTransitioning(true);
     setSignOutError(null);
     try {
-      // 退出登录前先挂断音视频、断开 Agora Chat 并抹除云端设备推送令牌，彻底切断幽灵通话/推送
+      // 退出登录前先刷完当前账号待同步离线队列与健康 V2 数据，再挂断音视频、断开 Agora Chat 并抹除设备推送令牌
+      if (ownerIdRef.current) {
+        await flushOutboxNow(ownerIdRef.current).catch(() => {});
+        await flushHealthV2ForSignOut(ownerIdRef.current).catch(() => {});
+      }
       await leaveAgoraRtcCall().catch(() => {});
       await logoutAgoraChat().catch(() => {});
       if (convexClient && ownerIdRef.current) {
@@ -307,6 +317,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
       setSignedUrlOwner(null);
       setProfileCacheOwner(null);
       setMediaCacheOwner(null);
+      setHealthV2Owner(null);
+      setOutboxOwner(null);
       ownerIdRef.current = null;
       setSignOutError(null);
       return { error: null };

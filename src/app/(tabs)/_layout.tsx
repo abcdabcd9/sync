@@ -240,6 +240,22 @@ export default function TabsLayout() {
             onScrollBeginDrag={handleScrollBeginDrag}
             onScrollEndDrag={handleScrollEndDrag}
             onMomentumScrollEnd={handleMomentumScrollEnd}
+            onContentSizeChange={() => {
+              if (!isUserSwipingRef.current && winWidth > 0) {
+                pagerRef.current?.scrollTo({
+                  x: activePrimaryIdx * winWidth,
+                  animated: false,
+                });
+              }
+            }}
+            onLayout={() => {
+              if (!isUserSwipingRef.current && winWidth > 0) {
+                pagerRef.current?.scrollTo({
+                  x: activePrimaryIdx * winWidth,
+                  animated: false,
+                });
+              }
+            }}
             contentOffset={
               Platform.OS === 'ios' ? { x: activePrimaryIdx * winWidth, y: 0 } : undefined
             }

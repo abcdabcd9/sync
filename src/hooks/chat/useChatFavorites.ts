@@ -74,11 +74,12 @@ const normalize = (raw: unknown): FavoriteItem[] => {
 
 const makeId = (): string => `fav_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
 
-// ── 全局共享响应式 Store：同步计算返回值（修复 React 19 setState 批处理返回恒 false/空数组）+ 跨页实时同步 ──
+// ── 全局共享响应式 Store：同步计算返回值（修复 React 19 setState 批处理返回恒 false/空数组）+ 水合前写入防抹除 + 跨页实时同步 ──
 interface FavBucket {
   loaded: boolean;
   items: FavoriteItem[];
   loadingPromise: Promise<void> | null;
+  pendingOps: ((base: FavoriteItem[]) => FavoriteItem[])[];
   listeners: Set<() => void>;
 }
 
@@ -87,7 +88,7 @@ const favBuckets = new Map<string, FavBucket>();
 function getFavBucket(storageKey: string): FavBucket {
   let b = favBuckets.get(storageKey);
   if (!b) {
-    b = { loaded: false, items: [], loadingPromise: null, listeners: new Set() };
+    b = { loaded: false, items: [], loadingPromise: null, pendingOps: [], listeners: new Set() };
     favBuckets.set(storageKey, b);
   }
   return b;
@@ -108,11 +109,24 @@ function hydrateFavBucket(storageKey: string): Promise<void> {
   b.loadingPromise = (async () => {
     try {
       const raw = await AsyncStorage.getItem(storageKey);
-      if (!b.loaded) {
-        b.items = raw ? normalize(JSON.parse(raw)) : [];
+      let base = raw ? normalize(JSON.parse(raw)) : [];
+      const ops = b.pendingOps;
+      b.pendingOps = [];
+      for (const op of ops) {
+        base = op(base);
+      }
+      b.items = base;
+      if (ops.length > 0) {
+        AsyncStorage.setItem(storageKey, JSON.stringify(base)).catch(() => {});
       }
     } catch {
-      if (!b.loaded) b.items = [];
+      let base: FavoriteItem[] = [];
+      const ops = b.pendingOps;
+      b.pendingOps = [];
+      for (const op of ops) {
+        base = op(base);
+      }
+      b.items = base;
     } finally {
       b.loaded = true;
       b.loadingPromise = null;
@@ -122,12 +136,19 @@ function hydrateFavBucket(storageKey: string): Promise<void> {
   return b.loadingPromise;
 }
 
-function commitFavBucket(storageKey: string, next: FavoriteItem[]): void {
+function mutateFavBucket(storageKey: string, compute: (base: FavoriteItem[]) => FavoriteItem[]): void {
   const b = getFavBucket(storageKey);
-  b.items = next;
-  b.loaded = true;
-  notifyFavBucket(b);
-  AsyncStorage.setItem(storageKey, JSON.stringify(next)).catch(() => {});
+  const next = compute(b.items);
+  if (next !== b.items) {
+    b.items = next;
+    notifyFavBucket(b);
+  }
+  if (!b.loaded) {
+    b.pendingOps.push(compute);
+    void hydrateFavBucket(storageKey);
+    return;
+  }
+  AsyncStorage.setItem(storageKey, JSON.stringify(b.items)).catch(() => {});
 }
 
 export interface ChatFavoritesUser {
@@ -175,7 +196,9 @@ export function useChatFavorites(user: ChatFavoritesUser | null | undefined): Ch
         timestamp: msg.timestamp || Date.now(),
         savedAt: Date.now(),
       }) as FavoriteItem;
-      commitFavBucket(storageKey, [entry, ...b.items]);
+      mutateFavBucket(storageKey, (prev) =>
+        prev.some((it) => it.msgId === msg.id) ? prev : [entry, ...prev],
+      );
       return true;
     },
     [storageKey],
@@ -184,9 +207,9 @@ export function useChatFavorites(user: ChatFavoritesUser | null | undefined): Ch
   const removeFavorite = useCallback(
     (favId: string | null | undefined) => {
       if (!storageKey || !favId) return;
-      const b = getFavBucket(storageKey);
-      if (!b.items.some((it) => it.id === favId)) return;
-      commitFavBucket(storageKey, b.items.filter((it) => it.id !== favId));
+      mutateFavBucket(storageKey, (prev) =>
+        prev.some((it) => it.id === favId) ? prev.filter((it) => it.id !== favId) : prev,
+      );
     },
     [storageKey],
   );
@@ -198,7 +221,7 @@ export function useChatFavorites(user: ChatFavoritesUser | null | undefined): Ch
       const idSet = new Set(favIds);
       const removed = b.items.filter((it) => idSet.has(it.id));
       if (removed.length === 0) return [];
-      commitFavBucket(storageKey, b.items.filter((it) => !idSet.has(it.id)));
+      mutateFavBucket(storageKey, (prev) => prev.filter((it) => !idSet.has(it.id)));
       return removed;
     },
     [storageKey],
@@ -207,20 +230,19 @@ export function useChatFavorites(user: ChatFavoritesUser | null | undefined): Ch
   const restoreFavorites = useCallback(
     (restored: readonly FavoriteItem[]) => {
       if (!storageKey || !restored.length) return;
-      const b = getFavBucket(storageKey);
-      const existingIds = new Set(b.items.map((it) => it.id));
-      const fresh = restored.filter((it) => !existingIds.has(it.id));
-      if (fresh.length === 0) return;
-      commitFavBucket(storageKey, [...fresh, ...b.items].sort((a, bItem) => bItem.savedAt - a.savedAt));
+      mutateFavBucket(storageKey, (prev) => {
+        const existingIds = new Set(prev.map((it) => it.id));
+        const fresh = restored.filter((it) => !existingIds.has(it.id));
+        if (fresh.length === 0) return prev;
+        return [...fresh, ...prev].sort((a, bItem) => bItem.savedAt - a.savedAt);
+      });
     },
     [storageKey],
   );
 
   const clearFavorites = useCallback(() => {
     if (!storageKey) return;
-    const b = getFavBucket(storageKey);
-    if (b.items.length === 0) return;
-    commitFavBucket(storageKey, []);
+    mutateFavBucket(storageKey, () => []);
   }, [storageKey]);
 
   return useMemo<ChatFavoritesApi>(

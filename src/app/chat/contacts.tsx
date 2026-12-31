@@ -1,5 +1,6 @@
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Platform, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router } from 'expo-router';
 import { useMutation, useQuery } from 'convex/react';
 
@@ -7,6 +8,7 @@ import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
+import { useOutboxAllFriendMetaOverlay } from '../../services/offlineOutbox';
 import { haptic } from '../../constants/haptics';
 import ChatAvatar from '../../components/chat/ChatAvatar';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
@@ -30,12 +32,89 @@ export default function ChatContactsScreen() {
   const friendsRaw = useQuery(api.friends.listFriends, user ? {} : 'skip');
   const requestsRaw = useQuery(api.friends.listPendingRequests, user ? {} : 'skip');
   const respondRequest = useMutation(api.friends.respondRequest);
+  const pendingMeta = useOutboxAllFriendMetaOverlay(user?.id);
 
-  const loading = Boolean(user) && (friendsRaw === undefined || requestsRaw === undefined);
+  type CachedFriendRow = {
+    id: string;
+    syncId: string;
+    nickname: string;
+    username: string;
+    remark: string | null;
+    avatarUrl: string | null;
+    isStarred: boolean;
+  };
+  const [cachedFriends, setCachedFriends] = useState<{ ownerId: string; rows: CachedFriendRow[] } | null>(null);
+
+  useEffect(() => {
+    const uid = user?.id;
+    if (!uid) return undefined;
+    let active = true;
+    AsyncStorage.getItem(`@friends_list_${uid}`)
+      .then((raw) => {
+        if (!active) return;
+        if (!raw) {
+          setCachedFriends({ ownerId: uid, rows: [] });
+          return;
+        }
+        const parsed = JSON.parse(raw) as {
+          id: string;
+          sync_id?: string;
+          nickname?: string;
+          username?: string;
+          remark?: string | null;
+          avatar_url?: string | null;
+          is_starred?: boolean;
+        }[];
+        if (Array.isArray(parsed)) {
+          setCachedFriends({
+            ownerId: uid,
+            rows: parsed.map((p) => ({
+              id: p.id,
+              syncId: p.sync_id || '',
+              nickname: p.nickname || '',
+              username: p.username || '',
+              remark: p.remark ?? null,
+              avatarUrl: p.avatar_url ?? null,
+              isStarred: Boolean(p.is_starred),
+            })),
+          });
+        }
+      })
+      .catch(() => {
+        if (active) setCachedFriends({ ownerId: uid, rows: [] });
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.id]);
+
+  const activeCachedRows = user?.id && cachedFriends?.ownerId === user.id ? cachedFriends.rows : null;
+  // 本地优先：有磁盘缓存时离线也能 0 骨架屏秒开联系人列表
+  const loading = Boolean(user) && friendsRaw === undefined && activeCachedRows === null;
   const friends = useMemo(() => {
-    const list = friendsRaw ?? [];
-    return [...list].sort((a, b) => Number(Boolean(b.isStarred)) - Number(Boolean(a.isStarred)));
-  }, [friendsRaw]);
+    const source: CachedFriendRow[] = friendsRaw
+      ? friendsRaw.map((f) => ({
+          id: String(f.id),
+          syncId: f.syncId,
+          nickname: f.nickname,
+          username: f.username,
+          remark: f.remark,
+          avatarUrl: f.avatarUrl,
+          isStarred: f.isStarred,
+        }))
+      : (activeCachedRows ?? []);
+    return source
+      .map((f) => {
+        const ov = pendingMeta[f.id];
+        if (!ov) return f;
+        return {
+          ...f,
+          ...(ov.remark !== undefined ? { remark: ov.remark } : {}),
+          ...(ov.isStarred !== undefined ? { isStarred: ov.isStarred } : {}),
+        };
+      })
+      .sort((a, b) => Number(Boolean(b.isStarred)) - Number(Boolean(a.isStarred)));
+  }, [friendsRaw, activeCachedRows, pendingMeta]);
   const requests = useMemo(() => requestsRaw ?? [], [requestsRaw]);
 
   const handleAcceptRequest = useCallback(

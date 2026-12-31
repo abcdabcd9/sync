@@ -3,7 +3,7 @@ import { Platform, Alert, Pressable, StyleSheet, Text, View } from 'react-native
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
-import { clearMediaCache } from '../../services/mediaCache';
+import { clearMediaCacheForOwner } from '../../services/mediaCache';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
 import Skeleton from '../../components/ui/Skeleton';
@@ -145,14 +145,19 @@ export default function StorageSettingsScreen() {
               setLoading(true);
               const uid = user?.id ?? null;
               const allKeys = await AsyncStorage.getAllKeys();
+              // 仅清理明确可重建的缓存键，绝不误删本地收藏、聊天偏好、浏览器书签/历史、私密空间、离线队列或其他账号数据
               const removable = allKeys.filter((k) => {
                 if (PRESERVED_SYSTEM_KEYS.has(k)) return false;
-                // 永不删除尚未同步上云的健康 pending 队列，防止数据丢失
-                if (k.startsWith('@sync_health_pending_')) return false;
-                // 仅清理当前用户可重建的缓存（不碰其他账号命名空间）
+                if (k.startsWith('@sync_health_pending_') || k.startsWith('@sync_offline_outbox_')) {
+                  return false;
+                }
                 if (uid) {
                   return (
-                    k.includes(uid) ||
+                    k.startsWith(`@chatMessages_${uid}_`) ||
+                    k.startsWith(`@deletedMsgIds_${uid}_`) ||
+                    k === `@user_profile_cache_v2_${uid}` ||
+                    k === `@friends_list_${uid}` ||
+                    k === `@chat_list_cache_${uid}` ||
                     k.startsWith('@partner_health_') ||
                     k.startsWith('@cinema_web_media_')
                   );
@@ -162,10 +167,10 @@ export default function StorageSettingsScreen() {
               if (removable.length > 0) {
                 await AsyncStorage.multiRemove(removable);
               }
-              await clearMediaCache();
+              await clearMediaCacheForOwner(uid);
               haptic.success();
               await measure();
-              Alert.alert('已清除', '本地缓存已安全清理，其他账号与待同步数据已保留。');
+              Alert.alert('已清除', '本地可重建缓存已清理，收藏、书签、偏好、待同步队列与其他账号数据均已保留。');
             } catch {
               haptic.error();
               Alert.alert('清除失败', '请稍后重试。');

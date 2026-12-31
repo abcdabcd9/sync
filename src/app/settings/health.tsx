@@ -111,7 +111,7 @@ export default function HealthSettingsScreen() {
   const { user } = useAuth()!;
   const { waterAmount, maxWater, updateMaxWater, motto, updateMotto, mealsStatus, mealGuides, updateMealGuide, streakDays, resetToday, partnerId } =
     useHealthData()!;
-  const { data: v2Data } = useHealthV2Store(user?.id);
+  const { data: v2Data, updateData: updateV2 } = useHealthV2Store(user?.id);
   const cloudAuth = useQuery(
     api.health.getMyAuthorization,
     user && partnerId ? { granteeId: partnerId as Id<'users'> } : 'skip',
@@ -135,7 +135,8 @@ export default function HealthSettingsScreen() {
     (async () => {
       try {
         const raw = await AsyncStorage.getItem(prefsKey);
-        if (!cancelled && raw) {
+        if (cancelled) return;
+        if (raw) {
           const parsed = JSON.parse(raw) as Partial<HealthPrefsState>;
           setPrefs({
             ...DEFAULT_HEALTH_PREFS,
@@ -144,6 +145,9 @@ export default function HealthSettingsScreen() {
             reminders: { ...DEFAULT_HEALTH_PREFS.reminders, ...(parsed.reminders || {}) },
             sharingPerms: { ...DEFAULT_HEALTH_PREFS.sharingPerms, ...(parsed.sharingPerms || {}) },
           });
+        } else {
+          // 切换到新账号且无本地偏好时必须复位默认态，防止残留上一账号开关状态
+          setPrefs(DEFAULT_HEALTH_PREFS);
         }
       } catch {
         // 忽略本地偏好读取异常
@@ -207,7 +211,11 @@ export default function HealthSettingsScreen() {
   const isMottoOverLimit = localMotto.trim().length > MOTTO_MAX;
   const enabledSummaryCount = Object.values(prefs.summaryItems).filter(Boolean).length;
   const enabledReminderCount = Object.values(prefs.reminders).filter(Boolean).length;
-  const enabledSharingCount = Object.values(prefs.sharingPerms).filter(Boolean).length;
+  const enabledSharingCount = cloudAuth
+    ? cloudAuth.active
+      ? cloudAuth.allowedCategories.length
+      : 0
+    : Object.values(prefs.sharingPerms).filter(Boolean).length;
 
   const personalEntries: readonly {
     key: Exclude<HealthSubModal, null>;
@@ -446,25 +454,23 @@ export default function HealthSettingsScreen() {
                         style={[styles.stepBtn, { backgroundColor: palette.pageBg }]}
                         onPress={() => {
                           haptic.light();
-                          updatePrefs((prev) => ({
-                            ...prev,
-                            stepGoal: Math.max(2000, prev.stepGoal - 1000),
-                          }));
+                          const nextStep = Math.max(2000, v2Data.stepGoal - 1000);
+                          updateV2((curr) => ({ ...curr, stepGoal: nextStep }));
+                          updatePrefs((prev) => ({ ...prev, stepGoal: nextStep }));
                         }}
                       >
                         <Text style={[styles.stepBtnText, font('600'), { color: palette.accent }]}>−</Text>
                       </Pressable>
                       <Text style={[styles.stepValue, font('600'), { color: palette.primaryText }]}>
-                        {prefs.stepGoal} 步
+                        {v2Data.stepGoal} 步
                       </Text>
                       <Pressable
                         style={[styles.stepBtn, { backgroundColor: palette.pageBg }]}
                         onPress={() => {
                           haptic.light();
-                          updatePrefs((prev) => ({
-                            ...prev,
-                            stepGoal: Math.min(30000, prev.stepGoal + 1000),
-                          }));
+                          const nextStep = Math.min(30000, v2Data.stepGoal + 1000);
+                          updateV2((curr) => ({ ...curr, stepGoal: nextStep }));
+                          updatePrefs((prev) => ({ ...prev, stepGoal: nextStep }));
                         }}
                       >
                         <SemanticIcon name="add" size={16} color={palette.accent} />
@@ -481,25 +487,23 @@ export default function HealthSettingsScreen() {
                         style={[styles.stepBtn, { backgroundColor: palette.pageBg }]}
                         onPress={() => {
                           haptic.light();
-                          updatePrefs((prev) => ({
-                            ...prev,
-                            sleepGoalHours: Math.max(5, prev.sleepGoalHours - 0.5),
-                          }));
+                          const nextSleep = Math.max(5, v2Data.sleepGoalHours - 0.5);
+                          updateV2((curr) => ({ ...curr, sleepGoalHours: nextSleep }));
+                          updatePrefs((prev) => ({ ...prev, sleepGoalHours: nextSleep }));
                         }}
                       >
                         <Text style={[styles.stepBtnText, font('600'), { color: palette.accent }]}>−</Text>
                       </Pressable>
                       <Text style={[styles.stepValue, font('600'), { color: palette.primaryText }]}>
-                        {prefs.sleepGoalHours} 小时
+                        {v2Data.sleepGoalHours} 小时
                       </Text>
                       <Pressable
                         style={[styles.stepBtn, { backgroundColor: palette.pageBg }]}
                         onPress={() => {
                           haptic.light();
-                          updatePrefs((prev) => ({
-                            ...prev,
-                            sleepGoalHours: Math.min(12, prev.sleepGoalHours + 0.5),
-                          }));
+                          const nextSleep = Math.min(12, v2Data.sleepGoalHours + 0.5);
+                          updateV2((curr) => ({ ...curr, sleepGoalHours: nextSleep }));
+                          updatePrefs((prev) => ({ ...prev, sleepGoalHours: nextSleep }));
                         }}
                       >
                         <SemanticIcon name="add" size={16} color={palette.accent} />

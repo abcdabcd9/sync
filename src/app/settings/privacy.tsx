@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useQuery } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
-import { convexClient } from '../../services/convex';
+import { enqueueOutboxOp, useOutboxProfileOverlay } from '../../services/offlineOutbox';
 import { useAuth } from '../../hooks/useAuth';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAppSettings } from '../../hooks/useAppSettings';
@@ -23,23 +23,30 @@ export default function PrivacySettingsScreen() {
   const { user } = useAuth()!;
   const { settings, updateSetting } = useAppSettings();
   const liveMe = useQuery(api.users.getMe, user ? {} : 'skip');
+  const profileOverlay = useOutboxProfileOverlay(user?.id);
   const [visModalVisible, setVisModalVisible] = useState(false);
 
+  // 本地优先：离线队列有待同步变更时严格覆盖云端旧值，联网自动回放零闪回
   const allowFriendRequestVal =
-    liveMe?.allowFriendRequest !== undefined ? liveMe.allowFriendRequest : settings.allowFriendRequest;
+    profileOverlay?.allowFriendRequest !== undefined
+      ? profileOverlay.allowFriendRequest
+      : liveMe?.allowFriendRequest !== undefined
+        ? liveMe.allowFriendRequest
+        : settings.allowFriendRequest;
   const allowSearchVal =
-    liveMe?.allowSearch !== undefined ? liveMe.allowSearch : settings.allowSearch;
+    profileOverlay?.allowSearch !== undefined
+      ? profileOverlay.allowSearch
+      : liveMe?.allowSearch !== undefined
+        ? liveMe.allowSearch
+        : settings.allowSearch;
 
   const handleToggleCloudPrivacy = (key: 'allowFriendRequest' | 'allowSearch', nextVal: boolean) => {
-    const prevVal = key === 'allowFriendRequest' ? allowFriendRequestVal : allowSearchVal;
     updateSetting(key, nextVal);
-    if (user && convexClient) {
-      convexClient
-        .mutation(api.users.updateProfile, { [key]: nextVal })
-        .catch(() => {
-          updateSetting(key, prevVal);
-          Alert.alert('同步失败', '隐私设置未能保存到云端，请检查网络后重试。');
-        });
+    if (user?.id) {
+      enqueueOutboxOp(user.id, {
+        kind: 'profile.update',
+        payload: { [key]: nextVal },
+      });
     }
   };
 

@@ -233,16 +233,21 @@ function hydrateHealthV2(parsed: Partial<HealthV2StoreData>): HealthV2StoreData 
   };
 }
 
-// ── 按 storageKey 隔离的全局共享 Health V2 Store：彻底消除子页返回丢上传、旧云端反覆盖本地与跨页不同步 ──
+// ── 按 storageKey 隔离的全局共享 Health V2 Store：带账号代际隔离、失败保留快照自动重试、防跨号污染 ──
 interface V2StoreBucket {
   data: HealthV2StoreData;
   loaded: boolean;
   dirty: boolean;
+  version: number;
+  flushing: boolean;
   syncTimer: ReturnType<typeof setTimeout> | null;
   pendingSnapshot: HealthV2StoreData | null;
   pendingUserId: string | null;
   listeners: Set<() => void>;
 }
+
+let activeV2OwnerId: string | null = null;
+let v2AuthEpoch = 0;
 
 const v2Buckets = new Map<string, V2StoreBucket>();
 
@@ -253,6 +258,8 @@ function getV2Bucket(storageKey: string): V2StoreBucket {
       data: { ...DEFAULT_HEALTH_V2_STORE, lastActiveDate: getLocalDateKey() },
       loaded: false,
       dirty: false,
+      version: 0,
+      flushing: false,
       syncTimer: null,
       pendingSnapshot: null,
       pendingUserId: null,
@@ -271,7 +278,42 @@ function notifyV2Bucket(b: V2StoreBucket) {
   }
 }
 
-function flushV2BucketToCloud(storageKey: string): void {
+/** 由 AuthProvider 在 useLayoutEffect 中同步推进，严格隔离跨账号云端写入 */
+export function setHealthV2Owner(ownerId: string | null): void {
+  const next = ownerId ?? null;
+  if (next === activeV2OwnerId) return;
+  // 切号前取消旧账号尚未触发的延迟上传定时器，绝不把旧账号数据写进新账号云端
+  for (const b of v2Buckets.values()) {
+    if (b.syncTimer) {
+      clearTimeout(b.syncTimer);
+      b.syncTimer = null;
+    }
+  }
+  activeV2OwnerId = next;
+  v2AuthEpoch += 1;
+}
+
+/** 登出前主动把当前账号待同步的健康 V2 数据刷上云端（此时 Convex 仍处于旧账号会话） */
+export async function flushHealthV2ForSignOut(ownerId: string | null): Promise<void> {
+  if (!ownerId || ownerId !== activeV2OwnerId) return;
+  const storageKey = `@health_v2_store_${ownerId}`;
+  await flushV2BucketToCloud(storageKey);
+}
+
+/** 网络重连 / App 切回前台或后台时重试当前账号未落云的健康 V2 快照 */
+export function retryHealthV2PendingSync(): void {
+  if (!activeV2OwnerId) return;
+  const storageKey = `@health_v2_store_${activeV2OwnerId}`;
+  const bucket = v2Buckets.get(storageKey);
+  if (!bucket || (!bucket.pendingSnapshot && !bucket.dirty)) return;
+  if (!bucket.pendingSnapshot && bucket.dirty) {
+    bucket.pendingSnapshot = bucket.data;
+    bucket.pendingUserId = activeV2OwnerId;
+  }
+  void flushV2BucketToCloud(storageKey);
+}
+
+async function flushV2BucketToCloud(storageKey: string): Promise<void> {
   const bucket = getV2Bucket(storageKey);
   if (bucket.syncTimer) {
     clearTimeout(bucket.syncTimer);
@@ -279,8 +321,14 @@ function flushV2BucketToCloud(storageKey: string): void {
   }
   const snapshot = bucket.pendingSnapshot;
   const uid = bucket.pendingUserId;
+  const startEpoch = v2AuthEpoch;
   if (!snapshot || !uid || !convexClient) return;
-  bucket.pendingSnapshot = null;
+  // 严格身份核验：若当前 Convex 会话已不是该 uid，直接中止，防止跨账号污染
+  if (uid !== activeV2OwnerId) return;
+  if (bucket.flushing) return;
+
+  const snapVersion = bucket.version;
+  bucket.flushing = true;
 
   const todayKey = snapshot.lastActiveDate || getLocalDateKey();
   const logsJson = JSON.stringify({
@@ -296,51 +344,62 @@ function flushV2BucketToCloud(storageKey: string): void {
     cycleDaysLogged: snapshot.cycleDaysLogged,
   });
 
-  Promise.all([
-    convexClient.mutation(api.health.upsertMyDay, {
-      date: todayKey,
-      steps: snapshot.steps,
-      distanceKm: snapshot.distanceKm,
-      activeMinutes: snapshot.activeMinutes,
-      sleepHours: snapshot.sleepHours,
-      sleepMinutes: snapshot.sleepMinutes,
-      bedTime: snapshot.bedTime,
-      wakeTime: snapshot.wakeTime,
-      weightKg: snapshot.weightKg,
-      heightCm: snapshot.heightCm,
-      mood: snapshot.mood,
-      moodNote: snapshot.moodNote,
-      completedHabitIds: snapshot.habits.filter((h) => h.done).map((h) => h.id),
-      takenMedIds: snapshot.medPlans.filter((m) => m.taken).map((m) => m.id),
-      cycleStatus: snapshot.cycleStatus,
-      cycleSymptoms: snapshot.cycleSymptoms,
-      logsJson,
-    }),
-    convexClient.mutation(api.health.saveMyPlans, {
-      stepGoal: snapshot.stepGoal,
-      distanceGoalKm: snapshot.distanceGoalKm,
-      activeMinutesGoal: snapshot.activeMinutesGoal,
-      sleepGoalHours: snapshot.sleepGoalHours,
-      latestWeightKg: snapshot.weightKg || undefined,
-      latestHeightCm: snapshot.heightCm || undefined,
-      habitsJson: JSON.stringify(snapshot.habits),
-      medsEnabled: snapshot.medsEnabled,
-      medPlansJson: JSON.stringify(snapshot.medPlans),
-      cycleEnabled: snapshot.cycleEnabled,
-      cycleDaysInMonth: snapshot.cycleDaysInMonth,
-      dietMealsEnabledJson: JSON.stringify(snapshot.dietMealsEnabled),
-      dietNutritionGoalsJson: JSON.stringify(snapshot.dietNutritionGoals),
-      sharedGoalsJson: JSON.stringify(snapshot.sharedGoals),
-    }),
-  ])
-    .then(() => {
-      if (!bucket.pendingSnapshot) {
-        bucket.dirty = false;
-      }
-    })
-    .catch(() => {
-      bucket.dirty = true;
-    });
+  try {
+    await Promise.all([
+      convexClient.mutation(api.health.upsertMyDay, {
+        date: todayKey,
+        steps: snapshot.steps,
+        distanceKm: snapshot.distanceKm,
+        activeMinutes: snapshot.activeMinutes,
+        sleepHours: snapshot.sleepHours,
+        sleepMinutes: snapshot.sleepMinutes,
+        bedTime: snapshot.bedTime,
+        wakeTime: snapshot.wakeTime,
+        weightKg: snapshot.weightKg,
+        heightCm: snapshot.heightCm,
+        mood: snapshot.mood,
+        moodNote: snapshot.moodNote,
+        completedHabitIds: snapshot.habits.filter((h) => h.done).map((h) => h.id),
+        takenMedIds: snapshot.medPlans.filter((m) => m.taken).map((m) => m.id),
+        cycleStatus: snapshot.cycleStatus,
+        cycleSymptoms: snapshot.cycleSymptoms,
+        logsJson,
+      }),
+      convexClient.mutation(api.health.saveMyPlans, {
+        stepGoal: snapshot.stepGoal,
+        distanceGoalKm: snapshot.distanceGoalKm,
+        activeMinutesGoal: snapshot.activeMinutesGoal,
+        sleepGoalHours: snapshot.sleepGoalHours,
+        latestWeightKg: snapshot.weightKg,
+        latestHeightCm: snapshot.heightCm,
+        habitsJson: JSON.stringify(snapshot.habits),
+        medsEnabled: snapshot.medsEnabled,
+        medPlansJson: JSON.stringify(snapshot.medPlans),
+        cycleEnabled: snapshot.cycleEnabled,
+        cycleDaysInMonth: snapshot.cycleDaysInMonth,
+        dietMealsEnabledJson: JSON.stringify(snapshot.dietMealsEnabled),
+        dietNutritionGoalsJson: JSON.stringify(snapshot.dietNutritionGoals),
+        sharedGoalsJson: JSON.stringify(snapshot.sharedGoals),
+      }),
+    ]);
+    // 仅当本次上传期间没有更新版本写入，才清空 pending 与 dirty
+    if (bucket.version === snapVersion && v2AuthEpoch === startEpoch) {
+      bucket.pendingSnapshot = null;
+      bucket.dirty = false;
+    }
+  } catch {
+    // 离线或瞬态失败：保留 pendingSnapshot 与 dirty，等恢复联网时自动补传
+    if (bucket.version === snapVersion) {
+      bucket.pendingSnapshot = snapshot;
+    }
+    bucket.dirty = true;
+  } finally {
+    bucket.flushing = false;
+    // 若上传期间用户又做了新修改，立刻补一次同步
+    if (bucket.version > snapVersion && bucket.pendingSnapshot && uid === activeV2OwnerId) {
+      void flushV2BucketToCloud(storageKey);
+    }
+  }
 }
 
 export function useHealthV2Store(userId: string | null | undefined) {
@@ -353,8 +412,8 @@ export function useHealthV2Store(userId: string | null | undefined) {
     bucket.listeners.add(onChange);
     return () => {
       bucket.listeners.delete(onChange);
-      if (bucket.pendingSnapshot && bucket.pendingUserId === userId) {
-        flushV2BucketToCloud(storageKey);
+      if (bucket.pendingSnapshot && bucket.pendingUserId === userId && userId === activeV2OwnerId) {
+        void flushV2BucketToCloud(storageKey);
       }
     };
   }, [storageKey, userId]);
@@ -468,12 +527,13 @@ export function useHealthV2Store(userId: string | null | undefined) {
     (snapshot: HealthV2StoreData) => {
       if (!userId || !convexClient) return;
       const bucket = getV2Bucket(storageKey);
+      bucket.version += 1;
       bucket.dirty = true;
       bucket.pendingSnapshot = snapshot;
       bucket.pendingUserId = userId;
       if (bucket.syncTimer) clearTimeout(bucket.syncTimer);
       bucket.syncTimer = setTimeout(() => {
-        flushV2BucketToCloud(storageKey);
+        void flushV2BucketToCloud(storageKey);
       }, 600);
     },
     [storageKey, userId],

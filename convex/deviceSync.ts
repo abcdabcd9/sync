@@ -58,13 +58,12 @@ export const registerDevice = mutation({
 
     let isNewDevice = false;
     if (existing) {
-      if (existing.revokedAt) {
-        throw new ConvexError({ code: "DEVICE_REVOKED", message: "该设备已被远程下线，请重新登录" });
-      }
+      // 用户重新认证登录后登记本设备，允许解除历史远程下线状态并恢复活跃
       await ctx.db.patch(existing._id, {
         deviceName: cleanName,
         platform: args.platform,
         formFactor: args.formFactor,
+        revokedAt: undefined,
         lastActiveAt: now,
       });
     } else {
@@ -159,11 +158,11 @@ export const getSyncOverview = query({
       ctx.db
         .query("healthRecordsV2")
         .withIndex("by_user_date", (q) => q.eq("userId", me))
-        .collect(),
+        .take(1000),
       ctx.db
         .query("privateNotes")
         .withIndex("by_user_updated", (q) => q.eq("userId", me))
-        .collect(),
+        .take(500),
     ]);
 
     const visibleChatCount = [...sentMsgs, ...recvMsgs].filter(
@@ -211,6 +210,9 @@ export const configureDeviceSync = mutation({
     if (!existing) {
       throw new ConvexError({ code: "DEVICE_NOT_FOUND", message: "请先登记当前设备" });
     }
+    if (existing.revokedAt) {
+      throw new ConvexError({ code: "DEVICE_REVOKED", message: "该设备已被远程下线" });
+    }
 
     const filteredScopes = Array.from(
       new Set(args.syncedScopes.filter((s) => VALID_SYNC_SCOPES.has(s))),
@@ -246,8 +248,9 @@ export const pushSnapshot = mutation({
       v.literal("settings"),
     ),
     payloadJson: v.string(),
+    expectedRevision: v.optional(v.number()),
   },
-  handler: async (ctx, { deviceId, scope, payloadJson }) => {
+  handler: async (ctx, { deviceId, scope, payloadJson, expectedRevision }) => {
     const me = await requireUserId(ctx);
     if (!SNAPSHOT_SCOPES.has(scope)) {
       throw new ConvexError({ code: "INVALID_SCOPE", message: "不支持的同步范围" });
@@ -257,8 +260,8 @@ export const pushSnapshot = mutation({
       .query("userDevices")
       .withIndex("by_user_device", (q) => q.eq("userId", me).eq("deviceId", cleanDeviceId))
       .unique();
-    if (device?.revokedAt) {
-      throw new ConvexError({ code: "DEVICE_REVOKED", message: "该设备已被远程下线" });
+    if (!device || device.revokedAt) {
+      throw new ConvexError({ code: "DEVICE_REVOKED", message: "该设备未授权或已被远程下线" });
     }
     const byteLen = new TextEncoder().encode(payloadJson).byteLength;
     if (byteLen > MAX_SNAPSHOT_JSON_BYTES) {
@@ -270,6 +273,15 @@ export const pushSnapshot = mutation({
       .query("userSyncSnapshots")
       .withIndex("by_user_scope", (q) => q.eq("userId", me).eq("scope", scope))
       .unique();
+    if (
+      typeof expectedRevision === "number" &&
+      (existing?.revision ?? 0) !== expectedRevision
+    ) {
+      throw new ConvexError({
+        code: "REVISION_CONFLICT",
+        message: "云端已有更新版本的同步快照，请先拉取合并",
+      });
+    }
 
     const nextRevision = (existing?.revision ?? 0) + 1;
     if (existing) {
@@ -300,6 +312,7 @@ export const pullSyncBundle = mutation({
     scopes: v.array(v.string()),
     chatSyncRangeDays: v.optional(v.number()),
     chatCursorTs: v.optional(v.number()),
+    chatCursorId: v.optional(v.string()),
     chatPageSize: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
@@ -312,11 +325,11 @@ export const pullSyncBundle = mutation({
       .query("userDevices")
       .withIndex("by_user_device", (q) => q.eq("userId", me).eq("deviceId", cleanDeviceId))
       .unique();
-    if (device?.revokedAt) {
-      throw new ConvexError({ code: "DEVICE_REVOKED", message: "该设备已被远程下线" });
+    if (!device || device.revokedAt) {
+      throw new ConvexError({ code: "DEVICE_REVOKED", message: "该设备未授权或已被远程下线" });
     }
 
-    // 1. 聊天历史分批拉取（支持按天范围过滤 + 时间游标翻页）
+    // 1. 聊天历史分批拉取（支持按天范围过滤 + (createdAt, _id) 复合游标翻页，防同毫秒漏消息及 deletedFor 提前截断）
     let chatBundle: {
       messages: {
         id: string;
@@ -333,6 +346,7 @@ export const pullSyncBundle = mutation({
         timestamp: number;
       }[];
       nextCursorTs: number | null;
+      nextCursorId: string | null;
       hasMore: boolean;
     } | null = null;
 
@@ -340,36 +354,52 @@ export const pullSyncBundle = mutation({
       const rangeDays =
         typeof args.chatSyncRangeDays === "number"
           ? args.chatSyncRangeDays
-          : (device?.chatSyncRangeDays ?? 30);
+          : (device.chatSyncRangeDays ?? 30);
       const minTs = rangeDays > 0 ? now - rangeDays * 24 * 60 * 60 * 1000 : 0;
-      const cursor = typeof args.chatCursorTs === "number" ? args.chatCursorTs : Number.MAX_SAFE_INTEGER;
+      const cursorTs = typeof args.chatCursorTs === "number" ? args.chatCursorTs : Number.MAX_SAFE_INTEGER;
+      const cursorId = typeof args.chatCursorId === "string" ? args.chatCursorId : null;
       const pageSize = Math.min(Math.max(args.chatPageSize ?? 200, 1), 500);
 
       const [sentRows, recvRows] = await Promise.all([
         ctx.db
           .query("chatMessages")
           .withIndex("by_sender_created", (q) =>
-            q.eq("senderId", me).gte("createdAt", minTs).lt("createdAt", cursor),
+            q.eq("senderId", me).gte("createdAt", minTs).lte("createdAt", cursorTs),
           )
           .order("desc")
-          .take(pageSize + 1),
+          .take(pageSize + 20),
         ctx.db
           .query("chatMessages")
           .withIndex("by_receiver_created", (q) =>
-            q.eq("receiverId", me).gte("createdAt", minTs).lt("createdAt", cursor),
+            q.eq("receiverId", me).gte("createdAt", minTs).lte("createdAt", cursorTs),
           )
           .order("desc")
-          .take(pageSize + 1),
+          .take(pageSize + 20),
       ]);
 
-      const filtered = [...sentRows, ...recvRows]
-        .filter((r) => !(r.deletedFor ?? []).includes(me))
-        .sort((a, b) => b.createdAt - a.createdAt);
+      const rawSorted = [...sentRows, ...recvRows]
+        .filter((r) => {
+          if (r.createdAt < cursorTs) return true;
+          if (r.createdAt > cursorTs) return false;
+          if (!cursorId) return true;
+          return String(r._id) < cursorId;
+        })
+        .sort((a, b) =>
+          b.createdAt !== a.createdAt
+            ? b.createdAt - a.createdAt
+            : String(b._id).localeCompare(String(a._id)),
+        );
 
-      const page = filtered.slice(0, pageSize);
-      const hasMore = filtered.length > pageSize;
+      const rawPage = rawSorted.slice(0, pageSize);
+      const rawHasMore =
+        rawSorted.length > pageSize ||
+        sentRows.length >= pageSize + 20 ||
+        recvRows.length >= pageSize + 20;
+      const lastRaw = rawPage.length > 0 ? rawPage[rawPage.length - 1]! : null;
+      const visiblePage = rawPage.filter((r) => !(r.deletedFor ?? []).includes(me));
+
       chatBundle = {
-        messages: page.map((r) => {
+        messages: visiblePage.map((r) => {
           const isMe = r.senderId === me;
           const recalled = Boolean(r.isRecalled);
           return {
@@ -391,8 +421,9 @@ export const pullSyncBundle = mutation({
             timestamp: r.createdAt,
           };
         }),
-        nextCursorTs: hasMore && page.length > 0 ? page[page.length - 1]!.createdAt : null,
-        hasMore,
+        nextCursorTs: rawHasMore && lastRaw ? lastRaw.createdAt : null,
+        nextCursorId: rawHasMore && lastRaw ? String(lastRaw._id) : null,
+        hasMore: rawHasMore && lastRaw !== null,
       };
     }
 
@@ -406,7 +437,7 @@ export const pullSyncBundle = mutation({
         ctx.db
           .query("healthRecordsV2")
           .withIndex("by_user_date", (q) => q.eq("userId", me))
-          .collect(),
+          .take(1000),
         ctx.db
           .query("healthPlans")
           .withIndex("by_user", (q) => q.eq("userId", me))
@@ -422,7 +453,7 @@ export const pullSyncBundle = mutation({
         .query("privateNotes")
         .withIndex("by_user_updated", (q) => q.eq("userId", me))
         .order("desc")
-        .collect();
+        .take(500);
     }
 
     // 4. 偏好类快照（聊天置顶/免打扰/背景、收藏夹、观影记录、App 设置）

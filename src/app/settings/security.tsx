@@ -9,6 +9,8 @@ import { DEVICE_DATA_PROTECTION_NOTES } from '../../constants/security';
 import { haptic } from '../../constants/haptics';
 import { useMutation } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
+import { clearMediaCacheForOwner } from '../../services/mediaCache';
+import { clearOutboxForUser } from '../../services/offlineOutbox';
 import { useAuth } from '../../hooks/useAuth';
 import { useAccountSwitcher } from '../../hooks/useAccountSwitcher';
 import SettingsPage, { GroupTitle } from '../../components/settings/SettingsPage';
@@ -187,6 +189,8 @@ export default function SecurityScreen() {
     try {
       await clearCurrentUserLocalState(currentUserId);
       if (currentUserId) {
+        await clearMediaCacheForOwner(currentUserId);
+        await clearOutboxForUser(currentUserId);
         await forgetAccount(currentUserId);
       }
     } catch {

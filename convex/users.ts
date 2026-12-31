@@ -243,8 +243,9 @@ export const getInternalPushContext = internalQuery({
   args: {
     senderId: v.id("users"),
     targetUserId: v.id("users"),
+    kind: v.optional(v.string()),
   },
-  handler: async (ctx, { senderId, targetUserId }) => {
+  handler: async (ctx, { senderId, targetUserId, kind }) => {
     const [sender, target] = await Promise.all([
       ctx.db.get(senderId),
       ctx.db.get(targetUserId),
@@ -253,16 +254,49 @@ export const getInternalPushContext = internalQuery({
     if (senderId !== targetUserId && (await isBlockedBetween(ctx, senderId, targetUserId))) {
       return { allowed: false as const, reason: "FORBIDDEN" as const };
     }
-    const related =
+    let related =
       senderId === targetUserId ||
       sender.partnerId === targetUserId ||
       (await areFriends(ctx, senderId, targetUserId));
+    if (!related && kind === "friend_request") {
+      const pending = await ctx.db
+        .query("friendRequests")
+        .withIndex("by_from_to", (q) => q.eq("fromUserId", senderId).eq("toUserId", targetUserId))
+        .collect();
+      related = pending.some((r) => r.status === "pending");
+    }
     if (!related) return { allowed: false as const, reason: "FORBIDDEN" as const };
+
+    // 若目标用户对发送方设置了消息免打扰（且非通话/好友申请），跳过远程推送
+    if (senderId !== targetUserId && kind !== "call" && kind !== "friend_request") {
+      const targetMeta = await ctx.db
+        .query("friendMeta")
+        .withIndex("by_owner_friend", (q) => q.eq("ownerId", targetUserId).eq("friendId", senderId))
+        .unique();
+      if (targetMeta?.isMuted) {
+        return {
+          allowed: true as const,
+          senderName: sender.nickname?.trim() || sender.username?.trim() || "Sync 好友",
+          targetToken: null,
+        };
+      }
+    }
+
     return {
       allowed: true as const,
       senderName: sender.nickname?.trim() || sender.username?.trim() || "Sync 好友",
       targetToken: target.expoPushToken ?? null,
     };
+  },
+});
+
+export const clearStalePushToken = internalMutation({
+  args: { userId: v.id("users"), staleToken: v.string() },
+  handler: async (ctx, { userId, staleToken }) => {
+    const user = await ctx.db.get(userId);
+    if (user && user.expoPushToken === staleToken) {
+      await ctx.db.patch(userId, { expoPushToken: undefined, updatedAt: Date.now() });
+    }
   },
 });
 

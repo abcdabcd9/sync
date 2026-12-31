@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
+  Alert,
   Animated,
   Easing,
   FlatList,
@@ -563,6 +564,7 @@ const PickerVideoPreviewPlayer = memo(function PickerVideoPreviewPlayer({
   const player = useVideoPlayer(null, (p) => {
     p.loop = true;
     p.muted = false;
+    p.audioMixingMode = 'mixWithOthers';
   });
 
   useEffect(() => {
@@ -1443,6 +1445,7 @@ export default function ChatMediaPickerSheet({
     haptic.medium();
     try {
       const picked: PickedMediaAsset[] = [];
+      let failedIcloudCount = 0;
       for (const id of targetIds) {
         const asset = assets.find((a) => a.id === id);
         if (!asset) continue;
@@ -1453,6 +1456,10 @@ export default function ChatMediaPickerSheet({
           });
           if (info?.localUri) uri = info.localUri;
         } catch {}
+        if (/^ph:\/\//i.test(uri)) {
+          failedIcloudCount += 1;
+          continue;
+        }
         picked.push({
           uri,
           type: asset.mediaType === 'video' ? 'video' : 'image',
@@ -1462,6 +1469,10 @@ export default function ChatMediaPickerSheet({
           fileName: asset.filename,
           original: useOriginal,
         });
+      }
+      if (failedIcloudCount > 0 && picked.length === 0) {
+        Alert.alert('iCloud 媒体未下载', '所选照片/视频尚未从 iCloud 下载到本机，请检查网络后重试。');
+        return;
       }
       setPreviewIndex(null);
       closingSelfRef.current = true;
@@ -1603,7 +1614,10 @@ export default function ChatMediaPickerSheet({
                       closingSelfRef.current = true;
                       setMounted(false);
                       onClose();
-                      onFallbackSystemPicker();
+                      // 等待当前 Modal 完成退场再拉起系统相册，规避 iOS 双 Modal 丢弃问题
+                      setTimeout(() => {
+                        onFallbackSystemPicker();
+                      }, Platform.OS === 'ios' ? 220 : 60);
                     } else {
                       void Linking.openSettings();
                     }

@@ -12,6 +12,7 @@ import {
 } from 'expo-audio';
 
 import { sendAgoraChatMessage } from '../../services/agoraChat';
+import { isRtcCallActive } from '../../services/agoraRtc';
 import { sendPushNotification } from '../../services/pushService';
 import { uploadMediaFile } from './useMediaUpload';
 import { persistMedia, resolveLocalMedia } from '../../services/mediaCache';
@@ -93,32 +94,15 @@ export function useAudioRecorder({
     }, 200);
   }, [clearDurationTimer]);
 
+  // 卸载时仅当没有活跃的 Agora RTC 通话才复位 allowsRecording，避免退出聊天室掐断最小化通话麦克风
   useEffect(() => {
-    if (!user || !targetId) return;
-    let cancelled = false;
-
-    const initAudio = async () => {
-      try {
-        await requestRecordingPermissionsAsync();
-        if (cancelled) return;
-        if (typeof setAudioModeAsync === 'function') {
-          await setAudioModeAsync(buildAudioMode(true));
-        }
-      } catch (e) {
-        console.warn('Audio init warning:', e);
-      }
-    };
-    initAudio();
-
     return () => {
-      cancelled = true;
-      if (typeof setAudioModeAsync === 'function') {
+      clearDurationTimer();
+      if (!isRtcCallActive() && typeof setAudioModeAsync === 'function') {
         setAudioModeAsync(buildAudioMode(false)).catch(() => {});
       }
     };
-  }, [user, targetId]);
-
-  useEffect(() => () => clearDurationTimer(), [clearDurationTimer]);
+  }, [clearDurationTimer]);
 
   const startRecord = useCallback(async () => {
     const sessionId = ++recordSessionIdRef.current;
@@ -126,13 +110,19 @@ export function useAudioRecorder({
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
       recordStartTimeRef.current = 0;
 
-      if (Platform.OS === 'ios') {
-        try {
-          if (typeof setAudioModeAsync === 'function') {
-            await setAudioModeAsync(buildAudioMode(true));
-            await new Promise((resolve) => setTimeout(resolve, 50));
-          }
-        } catch {}
+      // 延迟到用户真正按住说话时再申请麦克风权限并开启录音会话，避免刚进聊天室就弹权限弹窗
+      const perm = await requestRecordingPermissionsAsync();
+      if (sessionId !== recordSessionIdRef.current) return;
+      if (!perm?.granted) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        return;
+      }
+
+      if (typeof setAudioModeAsync === 'function') {
+        await setAudioModeAsync(buildAudioMode(true));
+        if (Platform.OS === 'ios') {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+        }
       }
 
       if (sessionId !== recordSessionIdRef.current) return;

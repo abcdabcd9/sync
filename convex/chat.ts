@@ -36,7 +36,7 @@ export const sendMessage = mutation({
     }
 
     const pairKey = buildPairKey(me, args.targetUserId);
-    const cleanClientId = args.clientMsgId.trim().slice(0, 128);
+    let cleanClientId = args.clientMsgId.trim().slice(0, 128);
     if (cleanClientId) {
       const existing = await ctx.db
         .query("chatMessages")
@@ -44,8 +44,12 @@ export const sendMessage = mutation({
           q.eq("pairKey", pairKey).eq("clientMsgId", cleanClientId),
         )
         .first();
-      if (existing && existing.senderId === me) {
-        return { ok: true, msgId: existing.clientMsgId, createdAt: existing.createdAt };
+      if (existing) {
+        if (existing.senderId === me) {
+          return { ok: true, msgId: existing.clientMsgId, createdAt: existing.createdAt };
+        }
+        // 防止同 pairKey 下对方复用同一 clientMsgId 导致撤回索引碰撞
+        cleanClientId = `${cleanClientId}_${Math.random().toString(36).slice(2, 6)}`;
       }
     }
 
@@ -121,7 +125,9 @@ export const listSummaries = query({
   args: {},
   handler: async (ctx) => {
     const me = await requireUserId(ctx);
-    const [sentRows, recvRows] = await Promise.all([
+    const [lows, highs, sentRows, recvRows] = await Promise.all([
+      ctx.db.query("friendships").withIndex("by_low", (q) => q.eq("userLow", me)).collect(),
+      ctx.db.query("friendships").withIndex("by_high", (q) => q.eq("userHigh", me)).collect(),
       ctx.db
         .query("chatMessages")
         .withIndex("by_sender_created", (q) => q.eq("senderId", me))
@@ -179,6 +185,50 @@ export const listSummaries = query({
         existing.unreadCount += 1;
       }
     }
+
+    // 兜底补全被高频单聊挤出 200 条窗口的其他好友会话摘要与精确未读数
+    const friendIds = [...lows.map((f) => f.userHigh), ...highs.map((f) => f.userLow)];
+    await Promise.all(
+      friendIds.map(async (fid) => {
+        const key = String(fid);
+        const pairKey = buildPairKey(me, fid);
+        const unreadRows = await ctx.db
+          .query("chatMessages")
+          .withIndex("by_pair_receiver_read", (q) =>
+            q.eq("pairKey", pairKey).eq("receiverId", me).eq("isRead", false),
+          )
+          .take(200);
+        const exactUnread = unreadRows.filter((r) => !(r.deletedFor ?? []).includes(me)).length;
+        if (summaries[key]) {
+          summaries[key].unreadCount = exactUnread;
+          return;
+        }
+        const recentPair = await ctx.db
+          .query("chatMessages")
+          .withIndex("by_pair_created", (q) => q.eq("pairKey", pairKey))
+          .order("desc")
+          .take(15);
+        const latest = recentPair.find((r) => !(r.deletedFor ?? []).includes(me));
+        if (!latest) return;
+        const isMe = latest.senderId === me;
+        const recalled = Boolean(latest.isRecalled);
+        summaries[key] = {
+          peerId: key,
+          latestId: latest.clientMsgId,
+          type: recalled ? "action" : latest.type,
+          subtype: recalled ? null : (latest.subtype ?? null),
+          text: recalled
+            ? isMe
+              ? "你撤回了一条消息"
+              : "对方撤回了一条消息"
+            : (latest.text ?? null),
+          isMe,
+          isRecalled: recalled,
+          lastTimestamp: latest.createdAt,
+          unreadCount: exactUnread,
+        };
+      }),
+    );
 
     return summaries;
   },
@@ -286,14 +336,17 @@ export const clearConversation = mutation({
     const rows = await ctx.db
       .query("chatMessages")
       .withIndex("by_pair_created", (q) => q.eq("pairKey", pairKey))
-      .collect();
+      .order("desc")
+      .take(500);
 
     const now = Date.now();
     for (const r of rows) {
       const prev = r.deletedFor ?? [];
-      if (!prev.includes(me)) {
+      const needMarkRead = r.receiverId === me && !r.isRead;
+      if (!prev.includes(me) || needMarkRead) {
         await ctx.db.patch(r._id, {
-          deletedFor: [...prev, me],
+          ...(prev.includes(me) ? {} : { deletedFor: [...prev, me] }),
+          ...(needMarkRead ? { isRead: true } : {}),
           updatedAt: now,
         });
       }
@@ -347,7 +400,7 @@ export const getTotalUnread = query({
     const unread = await ctx.db
       .query("chatMessages")
       .withIndex("by_receiver_read", (q) => q.eq("receiverId", me).eq("isRead", false))
-      .collect();
+      .take(500);
     return unread.filter((r) => !(r.deletedFor ?? []).includes(me)).length;
   },
 });

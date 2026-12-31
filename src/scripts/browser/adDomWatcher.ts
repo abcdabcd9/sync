@@ -69,6 +69,7 @@ export const AD_DOM_WATCHER_SCRIPT: string = `
 
       try {
         var observer = new MutationObserver(function(mutations) {
+          if (window.__syncAdBlockEnabled === false) return;
           for (var i = 0; i < mutations.length; i++) {
             var added = mutations[i].addedNodes;
             if (!added || added.length === 0) continue;
@@ -76,7 +77,10 @@ export const AD_DOM_WATCHER_SCRIPT: string = `
             return;
           }
         });
+        window.__syncAdObservers = window.__syncAdObservers || [];
+        window.__syncAdObservers.push(observer);
         var start = function() {
+          if (window.__syncAdBlockEnabled === false) return;
           if (document.body) {
             observer.observe(document.body, { childList: true, subtree: true });
             schedulePurge();

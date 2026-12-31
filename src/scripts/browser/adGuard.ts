@@ -97,8 +97,14 @@ export const buildAdGuardScript = (): string => `
 
       // 5️⃣ MutationObserver：持续清理动态插入的 _blank 链接与广告节点
       try {
-        var observer = new MutationObserver(function() { runGuards(); });
+        var observer = new MutationObserver(function() {
+          if (window.__syncAdBlockEnabled === false) return;
+          runGuards();
+        });
+        window.__syncAdObservers = window.__syncAdObservers || [];
+        window.__syncAdObservers.push(observer);
         var startObserve = function() {
+          if (window.__syncAdBlockEnabled === false) return;
           if (document.body) {
             observer.observe(document.body, { childList: true, subtree: true });
           }

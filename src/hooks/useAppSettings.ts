@@ -36,10 +36,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
 const isSettingsKey = (key: unknown): key is SettingsKey =>
   (key as PropertyKey) in DEFAULT_SETTINGS;
 
-// ── 全局共享内存 Store：任意页面修改设置，导航栈中所有已挂载页面同帧秒生效 ──
+// ── 全局共享内存 Store：任意页面修改设置，导航栈中所有已挂载页面同帧秒生效；支持冷启动水合前写入防抹除 ──
 let sharedSettings: AppSettings = DEFAULT_SETTINGS;
 let sharedLoaded = false;
 let hydratePromise: Promise<void> | null = null;
+let pendingSettingsOps: ((base: AppSettings) => AppSettings)[] = [];
 const settingsListeners = new Set<() => void>();
 
 function notifyAll() {
@@ -60,14 +61,33 @@ function ensureHydrated(): Promise<void> {
   hydratePromise = (async () => {
     try {
       const raw = await AsyncStorage.getItem(STORAGE_KEY);
+      let base: AppSettings = DEFAULT_SETTINGS;
       if (raw) {
         const parsed: unknown = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
-          sharedSettings = { ...DEFAULT_SETTINGS, ...(parsed as Partial<AppSettings>) };
+          base = { ...DEFAULT_SETTINGS, ...(parsed as Partial<AppSettings>) };
         }
+      }
+      // 将水合完成前发生的乐观写入按顺序叠加到磁盘基线上，防止抹除旧设置
+      const ops = pendingSettingsOps;
+      pendingSettingsOps = [];
+      let merged = base;
+      for (const op of ops) {
+        merged = op(merged);
+      }
+      sharedSettings = merged;
+      if (ops.length > 0) {
+        AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(sharedSettings)).catch(() => {});
       }
     } catch (e) {
       console.warn('⚠️ 读取应用设置失败，回退到默认值:', (e as Error)?.message ?? e);
+      const ops = pendingSettingsOps;
+      pendingSettingsOps = [];
+      let merged = DEFAULT_SETTINGS;
+      for (const op of ops) {
+        merged = op(merged);
+      }
+      sharedSettings = merged;
     } finally {
       sharedLoaded = true;
       hydratePromise = null;
@@ -98,22 +118,35 @@ export function useAppSettings(): UseAppSettingsResult {
       console.warn(`⚠️ 未知设置项: ${key}，已忽略`);
       return;
     }
-    if (sharedSettings[key] === value) return;
-    sharedSettings = { ...sharedSettings, [key]: value };
-    sharedLoaded = true;
-    notifyAll();
+    const applyOp = (base: AppSettings): AppSettings =>
+      base[key] === value ? base : { ...base, [key]: value };
+    const next = applyOp(sharedSettings);
+    if (next !== sharedSettings) {
+      sharedSettings = next;
+      notifyAll();
+    }
+    if (!sharedLoaded) {
+      pendingSettingsOps.push(applyOp);
+      void ensureHydrated();
+      return;
+    }
     AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(sharedSettings)).catch((e: unknown) => {
       console.warn('⚠️ 保存应用设置失败:', (e as Error)?.message ?? e);
     });
   }, []);
 
   const resetSettings = useCallback(() => {
+    const resetOp = (): AppSettings => ({ ...DEFAULT_SETTINGS });
     sharedSettings = { ...DEFAULT_SETTINGS };
-    sharedLoaded = true;
+    if (!sharedLoaded) {
+      pendingSettingsOps = [resetOp];
+      void ensureHydrated();
+    } else {
+      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULT_SETTINGS)).catch((e: unknown) => {
+        console.warn('⚠️ 重置应用设置失败:', (e as Error)?.message ?? e);
+      });
+    }
     notifyAll();
-    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULT_SETTINGS)).catch((e: unknown) => {
-      console.warn('⚠️ 重置应用设置失败:', (e as Error)?.message ?? e);
-    });
     AsyncStorage.removeItem(VIBRATE_EXTRA_KEY).catch(() => {});
   }, []);
 

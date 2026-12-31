@@ -171,6 +171,34 @@ export async function getSignedUrl(path: string, ttlSeconds: number = SIGNED_URL
   return task;
 }
 
+export function invalidateSignedUrl(path: string | null | undefined): void {
+  const objectPath = toStoragePath(path);
+  if (!objectPath) return;
+  const key = buildCacheKey(currentOwnerId, objectPath);
+  cache.delete(key);
+  inflight.delete(key);
+  currentEpoch += 1;
+  for (const notify of identitySubscribers) {
+    try {
+      notify();
+    } catch {}
+  }
+}
+
+/** 断网重连 / 回前台时调用：仅通知未命中或已过期的组件重新拉取签名，不清空有效内存缓存 */
+export function triggerSignedUrlRetry(): void {
+  const now = Date.now();
+  for (const [k, entry] of cache.entries()) {
+    if (entry.expiresAt <= now) cache.delete(k);
+  }
+  currentEpoch += 1;
+  for (const notify of identitySubscribers) {
+    try {
+      notify();
+    } catch {}
+  }
+}
+
 export function clearSignedUrlCache(): void {
   cache.clear();
   inflight.clear();
@@ -191,11 +219,13 @@ export const getMemoryCachedSignedUrl = (path: string | null | undefined): strin
 export interface SignedMediaUrlResult {
   url: string | null;
   loading: boolean;
+  retry: () => void;
 }
 
 interface SignedMediaState {
   path: string | null;
   url: string | null;
+  expiresAt: number;
   ownerId: string | null;
   epoch: number;
 }
@@ -220,11 +250,15 @@ export function useSignedMediaUrl(
   }, []);
 
   const [state, setState] = useState<SignedMediaState>(() => {
-    if (isAbsolute || isLocal) return { path, url: value!.trim(), ownerId: renderOwnerId, epoch: renderEpoch };
-    if (!path) return { path: null, url: null, ownerId: renderOwnerId, epoch: renderEpoch };
+    if (isAbsolute || isLocal) {
+      return { path, url: value!.trim(), expiresAt: Number.MAX_SAFE_INTEGER, ownerId: renderOwnerId, epoch: renderEpoch };
+    }
+    if (!path) return { path: null, url: null, expiresAt: 0, ownerId: renderOwnerId, epoch: renderEpoch };
+    const hit = cacheGet(buildCacheKey(renderOwnerId, path));
     return {
       path,
-      url: cacheGet(buildCacheKey(renderOwnerId, path)),
+      url: hit,
+      expiresAt: hit ? Date.now() + Math.max(0, ttlSeconds * 1000 - REFRESH_AHEAD_MS) : 0,
       ownerId: renderOwnerId,
       epoch: renderEpoch,
     };
@@ -242,7 +276,13 @@ export function useSignedMediaUrl(
       .then((signed) => {
         if (!isIdentityStillValid(startOwnerId, startEpoch)) return;
         if (!cancelled && signed) {
-          setState({ path, url: signed, ownerId: startOwnerId, epoch: startEpoch });
+          setState({
+            path,
+            url: signed,
+            expiresAt: Date.now() + Math.max(0, ttlSeconds * 1000 - REFRESH_AHEAD_MS),
+            ownerId: startOwnerId,
+            epoch: startEpoch,
+          });
         }
       })
       .catch((error: unknown) => {
@@ -254,19 +294,26 @@ export function useSignedMediaUrl(
     };
   }, [isAbsolute, isLocal, path, ttlSeconds, renderOwnerId, renderEpoch]);
 
+  const retry = () => {
+    if (!path || isAbsolute || isLocal) return;
+    invalidateSignedUrl(path);
+  };
+
   if (isAbsolute || isLocal) {
-    return { url: value!.trim(), loading: false };
+    return { url: value!.trim(), loading: false, retry };
   }
   if (!path) {
-    return { url: null, loading: false };
+    return { url: null, loading: false, retry };
   }
+  const cachedUrl = cacheGet(buildCacheKey(renderOwnerId, path));
   const stateValid =
-    state.path === path && state.ownerId === renderOwnerId && state.epoch === renderEpoch;
-  const resolved =
-    (stateValid ? state.url : null) ??
-    cacheGet(buildCacheKey(renderOwnerId, path));
+    state.path === path &&
+    state.ownerId === renderOwnerId &&
+    state.epoch === renderEpoch;
+  // 优先走带有过期时间校验的模块缓存；仅当缓存存在且未过期时复用组件态，彻底规避过期死锁与 render 期 Date.now()
+  const resolved = cachedUrl ?? (stateValid && state.expiresAt === Number.MAX_SAFE_INTEGER ? state.url : null);
 
-  return { url: resolved, loading: !resolved };
+  return { url: resolved, loading: !resolved, retry };
 }
 
 export default useSignedMediaUrl;

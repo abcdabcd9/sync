@@ -16,7 +16,7 @@ import { haptic } from '../../constants/haptics';
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
 import { convexClient } from '../../services/convex';
-import { uploadLocalUriToConvex } from '../../services/convexMedia';
+import { enqueueOutboxOp, useOutboxProfileOverlay } from '../../services/offlineOutbox';
 import ProfileMainView from '../../components/profile/ProfileMainView';
 import ChatMediaPickerSheet, { type PickedMediaAsset } from '../../components/chat/ChatMediaPickerSheet';
 import ActionSheetModal from '../../components/ui/ActionSheetModal';
@@ -36,6 +36,7 @@ export default function ProfileScreen() {
   const { profile, loading: loadingProfile, refresh, updateLocalProfile } = useProfileCache(user);
   const liveMe = useQuery(api.users.getMe, user ? {} : 'skip');
   const liveFriends = useQuery(api.friends.listFriends, user ? {} : 'skip');
+  const profileOverlay = useOutboxProfileOverlay(user?.id);
   const health = useHealthData();
   const { count: favoritesCount } = useChatFavorites(user);
   const { watchList } = useWatchHistory(user?.id);
@@ -203,26 +204,15 @@ export default function ProfileScreen() {
       }
       setLocalCoverUri(savedUri);
       await AsyncStorage.setItem(`@profile_cover_${userId}`, savedUri);
-      const client = convexClient;
-      if (client) {
-        uploadLocalUriToConvex(savedUri, 'cover', 'image/jpeg')
-          .then(async (uploaded) => {
-            await client.mutation(api.users.updateProfile, {
-              coverStorageId: uploaded.storageId,
-            });
-            if (uploaded.url) {
-              updateLocalProfile({ id: userId, cover_url: uploaded.url });
-            }
-          })
-          .catch((err) => {
-            console.warn('⚠️ 主页封面云端同步失败:', (err as { message?: string } | null)?.message ?? err);
-          });
-      }
+      enqueueOutboxOp(userId, {
+        kind: 'profile.update',
+        payload: { coverLocalUri: savedUri },
+      });
       haptic.success();
     } catch {
       Alert.alert('更换失败', '请稍后重试选择图片。');
     }
-  }, [userId, updateLocalProfile]);
+  }, [userId]);
 
   const handleEditCover = () => {
     haptic.light();
@@ -244,17 +234,28 @@ export default function ProfileScreen() {
     router.push('/settings');
   };
 
+  const resolvedAvatarUrl = isSignedIn
+    ? profileOverlay?.avatarLocalUri || liveMe?.avatarUrl || localAvatarUri || profile?.avatar_url || null
+    : null;
+  const resolvedCoverUrl = isSignedIn
+    ? profileOverlay?.clearCover
+      ? null
+      : profileOverlay?.coverLocalUri || liveMe?.coverUrl || localCoverUri || profile?.cover_url || null
+    : null;
+  const effectiveNickname = profileOverlay?.nickname ?? nickname;
+  const effectiveBioText = profileOverlay?.bio ?? bioText;
+
   return (
     <>
       <ProfileMainView
         dark={isDark}
         isSignedIn={isSignedIn}
         loadingProfile={loadingProfile}
-        avatarUrl={isSignedIn ? (localAvatarUri || liveMe?.avatarUrl || profile?.avatar_url || null) : null}
-        coverUrl={isSignedIn ? (localCoverUri || liveMe?.coverUrl || profile?.cover_url || null) : null}
-        nickname={nickname}
+        avatarUrl={resolvedAvatarUrl}
+        coverUrl={resolvedCoverUrl}
+        nickname={effectiveNickname}
         syncIdText={syncIdText}
-        bioText={bioText}
+        bioText={effectiveBioText}
         friendsCount={isSignedIn ? friendsCount : 0}
         watchHistoryCount={watchList.length}
         favoritesCount={isSignedIn ? favoritesCount : 0}
@@ -308,7 +309,7 @@ export default function ProfileScreen() {
               handlePickCoverImage();
             },
           },
-          ...(localCoverUri || profile?.cover_url
+          ...(resolvedCoverUrl
             ? [
                 {
                   label: '恢复默认风景封面',
@@ -318,14 +319,11 @@ export default function ProfileScreen() {
                     if (userId) {
                       setLocalCoverUri(null);
                       AsyncStorage.removeItem(`@profile_cover_${userId}`).catch(() => {});
-                      if (convexClient) {
-                        convexClient
-                          .mutation(api.users.updateProfile, { clearCover: true })
-                          .then(() => {
-                            updateLocalProfile({ id: userId, cover_url: null });
-                          })
-                          .catch(() => {});
-                      }
+                      updateLocalProfile({ id: userId, cover_url: null });
+                      enqueueOutboxOp(userId, {
+                        kind: 'profile.update',
+                        payload: { clearCover: true },
+                      });
                       haptic.light();
                     }
                   },

@@ -735,15 +735,17 @@ export function useHealthCloud(
     scheduleFlush();
   }, [user, enqueuePending, scheduleFlush]);
 
-  const fetchMyRecord = useCallback(async (date: string): Promise<HealthRecordLike | null> => {
+  const fetchMyRecord = useCallback(async (date: string): Promise<(HealthRecordLike & { max_water?: number; motto?: string }) | null> => {
     if (!user || !convexClient) return null;
     try {
       const res = await convexClient.query(api.health.getMyDay, { date });
-      if (!res?.record) return null;
+      if (!res?.record && !res?.plans) return null;
       return {
-        record_date: res.record.date,
-        water_amount: res.record.waterMl,
-        meals_status: fromConvexMeals(res.record.meals),
+        record_date: res.record?.date ?? date,
+        water_amount: res.record?.waterMl,
+        meals_status: res.record ? fromConvexMeals(res.record.meals) : undefined,
+        max_water: res.plans?.waterGoalMl ?? res.record?.waterGoalMl,
+        motto: res.plans?.motto,
       };
     } catch (e) {
       console.warn('⚠️ 拉取本人健康记录失败(离线状态)', (e as { message?: string } | null)?.message || e);

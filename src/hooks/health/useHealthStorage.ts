@@ -310,6 +310,15 @@ export function useHealthStorage(
       setMealsStatus(data.mealsStatus);
       AsyncStorage.setItem(k.meals, JSON.stringify(data.mealsStatus));
     }
+    const extra = data as HydrateFromCloudData & { maxWater?: number; motto?: string };
+    if (typeof extra.maxWater === 'number' && extra.maxWater > 0) {
+      setMaxWater(extra.maxWater);
+      AsyncStorage.setItem(k.maxWater, String(extra.maxWater));
+    }
+    if (typeof extra.motto === 'string' && extra.motto.trim()) {
+      setMotto(extra.motto);
+      AsyncStorage.setItem(k.motto, extra.motto);
+    }
   }, []);
 
   // ---- 纯本地 setter（写 state + 落盘，无网络）----

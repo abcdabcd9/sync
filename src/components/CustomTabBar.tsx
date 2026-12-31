@@ -17,7 +17,11 @@ import SemanticIcon from './ui/SemanticIcon';
 import { getDeviceLayout } from './ui/adaptiveLayout';
 import { primaryNavigationIcons } from './ui/semanticIcons';
 import { ANDROID_GLASS_MATERIAL_DARK, ANDROID_GLASS_MATERIAL_LIGHT } from './ui/androidBlur';
-import { getTotalAgoraUnreadCount, subscribeAgoraChatEvents } from '../services/agoraChat';
+import {
+  getActiveChatPeer,
+  getTotalAgoraUnreadCount,
+  subscribeAgoraChatEvents,
+} from '../services/agoraChat';
 
 type ExpoTabBarProps = Parameters<NonNullable<ComponentProps<typeof Tabs>['tabBar']>>[0];
 type CustomTabBarProps = Pick<ExpoTabBarProps, 'state' | 'descriptors'> & {
@@ -98,8 +102,10 @@ export default function CustomTabBar({
     void fetchUnread();
 
     const unsub = subscribeAgoraChatEvents({
-      onMessagesReceived(incoming) {
+      onMessagesReceived(incoming, peerAgoraId) {
         if (!active) return;
+        // 若用户正停留在与该好友的聊天室中，消息会被即时标记已读，避免底栏红点误涨
+        if (peerAgoraId && peerAgoraId === getActiveChatPeer()) return;
         const fromOthers = incoming.filter((m) => !m.isMe).length;
         if (fromOthers > 0) {
           setUnread((prev) => ({
@@ -115,6 +121,12 @@ export default function CustomTabBar({
         void fetchUnread();
       },
       onConversationRead() {
+        void fetchUnread();
+      },
+      onConversationCleared() {
+        void fetchUnread();
+      },
+      onMessageDeleted() {
         void fetchUnread();
       },
     });
@@ -182,8 +194,9 @@ export default function CustomTabBar({
   });
 
   if (useLiquidDock) {
+    // 交给 CinemaHomeDock 统一依据 useSafeAreaInsets().bottom 适配（兼容 Android 三键导航栏与 iPhone Home Bar）
     return <CinemaHomeDock dark={isDark} blurTarget={cinemaHomeBlurTarget ?? undefined}
-      phoneBottom={iPhone ? legacyDockBottom.ios : androidPhone ? legacyDockBottom.android : undefined}
+      phoneBottom={iPhone ? legacyDockBottom.ios : undefined}
       pagerProgress={pagerProgress}
       items={items.map((item) => ({
         key: item.route.key, label: item.label,

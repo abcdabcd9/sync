@@ -1,29 +1,21 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
+import { useQuery } from 'convex/react';
 import SyncHomeView from '../../components/home/SyncHomeView';
 import { selectCinemaHomeHistory } from '../../components/cinema/cinemaHomeHistory';
 import { haptic } from '../../constants/haptics';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
-import { useOwnerKey } from '../../hooks/useOwnerKey';
 import { useHealthData } from '../../hooks/useHealthData';
 import { useWatchHistory } from '../../hooks/browser/useWatchHistory';
+import { useOutboxProfileOverlay } from '../../services/offlineOutbox';
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
-import { convexClient } from '../../services/convex';
-
-interface PartnerProfileSummary {
-  id: string;
-  nickname: string | null;
-  username: string | null;
-  avatar_url: string | null;
-}
 
 export default function HomeScreen() {
   const { isDark } = useAppTheme();
   const { user, authEpoch } = useAuth()!;
-  const { ownerKey, isOwnerKeyCurrent } = useOwnerKey();
   const {
     streakDays,
     motto,
@@ -31,67 +23,29 @@ export default function HomeScreen() {
     profile,
   } = useHealthData()!;
 
+  const liveMe = useQuery(api.users.getMe, user ? {} : 'skip');
+  const profileOverlay = useOutboxProfileOverlay(user?.id);
+  const resolvedPartnerId = liveMe?.partnerId ?? partnerId ?? null;
+  const partnerRows = useQuery(
+    api.users.getProfilesByIds,
+    user && resolvedPartnerId ? { ids: [resolvedPartnerId as Id<'users'>] } : 'skip',
+  );
+  const partnerHit = partnerRows?.[0] ?? null;
+
   const { watchList } = useWatchHistory(user?.id ?? null, authEpoch);
   const { featured } = useMemo(() => selectCinemaHomeHistory(watchList), [watchList]);
 
-  const [partnerState, setPartnerState] = useState<{
-    ownerKey: string;
-    partnerId: string | null;
-    profile: PartnerProfileSummary | null;
-  }>({ ownerKey, partnerId: null, profile: null });
-
-  useEffect(() => {
-    let active = true;
-    const ownerSnapshot = ownerKey;
-    const targetPartnerId = partnerId;
-
-    (async () => {
-      if (!targetPartnerId || !convexClient) {
-        if (active && isOwnerKeyCurrent(ownerSnapshot)) {
-          setPartnerState({ ownerKey: ownerSnapshot, partnerId: null, profile: null });
-        }
-        return;
-      }
-      try {
-        const rows = await convexClient.query(api.users.getProfilesByIds, {
-          ids: [targetPartnerId as Id<'users'>],
-        });
-        const hit = rows?.[0];
-        if (active && isOwnerKeyCurrent(ownerSnapshot)) {
-          setPartnerState({
-            ownerKey: ownerSnapshot,
-            partnerId: targetPartnerId,
-            profile: hit
-              ? {
-                  id: hit.id,
-                  nickname: hit.nickname,
-                  username: hit.username,
-                  avatar_url: hit.avatarUrl,
-                }
-              : null,
-          });
-        }
-      } catch {
-        if (active && isOwnerKeyCurrent(ownerSnapshot)) {
-          setPartnerState({ ownerKey: ownerSnapshot, partnerId: targetPartnerId, profile: null });
-        }
-      }
-    })();
-
-    return () => {
-      active = false;
-    };
-  }, [partnerId, ownerKey, isOwnerKeyCurrent]);
-
-  const partnerProfile =
-    partnerState.ownerKey === ownerKey && partnerState.partnerId === partnerId
-      ? partnerState.profile
-      : null;
-
-  const selfDisplayName = profile?.nickname?.trim() || profile?.username?.trim() || '';
+  const selfDisplayName =
+    profileOverlay?.nickname?.trim() ||
+    liveMe?.nickname?.trim() ||
+    profile?.nickname?.trim() ||
+    profile?.username?.trim() ||
+    '';
   const selfInitial = selfDisplayName ? selfDisplayName.slice(0, 1).toUpperCase() : '';
+  const selfAvatarUrl =
+    profileOverlay?.avatarLocalUri || liveMe?.avatarUrl || profile?.avatar_url || null;
   const partnerDisplayName =
-    partnerProfile?.nickname?.trim() || partnerProfile?.username?.trim() || null;
+    partnerHit?.nickname?.trim() || partnerHit?.username?.trim() || null;
   const partnerInitial = partnerDisplayName ? partnerDisplayName.slice(0, 1).toUpperCase() : '';
 
   // 保持 Figma `247:428` 原稿固定副标题，不随当日饮水/三餐数据覆盖
@@ -112,11 +66,11 @@ export default function HomeScreen() {
 
   const handlePressPartner = () => {
     haptic.light();
-    if (partnerId) {
+    if (resolvedPartnerId) {
       router.push({
         pathname: '/chat_room',
         params: {
-          targetId: partnerId,
+          targetId: resolvedPartnerId,
           targetName: partnerDisplayName || '我的搭子',
         },
       });
@@ -130,11 +84,11 @@ export default function HomeScreen() {
       <SyncHomeView
         dark={isDark}
         subtitle={motto?.trim() || '与你的搭子，共享日常'}
-        selfAvatarUrl={profile?.avatar_url ?? null}
+        selfAvatarUrl={selfAvatarUrl}
         selfInitial={selfInitial}
-        partnerBound={Boolean(partnerId)}
+        partnerBound={Boolean(resolvedPartnerId)}
         partnerName={partnerDisplayName}
-        partnerAvatarUrl={partnerProfile?.avatar_url ?? null}
+        partnerAvatarUrl={partnerHit?.avatarUrl ?? null}
         partnerInitial={partnerInitial}
         partnerFooterText={partnerFooterText}
         healthSummaryText={healthSummaryText}

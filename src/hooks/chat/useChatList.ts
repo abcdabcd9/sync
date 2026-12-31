@@ -9,10 +9,12 @@ import {
   ensureAgoraChatConnected,
   fetchAgoraConversationSummaries,
   formatAgoraPreview,
+  getActiveChatPeer,
   registerPeerDirectory,
   subscribeAgoraChatEvents,
   toAgoraUserId,
 } from '../../services/agoraChat';
+import { useOutboxAllFriendMetaOverlay } from '../../services/offlineOutbox';
 import { useOwnerKey } from '../useOwnerKey';
 import type { MessageRow } from '../../types/chat';
 
@@ -322,7 +324,7 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
         const partnerId = agoraToConvexRef.current.get(peerAgoraId) ?? peerAgoraId;
         setLatestMessages((prev) => ({ ...prev, [partnerId]: formatAgoraPreview(latest) }));
         setLastMsgTimes((prev) => ({ ...prev, [partnerId]: latest.timestamp || Date.now() }));
-        if (!latest.isMe) {
+        if (!latest.isMe && peerAgoraId !== getActiveChatPeer()) {
           setUnreadCounts((prev) => ({
             ...prev,
             [partnerId]: (prev[partnerId] || 0) + incoming.filter((m) => !m.isMe).length,
@@ -330,6 +332,10 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
         }
       },
       onMessagesRecalled() {
+        if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
+        void fetchAll(true);
+      },
+      onMessageDeleted() {
         if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
         void fetchAll(true);
       },
@@ -377,6 +383,26 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
     };
   }, [user?.id, ownerKey, isOwnerKeyCurrent, fetchAll]);
 
+  // 叠加离线队列中的好友元信息修改（备注/免打扰/星标/拉黑），保证离线改完原地立刻生效且联网零闪回
+  const pendingMetaOverlay = useOutboxAllFriendMetaOverlay(user?.id);
+  const effectiveFriendsMap = (() => {
+    const keys = Object.keys(pendingMetaOverlay);
+    if (keys.length === 0) return friendsMap;
+    const merged: typeof friendsMap = { ...friendsMap };
+    for (const fid of keys) {
+      const ov = pendingMetaOverlay[fid]!;
+      const base = merged[fid] ?? ({ friend_id: fid } as (typeof friendsMap)[string]);
+      merged[fid] = {
+        ...base,
+        ...(ov.remark !== undefined ? { remark: ov.remark } : {}),
+        ...(ov.isMuted !== undefined ? { is_muted: ov.isMuted } : {}),
+        ...(ov.isStarred !== undefined ? { is_starred: ov.isStarred } : {}),
+        ...(ov.isBlocked !== undefined ? { is_blocked: ov.isBlocked } : {}),
+      };
+    }
+    return merged;
+  })();
+
   const conversations = [...friends].sort((a, b) => {
     const timeA = lastMsgTimes[a.id] || 0;
     const timeB = lastMsgTimes[b.id] || 0;
@@ -386,17 +412,17 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
   const getDisplayName = useCallback(
     (item: FriendProfile | null | undefined): string | null | undefined => {
       if (!item) return '未知';
-      const rel = friendsMap[item.id];
+      const rel = effectiveFriendsMap[item.id];
       return rel?.remark || item.nickname || item.username;
     },
-    [friendsMap],
+    [effectiveFriendsMap],
   );
 
   return {
     friends,
     requests,
     unreadCounts,
-    friendsMap,
+    friendsMap: effectiveFriendsMap,
     latestMessages,
     lastMsgTimes,
     conversations,

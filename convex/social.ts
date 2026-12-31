@@ -15,7 +15,10 @@ async function canViewMoment(
   if (moment.visibility === "self") return false;
   if (await isBlockedBetween(ctx, me, moment.authorId)) return false;
   if (moment.visibility === "partner" && author?.partnerId !== me) return false;
-  if (moment.visibility === "friends" && !(await areFriends(ctx, me, moment.authorId))) return false;
+  // 即使是 "all"（公开），在熟人社交产品边界内也仅限好友可见，避免暴露给全站陌生人
+  if ((moment.visibility === "friends" || moment.visibility === "all") && !(await areFriends(ctx, me, moment.authorId))) {
+    return false;
+  }
   const [authorMeta, myMeta] = await Promise.all([
     ctx.db
       .query("friendMeta")
@@ -109,8 +112,12 @@ export const createMoment = mutation({
     const me = await requireUserId(ctx);
     const clean = content.trim().slice(0, 1000);
     const ids = (mediaStorageIds ?? []).slice(0, 9);
-    const r2Keys = (mediaR2Keys ?? []).slice(0, 9);
-    if (!clean && ids.length === 0 && r2Keys.length === 0) {
+    const remainingSlots = Math.max(0, 9 - ids.length);
+    const normalizedR2Keys = (mediaR2Keys ?? [])
+      .slice(0, remainingSlots)
+      .map((raw) => raw.trim().replace(/^r2:/i, ""))
+      .filter(Boolean);
+    if (!clean && ids.length === 0 && normalizedR2Keys.length === 0) {
       throw new ConvexError({ code: "EMPTY", message: "动态内容不能为空" });
     }
     for (const sid of ids) {
@@ -122,11 +129,20 @@ export const createMoment = mutation({
         throw new ConvexError({ code: "FORBIDDEN", message: "包含无权使用的媒体文件" });
       }
     }
+    for (const r2Key of normalizedR2Keys) {
+      const meta = await ctx.db
+        .query("mediaObjects")
+        .withIndex("by_r2Key", (q) => q.eq("r2Key", r2Key))
+        .first();
+      if (!meta || meta.ownerId !== me) {
+        throw new ConvexError({ code: "FORBIDDEN", message: "包含无权使用的云端媒体键" });
+      }
+    }
     const id = await ctx.db.insert("moments", {
       authorId: me,
       content: clean,
       mediaStorageIds: ids,
-      ...(r2Keys.length > 0 ? { mediaR2Keys: r2Keys } : {}),
+      ...(normalizedR2Keys.length > 0 ? { mediaR2Keys: normalizedR2Keys } : {}),
       visibility,
       createdAt: Date.now(),
     });
@@ -147,8 +163,50 @@ export const deleteMoment = mutation({
       .withIndex("by_moment", (q) => q.eq("momentId", momentId))
       .collect();
     for (const i of interactions) await ctx.db.delete(i._id);
+    for (const sid of m.mediaStorageIds) {
+      try {
+        const meta = await ctx.db
+          .query("mediaObjects")
+          .withIndex("by_storage", (q) => q.eq("storageId", sid))
+          .first();
+        if (!meta || meta.ownerId === me) {
+          await ctx.storage.delete(sid);
+          if (meta) await ctx.db.delete(meta._id);
+        }
+      } catch {}
+    }
     await ctx.db.delete(momentId);
     return { ok: true };
+  },
+});
+
+export const setMomentLike = mutation({
+  args: { momentId: v.id("moments"), liked: v.boolean() },
+  handler: async (ctx, { momentId, liked }) => {
+    const me = await requireUserId(ctx);
+    const m = await ctx.db.get(momentId);
+    if (!m) throw new ConvexError({ code: "NOT_FOUND", message: "动态不存在" });
+    const author = await ctx.db.get(m.authorId);
+    if (!(await canViewMoment(ctx, me, m, author))) {
+      throw new ConvexError({ code: "FORBIDDEN", message: "无权互动该动态" });
+    }
+    const existing = await ctx.db
+      .query("momentInteractions")
+      .withIndex("by_moment_user_kind", (q) =>
+        q.eq("momentId", momentId).eq("userId", me).eq("kind", "like"),
+      )
+      .unique();
+    if (liked && !existing) {
+      await ctx.db.insert("momentInteractions", {
+        momentId,
+        userId: me,
+        kind: "like",
+        createdAt: Date.now(),
+      });
+    } else if (!liked && existing) {
+      await ctx.db.delete(existing._id);
+    }
+    return { liked };
   },
 });
 

@@ -15,6 +15,7 @@ import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { api } from '../../../convex/_generated/api';
 import { convexClient } from '../../services/convex';
+import { sendPushNotification } from '../../services/pushService';
 import { haptic } from '../../constants/haptics';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors, chatType } from '../../components/chat/chatDesign';
@@ -109,8 +110,12 @@ export default function ChatSearchScreen() {
               toUserId: targetUser.id,
             });
             if ('alreadyFriends' in res && res.alreadyFriends) {
-              Alert.alert('提示', '已经是好友了');
+              Alert.alert('提示', '你们已经是好友了');
             } else {
+              void sendPushNotification(targetUser.id, '', '请求添加你为好友', {
+                type: 'friend_request',
+                targetId: user.id,
+              });
               Alert.alert('发送成功', '好友请求已发送，等待对方通过。');
               setSearchQuery('');
               lastQueriedRef.current = '';

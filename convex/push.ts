@@ -19,12 +19,14 @@ export const sendPush = action({
     { targetUserId, title, body, data },
   ): Promise<{ ok: boolean; skipped?: boolean; reason?: string }> => {
     const senderId = await requireUserId(ctx);
+    const kind = typeof data?.type === "string" ? data.type : undefined;
     const info:
       | { allowed: false; reason: "NOT_FOUND" | "FORBIDDEN" }
       | { allowed: true; senderName: string; targetToken: string | null } =
       await ctx.runQuery(internal.users.getInternalPushContext, {
         senderId,
         targetUserId,
+        kind,
       });
     if (!info.allowed) {
       return { ok: false, reason: info.reason };
@@ -35,6 +37,7 @@ export const sendPush = action({
 
     const resolvedTitle = title?.trim() || info.senderName;
     const cleanBody = body.trim().slice(0, 200) || "发来一条新消息";
+    const isCall = kind === "call";
     try {
       const resp = await fetch("https://exp.host/--/api/v2/push/send", {
         method: "POST",
@@ -45,6 +48,8 @@ export const sendPush = action({
         body: JSON.stringify({
           to: info.targetToken,
           sound: "default",
+          priority: isCall ? "high" : "default",
+          channelId: isCall ? "incoming_call" : "default",
           title: resolvedTitle,
           body: cleanBody,
           data: {
@@ -56,6 +61,22 @@ export const sendPush = action({
       if (!resp.ok) {
         return { ok: false, reason: `EXPO_PUSH_${resp.status}` };
       }
+      // 检测 Expo 返回的 DeviceNotRegistered，自动清理已卸载/失效设备的陈旧 Token
+      try {
+        const json = (await resp.json()) as {
+          data?: { status?: string; details?: { error?: string } };
+        };
+        if (
+          json?.data?.status === "error" &&
+          json?.data?.details?.error === "DeviceNotRegistered"
+        ) {
+          await ctx.runMutation(internal.users.clearStalePushToken, {
+            userId: targetUserId,
+            staleToken: info.targetToken,
+          });
+          return { ok: true, skipped: true, reason: "DEVICE_NOT_REGISTERED" };
+        }
+      } catch {}
       return { ok: true };
     } catch {
       return { ok: false, reason: "NETWORK_ERROR" };
