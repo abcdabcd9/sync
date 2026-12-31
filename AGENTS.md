@@ -40,6 +40,13 @@ Docs: https://docs.expo.dev/eas/index.md
 - Expo Go only includes its bundled native modules. After adding a library with native code, the app needs a development build: `npx expo run:ios|android` locally, or `eas build --profile development`.
 - Prefer recommended Expo modules over third-party libraries, and check your available skills before adding dependencies. Docs: https://docs.expo.dev/versions/latest/index.md
 
+## 分支与稳定版基线规范（强制）
+
+- **`main`（Tag `v2.0.2`，Commit `7d70a8e`）是冻结的用户稳定版基准分支**，严禁直接在 `main` 上修改代码、提交或强制推送。
+- **所有后续代码修改一律在 `develop` 或从 `develop` 拉出的子分支（如 `feat/...`、`fix/...`）中进行**，不得直接在 `main` 开发。
+- **每次修改/验收前必须与稳定版 `main`（`v2.0.2`）交叉对比**（例如执行 `git diff main...HEAD --stat` / `git diff main...HEAD`），确认没有意外破坏既有功能、路由、UI 或数据契约。
+- 仅在项目所有者明确授权、且通过 `npx tsc --noEmit`、`npx expo lint` 与必要真机验收后，才允许通过 Pull Request / 合并方式更新 `main`。
+
 ## 工程文档管理规范（强制）
 
 本仓库是**公开仓库**。以下规则对所有人和所有 AI 助手永久生效，不得绕过。
