@@ -18,7 +18,37 @@ import { readKnownAccounts } from './useAccountSwitcher';
 
 let currentNotificationOwnerId: string | null = null;
 let currentNotificationOwnerName: string | null = null;
+let activeDevicePushToken: string | null = null;
+const remotePushBoundUserIds = new Set<string>();
 const handledColdStartIds = new Set<string>();
+const recentLocalOsDedup = new Map<string, number>();
+
+export function getActiveDevicePushToken(): string | null {
+  return activeDevicePushToken;
+}
+
+export function hasRegisteredRemotePushForUser(userId: string | null | undefined): boolean {
+  if (!activeDevicePushToken) return false;
+  if (!userId) return true;
+  return remotePushBoundUserIds.has(userId);
+}
+
+export function markRemotePushBoundForUser(userId: string): void {
+  if (userId) remotePushBoundUserIds.add(userId);
+}
+
+export function shouldSkipDuplicateLocalOsNotification(key: string): boolean {
+  const now = Date.now();
+  for (const [k, ts] of recentLocalOsDedup.entries()) {
+    if (now - ts > 5000) recentLocalOsDedup.delete(k);
+  }
+  const prev = recentLocalOsDedup.get(key);
+  if (prev !== undefined && now - prev <= 5000) {
+    return true;
+  }
+  recentLocalOsDedup.set(key, now);
+  return false;
+}
 
 Notifications.setNotificationHandler({
   handleNotification: async (notification) => {
@@ -108,6 +138,17 @@ export async function presentLocalChatNotification(opts: {
       recipientId,
       recipientName,
     });
+    return;
+  }
+
+  // 若本机已成功注册 APNs / FCM 远程推送令牌，后台/锁屏系统弹窗已由 Convex 服务端直达，
+  // 跳过重复的本地 scheduleNotificationAsync，根治“发 1 条弹 2 条 / 发 2 条弹 4 条”的双重弹窗问题；
+  // 仅国内无谷歌框架安卓（未注册远程 Push Token）才启用本地系统通知兜底。
+  if (hasRegisteredRemotePushForUser(currentNotificationOwnerId)) {
+    return;
+  }
+  const dedupKey = `${recipientId ?? ''}:${opts.targetId}:${displayBody.trim()}`;
+  if (shouldSkipDuplicateLocalOsNotification(dedupKey)) {
     return;
   }
 
@@ -201,6 +242,8 @@ export function usePushNotifications(): void {
           }
           await convexClient.mutation(api.users.savePushToken, { expoPushToken: token });
           if (!cancelled) {
+            activeDevicePushToken = token;
+            remotePushBoundUserIds.add(targetUid);
             registeredUserIdRef.current = targetUid;
           }
         })

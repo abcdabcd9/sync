@@ -10,6 +10,12 @@ import {
 import { formatAgoraPreview } from './agoraChat';
 import { showInAppNotification } from './inAppNotificationBus';
 import { getAppSettingsSnapshot } from '../hooks/useAppSettings';
+import {
+  getActiveDevicePushToken,
+  hasRegisteredRemotePushForUser,
+  markRemotePushBoundForUser,
+  shouldSkipDuplicateLocalOsNotification,
+} from '../hooks/usePushNotifications';
 import type { MessageSubtype, MessageType } from '../types/chat';
 
 export interface SecondaryAccountDescriptor {
@@ -118,7 +124,17 @@ async function notifySecondaryIncomingMessage(opts: {
     return;
   }
 
-  // ② 软件位于后台/锁屏（含国内无谷歌安卓）：弹出系统级通知并标注接收账号
+  // ② 软件位于后台/锁屏：
+  //    - 若该副账号已绑定本机 APNs / FCM 远程推送令牌，系统通知已由 Convex 服务端直达（带接收账号标注），不再本地重复弹窗；
+  //    - 仅国内无谷歌安卓或未绑定远程 Token 时，才由本地触发系统通知兜底（带 5s 去重）。
+  if (hasRegisteredRemotePushForUser(opts.recipientId)) {
+    return;
+  }
+  const dedupKey = `${opts.recipientId}:${opts.peerId}:${previewBody.trim()}`;
+  if (shouldSkipDuplicateLocalOsNotification(dedupKey)) {
+    return;
+  }
+
   try {
     await Notifications.scheduleNotificationAsync({
       content: {
@@ -204,6 +220,16 @@ async function startWatcherForAccount(acc: SecondaryAccountDescriptor): Promise<
       entry.baselineReady = true;
       for (const m of data.incoming) {
         entry.seenIds.add(m.id);
+      }
+      // 副账号连通后同步一次本机远程 Push Token，确保后台/杀进程也能收到带接收账号标注的系统推送且不重复弹窗
+      const deviceToken = getActiveDevicePushToken();
+      if (deviceToken && !hasRegisteredRemotePushForUser(acc.id)) {
+        void client
+          .mutation(api.users.savePushToken, { expoPushToken: deviceToken })
+          .then(() => {
+            markRemotePushBoundForUser(acc.id);
+          })
+          .catch(() => {});
       }
       return;
     }
