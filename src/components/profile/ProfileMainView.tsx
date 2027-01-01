@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ScrollView,
   StyleSheet,
@@ -99,6 +99,12 @@ export default function ProfileMainView({
 
   const avatarChar = getInitialChar(nickname, 'S');
   const partnerChar = partnerBound ? getInitialChar(partnerName, '搭') : '+';
+  const [failedSelfAvatar, setFailedSelfAvatar] = useState<string | null>(null);
+  const [failedPartnerAvatar, setFailedPartnerAvatar] = useState<string | null>(null);
+  const [failedCover, setFailedCover] = useState<string | null>(null);
+  const showSelfAvatar = Boolean(avatarUrl && failedSelfAvatar !== avatarUrl);
+  const showPartnerAvatar = Boolean(partnerBound && partnerAvatarUrl && failedPartnerAvatar !== partnerAvatarUrl);
+  const showCover = Boolean(coverUrl && failedCover !== coverUrl);
 
   const identitySection = (
     <View>
@@ -129,8 +135,15 @@ export default function ProfileMainView({
           end={{ x: 0.9, y: 1 }}
           style={StyleSheet.absoluteFill}
         />
-        {coverUrl ? (
-          <Image source={{ uri: coverUrl }} resizeMode="cover" style={StyleSheet.absoluteFill} />
+        {showCover && coverUrl ? (
+          <Image
+            source={{ uri: coverUrl }}
+            contentFit="cover"
+            cachePolicy="memory-disk"
+            transition={0}
+            style={StyleSheet.absoluteFill}
+            onError={() => setFailedCover(coverUrl)}
+          />
         ) : null}
       </SpringGlassPressable>
 
@@ -145,12 +158,22 @@ export default function ProfileMainView({
         >
           {loadingProfile ? (
             <SkeletonCircle size={76} dark={dark} />
-          ) : avatarUrl ? (
-            <Image source={{ uri: avatarUrl }} style={styles.avatarImg} />
           ) : (
-            <Text style={[styles.avatarChar, font('700'), { color: palette.avatarText }]}>
-              {avatarChar}
-            </Text>
+            <>
+              <Text style={[styles.avatarChar, font('700'), { color: palette.avatarText }]}>
+                {avatarChar}
+              </Text>
+              {showSelfAvatar && avatarUrl ? (
+                <Image
+                  source={{ uri: avatarUrl }}
+                  style={[StyleSheet.absoluteFill, styles.avatarImg]}
+                  contentFit="cover"
+                  cachePolicy="memory-disk"
+                  transition={0}
+                  onError={() => setFailedSelfAvatar(avatarUrl)}
+                />
+              ) : null}
+            </>
           )}
         </SpringGlassPressable>
 
@@ -267,19 +290,19 @@ export default function ProfileMainView({
               { backgroundColor: palette.partnerMeBg, borderColor: palette.cardBg },
             ]}
           >
-            {isSignedIn && avatarUrl ? (
+            <Text style={[styles.partnerDotText, font('500'), { color: palette.partnerMeText }]}>
+              我
+            </Text>
+            {isSignedIn && showSelfAvatar && avatarUrl ? (
               <Image
                 source={{ uri: avatarUrl }}
-                style={StyleSheet.absoluteFill}
+                style={[StyleSheet.absoluteFill, { width: '100%', height: '100%' }]}
                 contentFit="cover"
                 cachePolicy="memory-disk"
                 transition={0}
+                onError={() => setFailedSelfAvatar(avatarUrl)}
               />
-            ) : (
-              <Text style={[styles.partnerDotText, font('500'), { color: palette.partnerMeText }]}>
-                我
-              </Text>
-            )}
+            ) : null}
           </View>
           <View
             style={[
@@ -288,19 +311,19 @@ export default function ProfileMainView({
               { backgroundColor: palette.partnerOtherBg, borderColor: palette.cardBg },
             ]}
           >
-            {partnerBound && partnerAvatarUrl ? (
+            <Text style={[styles.partnerDotText, font('500'), { color: palette.partnerOtherText }]}>
+              {partnerChar}
+            </Text>
+            {showPartnerAvatar && partnerAvatarUrl ? (
               <Image
                 source={{ uri: partnerAvatarUrl }}
-                style={StyleSheet.absoluteFill}
+                style={[StyleSheet.absoluteFill, { width: '100%', height: '100%' }]}
                 contentFit="cover"
                 cachePolicy="memory-disk"
                 transition={0}
+                onError={() => setFailedPartnerAvatar(partnerAvatarUrl)}
               />
-            ) : (
-              <Text style={[styles.partnerDotText, font('500'), { color: palette.partnerOtherText }]}>
-                {partnerChar}
-              </Text>
-            )}
+            ) : null}
           </View>
         </View>
         <View style={styles.partnerMeta}>

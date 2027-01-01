@@ -4,7 +4,7 @@ import type { LocalChatMessage } from '../hooks/chat/useChatMessages';
 import type { ThemeColors } from '../types/settings';
 import type { ChatActionMessage } from './ChatContextMenu';
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, Pressable, Platform, TouchableOpacity, Linking } from 'react-native';
+import { View, Text, StyleSheet, Pressable, Platform, TouchableOpacity, Linking, ActivityIndicator } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
@@ -44,6 +44,14 @@ function computeVoiceBubbleMetrics(durationSec: number | null | undefined): {
 }
 
 export type BubbleMessage = LocalChatMessage & { uri?: string | null };
+
+export interface VoiceTranscriptDisplay {
+  status: 'loading' | 'done' | 'error';
+  text?: string;
+  error?: string;
+  visible: boolean;
+}
+
 interface MessageBubbleProps {
   item: BubbleMessage;
   palette: ThemeColors;
@@ -61,6 +69,14 @@ interface MessageBubbleProps {
   onPressPeerAvatar?: () => void;
   /** 仅会话最新一条消息为己方消息时显示已读/未读回执（iMessage 风格） */
   showReceipt?: boolean;
+  /** 点击引用块跳转至原消息时的短暂高亮态 */
+  isHighlighted?: boolean;
+  /** 已有语音条转文字状态（长按语音条触发） */
+  voiceTranscript?: VoiceTranscriptDisplay | null;
+  onJumpToMessage?: (msgId: string) => void;
+  onCopyTranscript?: (text: string) => void;
+  onHideTranscript?: (msgId: string) => void;
+  onRetryTranscript?: (item: BubbleMessage) => void;
   onPreviewMedia: (item: BubbleMessage) => void;
   isPlaying?: boolean;
   audioProgress?: number;
@@ -166,6 +182,12 @@ export default React.memo(function MessageBubble({
   isGroupedWithNext = false,
   onPressPeerAvatar,
   showReceipt = false,
+  isHighlighted = false,
+  voiceTranscript = null,
+  onJumpToMessage,
+  onCopyTranscript,
+  onHideTranscript,
+  onRetryTranscript,
   onPreviewMedia,
   isPlaying,
   audioProgress = 0,
@@ -465,8 +487,122 @@ export default React.memo(function MessageBubble({
     );
   };
 
+  const renderReplyQuote = () => {
+    const q = item.replyTo;
+    if (!q || !q.preview) return null;
+    const label = q.senderName ? `${q.senderName}: ${q.preview}` : q.preview;
+    return (
+      <Pressable
+        onPress={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          onJumpToMessage?.(q.msgId);
+        }}
+        style={({ pressed }) => [
+          styles.replyQuoteBox,
+          {
+            backgroundColor: isDark ? '#2a2d36' : '#e6e7ed',
+            borderColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)',
+          },
+          pressed && Platform.OS === 'ios' && { opacity: 0.72 },
+        ]}
+        accessibilityRole="button"
+        accessibilityLabel={`引用消息，${label}`}
+      >
+        <View style={[styles.replyQuoteBar, { backgroundColor: chatTheme.accent }]} />
+        <Text
+          numberOfLines={2}
+          style={[styles.replyQuoteText, { color: chatTheme.secondaryText }]}
+        >
+          {label}
+        </Text>
+      </Pressable>
+    );
+  };
+
+  const renderVoiceTranscript = () => {
+    if (msgType !== 'audio' || !voiceTranscript?.visible) return null;
+    const cardBg = isDark ? '#2b2e38' : '#ffffff';
+    const cardBorder = isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.06)';
+    return (
+      <View style={[styles.transcriptCard, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+        {voiceTranscript.status === 'loading' ? (
+          <View style={styles.transcriptLoadingRow}>
+            <ActivityIndicator size="small" color={chatTheme.accent} />
+            <Text style={[styles.transcriptHint, { color: chatTheme.secondaryText }]}>
+              正在转换文字…
+            </Text>
+          </View>
+        ) : voiceTranscript.status === 'error' ? (
+          <View style={styles.transcriptErrorWrap}>
+            <Text style={[styles.transcriptHint, { color: chatTheme.danger }]}>
+              {voiceTranscript.error || '转文字失败'}
+            </Text>
+            <View style={styles.transcriptActionsRow}>
+              <Pressable
+                onPress={() => onRetryTranscript?.(item)}
+                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                style={({ pressed }) => [pressed && { opacity: 0.65 }]}
+              >
+                <Text style={[styles.transcriptActionText, { color: chatTheme.accent }]}>重试</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => onHideTranscript?.(item.id)}
+                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                style={({ pressed }) => [pressed && { opacity: 0.65 }]}
+              >
+                <Text style={[styles.transcriptActionText, { color: chatTheme.mutedText }]}>关闭</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : (
+          <Pressable
+            onLongPress={() => {
+              if (voiceTranscript.text) {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                onCopyTranscript?.(voiceTranscript.text);
+              }
+            }}
+          >
+            <Text style={[styles.transcriptBody, { color: chatTheme.primaryText }]}>
+              {voiceTranscript.text}
+            </Text>
+            <View style={styles.transcriptFooter}>
+              <Pressable
+                onPress={() => voiceTranscript.text && onCopyTranscript?.(voiceTranscript.text)}
+                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                style={({ pressed }) => [pressed && { opacity: 0.65 }]}
+              >
+                <Text style={[styles.transcriptActionText, { color: chatTheme.accent }]}>复制</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => onHideTranscript?.(item.id)}
+                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                style={({ pressed }) => [pressed && { opacity: 0.65 }]}
+              >
+                <Text style={[styles.transcriptActionText, { color: chatTheme.mutedText }]}>收起</Text>
+              </Pressable>
+            </View>
+          </Pressable>
+        )}
+      </View>
+    );
+  };
+
   const renderMessageRow = (contentNode: React.ReactNode, columnStyle?: object) => (
-    <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther, rowSpacingStyle]}>
+    <View
+      style={[
+        styles.messageRow,
+        isMe ? styles.messageRowMe : styles.messageRowOther,
+        rowSpacingStyle,
+        isHighlighted && {
+          backgroundColor: isDark ? 'rgba(64, 156, 255, 0.16)' : 'rgba(0, 122, 255, 0.1)',
+          borderRadius: 12,
+          paddingVertical: 4,
+          paddingHorizontal: 4,
+          marginHorizontal: -4,
+        },
+      ]}
+    >
       {!isMe && renderAvatarSlot()}
       <View
         style={[
@@ -480,6 +616,8 @@ export default React.memo(function MessageBubble({
           {renderFailedBadge()}
           {contentNode}
         </View>
+        {renderReplyQuote()}
+        {renderVoiceTranscript()}
         {renderBottomReceipt()}
       </View>
       {isMe && renderAvatarSlot()}
@@ -1100,6 +1238,73 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 16,
     fontVariant: ['tabular-nums'],
+  },
+  replyQuoteBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 9,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: '100%',
+  },
+  replyQuoteBar: {
+    width: 2.5,
+    alignSelf: 'stretch',
+    borderRadius: 1.5,
+    minHeight: 14,
+  },
+  replyQuoteText: {
+    fontSize: 12,
+    lineHeight: 17,
+    flexShrink: 1,
+  },
+  transcriptCard: {
+    marginTop: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: '100%',
+    minWidth: 140,
+  },
+  transcriptLoadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  transcriptErrorWrap: {
+    gap: 6,
+  },
+  transcriptHint: {
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  transcriptBody: {
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  transcriptFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 14,
+    marginTop: 6,
+  },
+  transcriptActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 14,
+  },
+  transcriptActionText: {
+    fontSize: 12,
+    fontWeight: '500',
+    lineHeight: 16,
   },
 });
 // --- END OF FILE src/components/MessageBubble.tsx ---

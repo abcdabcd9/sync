@@ -42,6 +42,7 @@ export interface LocalChatMessage
   mediaHeight?: number;
   localUri?: string | null;
   localThumbUri?: string | null;
+  replyTo?: ChatMessage['replyTo'];
   status?: string;
   isRead?: boolean;
   resendBlocked?: unknown;

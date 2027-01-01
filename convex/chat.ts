@@ -18,6 +18,7 @@ export const sendMessage = mutation({
     mediaUrl: v.optional(v.string()),
     thumbnailUrl: v.optional(v.string()),
     duration: v.optional(v.number()),
+    replyToJson: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const me = await requireUserId(ctx);
@@ -65,6 +66,7 @@ export const sendMessage = mutation({
       mediaUrl: args.mediaUrl?.slice(0, 1024),
       thumbnailUrl: args.thumbnailUrl?.slice(0, 1024),
       duration: typeof args.duration === "number" ? args.duration : undefined,
+      replyToJson: args.replyToJson?.slice(0, 600),
       isRead: false,
       isRecalled: false,
       deletedFor: [],
@@ -120,6 +122,7 @@ export const listConversation = query({
           mediaUrl: recalled ? null : (r.mediaUrl ?? null),
           thumbnailUrl: recalled ? null : (r.thumbnailUrl ?? null),
           duration: r.duration ?? 0,
+          replyToJson: recalled ? null : (r.replyToJson ?? null),
           isMe,
           isRead: Boolean(r.isRead),
           isRecalled: recalled,
@@ -301,6 +304,7 @@ export const recallMessage = mutation({
       text: undefined,
       mediaUrl: undefined,
       thumbnailUrl: undefined,
+      replyToJson: undefined,
       updatedAt: Date.now(),
     });
     return { ok: true };
@@ -537,6 +541,7 @@ export const listRecentActivity = query({
           mediaUrl: r.isRecalled ? null : (r.mediaUrl ?? null),
           thumbnailUrl: r.isRecalled ? null : (r.thumbnailUrl ?? null),
           duration: r.duration ?? 0,
+          replyToJson: r.isRecalled ? null : (r.replyToJson ?? null),
           isRead: Boolean(r.isRead),
           isRecalled: Boolean(r.isRecalled),
           timestamp: r.createdAt,

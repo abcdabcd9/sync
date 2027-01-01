@@ -1,7 +1,9 @@
 // --- START OF FILE src/components/ChatRoomInner.tsx ---
 import type { LocalChatMessage } from '../hooks/chat/useChatMessages';
+import type { ChatReplyQuote } from '../types/chat';
 import type { ChatActionMessage } from './ChatContextMenu';
 import type { ChatInputHandle } from './ChatInputBar';
+import type { VoiceTranscriptDisplay } from './MessageBubble';
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { View, Text, StyleSheet, FlatList, Keyboard, Modal, Alert, Platform, Pressable, ActivityIndicator } from 'react-native';
 import { Image } from 'expo-image';
@@ -39,6 +41,11 @@ import { useChatFavorites } from '../hooks/chat/useChatFavorites';
 import { useAppSettings } from '../hooks/useAppSettings';
 import { getSignedUrl, toStoragePath } from '../hooks/chat/useSignedMediaUrl';
 import { downloadToSandbox, isLocalUri, normalizeFileUri, persistMedia, resolveLocalMedia } from '../services/mediaCache';
+import {
+  loadVoiceTranscriptsCache,
+  saveVoiceTranscriptCache,
+  transcribeExistingVoiceMessage,
+} from '../services/voiceTranscribe';
 import { sendPushNotification } from '../services/pushService';
 import MessageBubble from './MessageBubble';
 import ChatInputBar from './ChatInputBar';
@@ -300,6 +307,14 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     visible: false,
     kind: 'audio',
   });
+  const [replyTarget, setReplyTarget] = useState<ChatReplyQuote | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [voiceTranscripts, setVoiceTranscripts] = useState<Record<string, VoiceTranscriptDisplay>>({});
+  const voiceTranscriptsRef = useRef<Record<string, VoiceTranscriptDisplay>>({});
+  useEffect(() => {
+    voiceTranscriptsRef.current = voiceTranscripts;
+  }, [voiceTranscripts]);
   const [bottomInputInset, setBottomInputInset] = useState(() => (insets.bottom > 0 ? insets.bottom + 70 : 78));
 
   const globalAudioPlayer = useAudioPlayer(null);
@@ -309,7 +324,31 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
 
   useEffect(() => () => {
     try { globalAudioPlayer?.pause(); globalAudioPlayer?.replace(null); } catch {}
+    if (highlightTimerRef.current) {
+      clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
   }, [globalAudioPlayer]);
+
+  // 加载本会话已持久化的语音转文字缓存（断网或重进聊天室后已转写结果立即可见）
+  useEffect(() => {
+    if (!user?.id || !targetId) {
+      queueMicrotask(() => setVoiceTranscripts({}));
+      return;
+    }
+    let cancelled = false;
+    void loadVoiceTranscriptsCache(user.id, targetId).then((cached) => {
+      if (cancelled) return;
+      const hydrated: Record<string, VoiceTranscriptDisplay> = {};
+      for (const [id, text] of Object.entries(cached)) {
+        hydrated[id] = { status: 'done', text, visible: true };
+      }
+      setVoiceTranscripts(hydrated);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, targetId, currentOwnerKey]);
 
   // 切号或切换聊天对象时立刻收起弹窗/预览并停播语音，杜绝旧会话 UI 残留
   const prevRoomSessionRef = useRef(`${currentOwnerKey}::${targetId}`);
@@ -323,6 +362,8 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       setPlayingAudioId(null);
       setAudioPlayback(null);
       setActionMessage(null);
+      setReplyTarget(null);
+      setHighlightedMsgId(null);
       setMoreMenuVisible(false);
       setConfirmDialog(null);
       setMediaPickerVisible(false);
@@ -345,15 +386,31 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     }, [globalAudioPlayer]),
   );
 
-  // ===== 文本发送 / 搭子邀请 =====
+  // ===== 文本发送 / 搭子邀请 / 引用回复 =====
+  const replyTargetRef = useRef<ChatReplyQuote | null>(null);
+  useEffect(() => {
+    replyTargetRef.current = replyTarget;
+  }, [replyTarget]);
+
   const handleSendText = useCallback(async (text: string) => {
     if (!user || !targetId) return;
     const msgId = Crypto.randomUUID();
-    saveAndSend({ id: msgId, type: 'text', text, isMe: true, status: 'sending', timestamp: Date.now() });
+    const activeReply = replyTargetRef.current;
+    if (activeReply) setReplyTarget(null);
+    saveAndSend({
+      id: msgId,
+      type: 'text',
+      text,
+      replyTo: activeReply,
+      isMe: true,
+      status: 'sending',
+      timestamp: Date.now(),
+    });
     const sent = await sendAgoraChatMessage(user.id, targetId, {
       clientMsgId: msgId,
       type: 'text',
       text,
+      replyTo: activeReply,
     });
     if (!sent.ok) {
       console.warn('离线/发送失败，已标记为待重发', sent.error);
@@ -437,6 +494,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         mediaUrl,
         thumbnailUrl,
         duration: msg.duration || 0,
+        replyTo: msg.replyTo ?? null,
       });
       if (!sent.ok) throw new Error(sent.error || 'SEND_FAILED');
 
@@ -936,6 +994,120 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     : undefined;
   const effectiveBg =
     chatBackgroundColor === palette.background ? chatTheme.pageBg : chatBackgroundColor;
+  const handleQuoteMessage = useCallback((msg: ChatActionMessage) => {
+    if (!msg?.id) return;
+    const senderName = msg.isMe ? (selfDisplayName || '我') : (targetName || '好友');
+    let preview = '';
+    if (msg.type === 'image') preview = '[图片]';
+    else if (msg.type === 'video') preview = '[视频]';
+    else if (msg.type === 'audio' || msg.subtype === 'SYNC_AUDIO') {
+      const existingTranscript = voiceTranscriptsRef.current[msg.id];
+      preview =
+        existingTranscript?.status === 'done' && existingTranscript.text
+          ? `[语音] ${existingTranscript.text}`
+          : `[语音 ${Math.max(1, Math.round(msg.duration || 1))}″]`;
+    } else if (msg.type === 'cinema_invite' || msg.subtype === 'SYNC_CINEMA_INVITE') {
+      preview = '[邀请同步观影]';
+    } else if (msg.type === 'location') {
+      preview = msg.text || '[位置]';
+    } else {
+      preview = (msg.text || '').replace(/\s+/g, ' ').trim() || '[消息]';
+    }
+    setReplyTarget({
+      msgId: msg.id,
+      senderName: senderName.slice(0, 32),
+      type: msg.type || 'text',
+      preview: preview.slice(0, 120),
+    });
+    chatInputRef.current?.focusInput();
+  }, [selfDisplayName, targetName]);
+
+  const handleJumpToMessage = useCallback((msgId: string) => {
+    if (!msgId) return;
+    const idx = messages.findIndex((m) => m.id === msgId);
+    if (idx < 0) {
+      showChatToast('原消息未加载或已删除', { placement: 'top', kind: 'warning' });
+      return;
+    }
+    try {
+      flatListRef.current?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.45 });
+    } catch {
+      try {
+        flatListRef.current?.scrollToOffset({ offset: Math.max(0, idx * 72), animated: true });
+      } catch {}
+    }
+    setHighlightedMsgId(msgId);
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => {
+      highlightTimerRef.current = null;
+      setHighlightedMsgId(null);
+    }, 1500);
+  }, [messages, showChatToast]);
+
+  const runVoiceTranscript = useCallback(async (msg: LocalChatMessage) => {
+    if (!msg?.id || !user?.id || !targetId) return;
+    const msgId = msg.id;
+    const uid = user.id;
+    const peer = targetId;
+    setVoiceTranscripts((prev) => ({
+      ...prev,
+      [msgId]: { status: 'loading', visible: true },
+    }));
+    const res = await transcribeExistingVoiceMessage(msg);
+    setVoiceTranscripts((prev) => {
+      if (res.ok) {
+        const next: Record<string, VoiceTranscriptDisplay> = {
+          ...prev,
+          [msgId]: { status: 'done', text: res.text, visible: true },
+        };
+        const persisted: Record<string, string> = {};
+        for (const [k, v] of Object.entries(next)) {
+          if (v.status === 'done' && v.text) persisted[k] = v.text;
+        }
+        void saveVoiceTranscriptCache(uid, peer, persisted);
+        return next;
+      }
+      return {
+        ...prev,
+        [msgId]: { status: 'error', error: res.message, visible: true },
+      };
+    });
+  }, [user, targetId]);
+
+  const handleTranscribeVoiceMessage = useCallback((msg: ChatActionMessage) => {
+    if (!msg?.id) return;
+    const current = voiceTranscriptsRef.current[msg.id];
+    if (current?.status === 'done' && current.text) {
+      setVoiceTranscripts((prev) => ({
+        ...prev,
+        [msg.id]: { ...current, visible: !current.visible },
+      }));
+      return;
+    }
+    if (current?.status === 'loading') return;
+    void runVoiceTranscript(msg);
+  }, [runVoiceTranscript]);
+
+  const handleHideTranscript = useCallback((msgId: string) => {
+    setVoiceTranscripts((prev) => {
+      const entry = prev[msgId];
+      if (!entry) return prev;
+      if (entry.status === 'done') {
+        return { ...prev, [msgId]: { ...entry, visible: false } };
+      }
+      const next = { ...prev };
+      delete next[msgId];
+      return next;
+    });
+  }, []);
+
+  const handleCopyTranscript = useCallback(async (text: string) => {
+    if (!text) return;
+    await Clipboard.setStringAsync(text);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    showChatToast('已复制文字');
+  }, [showChatToast]);
+
   const headerTopOffset = isTabletMode ? Math.max(insets.top + 54, 68) : insets.top + 8;
 
   return (
@@ -962,6 +1134,10 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         <View style={[styles.chatArea, !customPhotoBg && { backgroundColor: effectiveBg }]}>
           <FlatList
             ref={flatListRef} data={messages} keyExtractor={(item) => item.clientKey || item.id}
+            extraData={{ isDark, playingAudioId, audioPlayback, highlightedMsgId, voiceTranscripts }}
+            onScrollToIndexFailed={({ index }) => {
+              flatListRef.current?.scrollToOffset({ offset: Math.max(0, index * 72), animated: true });
+            }}
             renderItem={({ item, index }) => {
               const itemTime = getMsgTime(item);
               const prevMsg = messages[index + 1];
@@ -1010,6 +1186,12 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
                     isGroupedWithNext={isGroupedWithNext}
                     onPressPeerAvatar={handleOpenPeerProfile}
                     showReceipt={index === 0}
+                    isHighlighted={highlightedMsgId === item.id}
+                    voiceTranscript={voiceTranscripts[item.id] ?? null}
+                    onJumpToMessage={handleJumpToMessage}
+                    onCopyTranscript={handleCopyTranscript}
+                    onHideTranscript={handleHideTranscript}
+                    onRetryTranscript={runVoiceTranscript}
                     onPreviewMedia={handleOpenMedia}
                     isPlaying={isItemPlaying}
                     audioProgress={isItemPlaying && audioPlayback?.id === item.id ? audioPlayback.progress : 0}
@@ -1056,6 +1238,8 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         sessionKey={`${currentOwnerKey}::${targetId}`}
         palette={palette}
         isChatLoaded={!isOwnerMismatch}
+        replyTarget={replyTarget}
+        onCancelReply={() => setReplyTarget(null)}
         onSendText={handleSendText}
         onStartRecord={handleStartRecordPress}
         onStopRecord={stopAndSendRecord}
@@ -1274,7 +1458,18 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
           />
         )}
       </Modal>
-      <ChatContextMenu actionMessage={actionMessage} onClose={() => setActionMessage(null)} onCopy={handleCopy} onSave={handleSaveToAlbum} onFavorite={handleFavorite} onDelete={handleDelete} onRecall={handleRecallMsg} />
+      <ChatContextMenu
+        actionMessage={actionMessage}
+        onClose={() => setActionMessage(null)}
+        onCopy={handleCopy}
+        onSave={handleSaveToAlbum}
+        onQuote={handleQuoteMessage}
+        onTranscribeVoice={handleTranscribeVoiceMessage}
+        isVoiceTranscriptVisible={Boolean(actionMessage && voiceTranscripts[actionMessage.id]?.visible && voiceTranscripts[actionMessage.id]?.status === 'done')}
+        onFavorite={handleFavorite}
+        onDelete={handleDelete}
+        onRecall={handleRecallMsg}
+      />
       <ChatCallOverlay
         visible={callState.visible}
         initialKind={callState.kind}

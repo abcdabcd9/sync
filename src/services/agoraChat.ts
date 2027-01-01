@@ -14,7 +14,7 @@ import { dismissInAppNotification } from './inAppNotificationBus';
 import { isPeerMutedSnapshot } from '../hooks/chat/useChatPrefs';
 import { enqueueOutboxOp } from './offlineOutbox';
 import type { LocalChatMessage } from '../hooks/chat/useChatMessages';
-import type { MessageSubtype, MessageType } from '../types/chat';
+import type { ChatReplyQuote, MessageSubtype, MessageType } from '../types/chat';
 
 type AgoraChatModule = typeof import('react-native-agora-chat');
 
@@ -225,6 +225,32 @@ function dispatchReadReceiptIds(peerAgoraId: string, ids: string[]): void {
   }
 }
 
+function parseReplyToJson(raw: unknown): ChatReplyQuote | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<ChatReplyQuote> | null;
+    if (!parsed || typeof parsed.msgId !== 'string' || !parsed.msgId.trim()) return null;
+    return {
+      msgId: parsed.msgId.trim().slice(0, 128),
+      senderName: typeof parsed.senderName === 'string' ? parsed.senderName.trim().slice(0, 48) : '',
+      type: typeof parsed.type === 'string' ? parsed.type.trim().slice(0, 32) : 'text',
+      preview: typeof parsed.preview === 'string' ? parsed.preview.trim().slice(0, 160) : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function serializeReplyTo(replyTo?: ChatReplyQuote | null): string | undefined {
+  if (!replyTo || !replyTo.msgId?.trim()) return undefined;
+  return JSON.stringify({
+    msgId: replyTo.msgId.trim().slice(0, 128),
+    senderName: (replyTo.senderName || '').trim().slice(0, 48),
+    type: (replyTo.type || 'text').trim().slice(0, 32),
+    preview: (replyTo.preview || '').trim().slice(0, 160),
+  });
+}
+
 /**
  * 将 Agora ChatMessage 转换为 Sync 客户端统一 LocalChatMessage
  */
@@ -249,6 +275,7 @@ export function agoraToLocalMessage(
       mediaUrl: null,
       thumbnailUrl: null,
       duration: 0,
+      replyTo: parseReplyToJson(attrs.replyToJson),
       isMe,
       isRead: Boolean(msg.hasReadAck),
       timestamp: ts,
@@ -268,6 +295,7 @@ export function agoraToLocalMessage(
       mediaUrl: params.mediaUrl || null,
       thumbnailUrl: params.thumbnailUrl || null,
       duration: params.duration ? Number(params.duration) || 0 : 0,
+      replyTo: parseReplyToJson(params.replyToJson),
       isMe,
       isRead: Boolean(msg.hasReadAck),
       timestamp: ts,
@@ -350,6 +378,7 @@ function attachConvexActivityWatcher(convexUserId: string): void {
           mediaUrl: m.mediaUrl,
           thumbnailUrl: m.thumbnailUrl,
           duration: m.duration || 0,
+          replyTo: parseReplyToJson(m.replyToJson),
           isMe: false,
           isRead: Boolean(m.isRead),
           timestamp: m.timestamp,
@@ -640,6 +669,7 @@ export interface SendAgoraPayload {
   mediaUrl?: string | null;
   thumbnailUrl?: string | null;
   duration?: number;
+  replyTo?: ChatReplyQuote | null;
 }
 
 function notifySentLocally(targetConvexUserId: string, msgId: string, payload: SendAgoraPayload): void {
@@ -651,6 +681,7 @@ function notifySentLocally(targetConvexUserId: string, msgId: string, payload: S
     mediaUrl: payload.mediaUrl ?? null,
     thumbnailUrl: payload.thumbnailUrl ?? null,
     duration: payload.duration ?? 0,
+    replyTo: payload.replyTo ?? null,
     isMe: true,
     isRead: false,
     status: 'sent',
@@ -684,6 +715,7 @@ export async function sendAgoraChatMessage(
     return { ok: false, error: 'IM 通道未连接' };
   }
 
+  const replyToJson = serializeReplyTo(payload.replyTo);
   const mirrorToConvex = async (clientMsgId: string): Promise<{ ok: boolean; msgId?: string; error?: string }> => {
     if (!convexClient?.connectionState().isWebSocketConnected) {
       return { ok: false, error: '当前处于离线状态' };
@@ -699,6 +731,7 @@ export async function sendAgoraChatMessage(
           mediaUrl: payload.mediaUrl ?? undefined,
           thumbnailUrl: payload.thumbnailUrl ?? undefined,
           duration: typeof payload.duration === 'number' ? payload.duration : undefined,
+          replyToJson,
         }),
         new Promise<never>((_, reject) =>
           setTimeout(() => reject(new Error('SEND_TIMEOUT')), 8000),
@@ -734,6 +767,9 @@ export async function sendAgoraChatMessage(
       payload.text || '',
       mod.ChatMessageChatType.PeerChat,
     );
+    if (replyToJson) {
+      msg.attributes = { ...(msg.attributes ?? {}), replyToJson };
+    }
   } else {
     const params: Record<string, string> = {
       syncType: payload.type,
@@ -742,6 +778,7 @@ export async function sendAgoraChatMessage(
       ...(payload.mediaUrl ? { mediaUrl: payload.mediaUrl } : {}),
       ...(payload.thumbnailUrl ? { thumbnailUrl: payload.thumbnailUrl } : {}),
       ...(payload.duration ? { duration: String(payload.duration) } : {}),
+      ...(replyToJson ? { replyToJson } : {}),
     };
     msg = mod.ChatMessage.createCustomMessage(
       targetAgoraId,
@@ -834,6 +871,7 @@ export async function fetchAgoraHistoryMessages(
               mediaUrl: r.mediaUrl,
               thumbnailUrl: r.thumbnailUrl,
               duration: r.duration || 0,
+              replyTo: parseReplyToJson(r.replyToJson),
               isMe: r.isMe,
               isRead: r.isRead,
               timestamp: r.timestamp,

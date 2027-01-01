@@ -1,7 +1,8 @@
 // --- START OF FILE src/context/ThemeContext.tsx ---
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, type ReactNode } from 'react';
-import { useColorScheme } from 'react-native';
+import { Appearance, Platform, useColorScheme } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { NavigationBar } from 'expo-navigation-bar';
 
 import { getPalette } from '../constants/colors';
 import { SIZES, TYPOGRAPHY } from '../constants/theme';
@@ -90,6 +91,26 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
     if (themeMode === 'light') return false;
     return systemScheme === 'dark';
   }, [themeMode, systemScheme]);
+
+  // 3.5️⃣ 同步原生系统外观（iOS UIUserInterfaceStyle / Android AppCompatDelegate & 底部导航栏按钮）：
+  //      解决系统深色模式下应用内切浅色时，Android 厂商强制深色反色或 iOS 原生玻璃/弹窗仍停留在暗色导致文字和头像丢失。
+  useEffect(() => {
+    if (!isThemeLoaded) return;
+    try {
+      if (typeof Appearance?.setColorScheme === 'function') {
+        Appearance.setColorScheme(themeMode === 'system' ? 'unspecified' : themeMode);
+      }
+    } catch {}
+  }, [themeMode, isThemeLoaded]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    try {
+      if (typeof NavigationBar?.setStyle === 'function') {
+        NavigationBar.setStyle(isDark ? 'dark' : 'light');
+      }
+    } catch {}
+  }, [isDark]);
 
   // 4️⃣ 整合调色板：colors.js 提供色值，theme.js 提供尺寸与排版
   const colors = useMemo<ThemeColors>(() => {

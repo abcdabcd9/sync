@@ -867,6 +867,7 @@ function BindPartnerContent({
 
       <FlatList
         data={loading ? [] : friends}
+        extraData={isDark}
         keyExtractor={(item) => item.id}
         showsVerticalScrollIndicator={false}
         style={styles.inner}

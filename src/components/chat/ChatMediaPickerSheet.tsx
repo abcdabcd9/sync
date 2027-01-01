@@ -1722,7 +1722,7 @@ export default function ChatMediaPickerSheet({
           ) : (
             <FlatList
               data={assets}
-              extraData={selectedIds}
+              extraData={{ selectedIds, isDark }}
               key={columns}
               numColumns={columns}
               keyExtractor={(item) => item.id}

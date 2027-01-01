@@ -2,6 +2,7 @@
 import type { ComponentRef } from 'react';
 import type { AudioRecorder } from 'expo-audio';
 import type { ThemeColors } from '../types/settings';
+import type { ChatReplyQuote } from '../types/chat';
 import React, { useState, useRef, useEffect, useCallback, forwardRef, useImperativeHandle } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, Animated, Keyboard, Platform,
@@ -251,12 +252,17 @@ const ACTION_POPOVER_ITEMS = [
   { id: 'location', label: '发送位置' },
 ] as const;
 
-export interface ChatInputHandle { closePanels: () => void }
+export interface ChatInputHandle {
+  closePanels: () => void;
+  focusInput: () => void;
+}
 
 interface ChatInputBarProps {
   sessionKey?: string;
   palette: ThemeColors;
   isChatLoaded: boolean;
+  replyTarget?: ChatReplyQuote | null;
+  onCancelReply?: () => void;
   onSendText: (text: string) => void;
   onStartRecord: () => Promise<boolean> | boolean | void;
   onStopRecord: () => void | Promise<void>;
@@ -286,6 +292,8 @@ type GestureZone = { left: number; right: number; bottom: number };
 const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   sessionKey,
   isChatLoaded,
+  replyTarget,
+  onCancelReply,
   onSendText,
   onStartRecord,
   onStopRecord,
@@ -412,6 +420,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   const activePanelRef = useRef<InputPanel>('none');
   const [bottomPaddingAnim] = useState(() => new Animated.Value(restingPadding));
   const inputRowHeightRef = useRef(44);
+  const replyBarHeightRef = useRef(0);
   const bottomOffsetRef = useRef(restingPadding);
 
   const reportBottomInset = useCallback(
@@ -419,10 +428,17 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
       if (typeof nextBottomOffset === 'number') {
         bottomOffsetRef.current = nextBottomOffset;
       }
-      onBottomInsetChange?.(inputRowHeightRef.current + bottomOffsetRef.current + 18);
+      onBottomInsetChange?.(inputRowHeightRef.current + replyBarHeightRef.current + bottomOffsetRef.current + 18);
     },
     [onBottomInsetChange],
   );
+
+  useEffect(() => {
+    if (!replyTarget && replyBarHeightRef.current !== 0) {
+      replyBarHeightRef.current = 0;
+      reportBottomInset();
+    }
+  }, [replyTarget, reportBottomInset]);
 
   useEffect(() => {
     reportBottomInset(restingPadding);
@@ -480,9 +496,21 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     }).start();
   }, [bottomPaddingAnim, restingPadding, onPanelVisibilityChange, reportBottomInset]);
 
+  const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useImperativeHandle(ref, () => ({
     closePanels: () => {
       if (activePanelRef.current !== 'none') closeAll();
+    },
+    focusInput: () => {
+      setInputMode('text');
+      activePanelRef.current = 'none';
+      setActivePanel('none');
+      if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = setTimeout(() => {
+        focusTimerRef.current = null;
+        textInputRef.current?.focus();
+      }, Platform.OS === 'ios' ? 90 : 40);
     },
   }));
 
@@ -490,7 +518,6 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     activePanelRef.current = activePanel;
   }, [activePanel]);
 
-  const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevSessionKeyRef = useRef(sessionKey);
   useEffect(() => {
     if (prevSessionKeyRef.current === sessionKey) return;
@@ -1020,6 +1047,46 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
           </View>
         )}
 
+        {/* ── 引用预览条（长按消息点「引用」后显示于输入框正上方，可随时关闭） ── */}
+        {replyTarget && !isActiveRecording && voiceStage === 'idle' ? (
+          <View
+            style={styles.replyBarWrap}
+            onLayout={(e) => {
+              const h = Math.round(e.nativeEvent.layout.height) + 6;
+              if (h !== replyBarHeightRef.current) {
+                replyBarHeightRef.current = h;
+                reportBottomInset();
+              }
+            }}
+          >
+            <GlassSurface dark={isDark} radius={14} style={[styles.replyBarPill, darkPillBorder]}>
+              <View style={[styles.replyBarAccent, { backgroundColor: accentColor }]} />
+              <View style={styles.replyBarTextCol}>
+                <Text
+                  numberOfLines={1}
+                  style={[styles.replyBarLabel, { color: chatTheme.secondaryText }]}
+                >
+                  {replyTarget.senderName
+                    ? `${replyTarget.senderName}: ${replyTarget.preview}`
+                    : replyTarget.preview}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => {
+                  haptic.light();
+                  onCancelReply?.();
+                }}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel="取消引用"
+                style={({ pressed }) => [styles.replyCloseBtn, pressed && styles.pressed]}
+              >
+                <SemanticIcon name="close" size={14} color={chatTheme.mutedText} />
+              </Pressable>
+            </GlassSurface>
+          </View>
+        ) : null}
+
         {/* ── 底部主输入栏（+ 圆形玻璃按钮 + Liquid Glass 胶囊，悬浮穿透背景） ── */}
         <View
           style={styles.inputBarRow}
@@ -1445,5 +1512,38 @@ const styles = StyleSheet.create({
   emojiVerticalGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-start' },
   emojiItemVertical: { height: 48, justifyContent: 'center', alignItems: 'center' },
   emojiText: { fontSize: 27 },
+  replyBarWrap: {
+    paddingLeft: 52,
+    paddingBottom: 6,
+  },
+  replyBarPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 7,
+    paddingHorizontal: 11,
+    gap: 8,
+  },
+  replyBarAccent: {
+    width: 3,
+    height: 18,
+    borderRadius: 1.5,
+    flexShrink: 0,
+  },
+  replyBarTextCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  replyBarLabel: {
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  replyCloseBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
 });
 // --- END OF FILE src/components/ChatInputBar.tsx ---

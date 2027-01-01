@@ -1,12 +1,12 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
-  Image,
   ScrollView,
   StyleSheet,
   Text,
   View,
   useWindowDimensions,
 } from 'react-native';
+import { Image } from 'expo-image';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import SemanticIcon from '../ui/SemanticIcon';
 import SpringGlassPressable from '../ui/SpringGlassPressable';
@@ -119,6 +119,10 @@ export default function SyncHomeView({
 
   const partnerTitle = partnerBound && partnerName ? partnerName : '我的搭子';
   const partnerSubtitle = partnerBound ? '查看聊天与互动' : '绑定你的专属搭子';
+  const [failedSelfAvatar, setFailedSelfAvatar] = useState<string | null>(null);
+  const [failedPartnerAvatar, setFailedPartnerAvatar] = useState<string | null>(null);
+  const showSelfAvatar = Boolean(selfAvatarUrl && failedSelfAvatar !== selfAvatarUrl);
+  const showPartnerAvatar = Boolean(partnerBound && partnerAvatarUrl && failedPartnerAvatar !== partnerAvatarUrl);
 
   const partnerCard = (
     <SpringGlassPressable
@@ -132,12 +136,20 @@ export default function SyncHomeView({
       <View style={styles.partnerTopRow}>
         <View style={styles.avatarPair}>
           <View style={[styles.avatarCircle, { backgroundColor: palette.avatarMe }]}>
-            {selfAvatarUrl ? (
-              <Image source={{ uri: selfAvatarUrl }} style={StyleSheet.absoluteFill} />
-            ) : selfInitial ? (
+            {selfInitial ? (
               <Text style={[styles.avatarInitial, font('500'), { color: palette.avatarText }]}>
                 {selfInitial}
               </Text>
+            ) : null}
+            {showSelfAvatar && selfAvatarUrl ? (
+              <Image
+                source={{ uri: selfAvatarUrl }}
+                style={[StyleSheet.absoluteFill, { width: '100%', height: '100%' }]}
+                contentFit="cover"
+                cachePolicy="memory-disk"
+                transition={0}
+                onError={() => setFailedSelfAvatar(selfAvatarUrl)}
+              />
             ) : null}
           </View>
           <View
@@ -147,12 +159,20 @@ export default function SyncHomeView({
               { backgroundColor: palette.avatarPartner, borderColor: palette.cardBg },
             ]}
           >
-            {partnerBound && partnerAvatarUrl ? (
-              <Image source={{ uri: partnerAvatarUrl }} style={StyleSheet.absoluteFill} />
-            ) : partnerBound && partnerInitial ? (
+            {partnerBound && partnerInitial ? (
               <Text style={[styles.avatarInitial, font('500'), { color: palette.avatarText }]}>
                 {partnerInitial}
               </Text>
+            ) : null}
+            {showPartnerAvatar && partnerAvatarUrl ? (
+              <Image
+                source={{ uri: partnerAvatarUrl }}
+                style={[StyleSheet.absoluteFill, { width: '100%', height: '100%' }]}
+                contentFit="cover"
+                cachePolicy="memory-disk"
+                transition={0}
+                onError={() => setFailedPartnerAvatar(partnerAvatarUrl)}
+              />
             ) : null}
           </View>
         </View>

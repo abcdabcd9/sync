@@ -273,6 +273,7 @@ export default defineSchema({
     mediaUrl: v.optional(v.string()),
     thumbnailUrl: v.optional(v.string()),
     duration: v.optional(v.number()),
+    replyToJson: v.optional(v.string()),
     isRead: v.boolean(),
     isRecalled: v.optional(v.boolean()),
     deletedFor: v.optional(v.array(v.id("users"))),

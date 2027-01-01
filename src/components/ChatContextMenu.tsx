@@ -28,6 +28,9 @@ interface ChatContextMenuProps {
   onClose: () => void;
   onCopy: (text: string | null | undefined) => void;
   onSave: (url: string | null | undefined, msg?: ChatActionMessage | null) => void;
+  onQuote?: (msg: ChatActionMessage) => void;
+  onTranscribeVoice?: (msg: ChatActionMessage) => void;
+  isVoiceTranscriptVisible?: boolean;
   onFavorite: () => void;
   onDelete: (id: string) => void;
   onRecall: (id: string) => void;
@@ -43,6 +46,9 @@ export default function ChatContextMenu({
   onClose,
   onCopy,
   onSave,
+  onQuote,
+  onTranscribeVoice,
+  isVoiceTranscriptVisible = false,
   onFavorite,
   onDelete,
   onRecall,
@@ -133,8 +139,18 @@ export default function ChatContextMenu({
 
   const { pageX, pageY, width, height } = target.layout;
   const openedAt = target.openedAt ?? 0;
+  const isAudioMsg = target.type === 'audio' || target.subtype === 'SYNC_AUDIO';
   const isSaveable = target.type === 'image' || target.type === 'video';
   const isCopyable = target.type === 'text' && Boolean(target.text && target.text.trim());
+  const isQuotable =
+    Boolean(onQuote) &&
+    target.type !== 'action' &&
+    target.type !== 'system' &&
+    target.subtype !== 'SYNC_SYSTEM' &&
+    target.subtype !== 'SYNC_PARTNER_ACCEPTED' &&
+    target.subtype !== 'SYNC_PARTNER_REJECTED' &&
+    target.subtype !== 'SYNC_PARTNER_UNBOUND';
+  const isTranscribable = Boolean(onTranscribeVoice) && isAudioMsg;
   const isRecallable =
     target.isMe &&
     target.type !== 'action' &&
@@ -144,7 +160,14 @@ export default function ChatContextMenu({
     openedAt > 0 &&
     openedAt - target.timestamp <= 2 * 60 * 1000;
 
-  const itemCount = (isCopyable ? 1 : 0) + (isSaveable ? 1 : 0) + 1 + (isRecallable ? 1 : 0) + 1;
+  const itemCount =
+    (isCopyable ? 1 : 0) +
+    (isSaveable ? 1 : 0) +
+    (isTranscribable ? 1 : 0) +
+    (isQuotable ? 1 : 0) +
+    1 +
+    (isRecallable ? 1 : 0) +
+    1;
   const menuWidth = 192;
   const menuHeight = itemCount * 48 + 10;
 
@@ -212,6 +235,48 @@ export default function ChatContextMenu({
                   保存
                 </Text>
                 <SemanticIcon name="download" size={18} color={palette.primaryText} />
+              </Pressable>
+            ) : null}
+
+            {isTranscribable ? (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.row,
+                  { borderBottomColor: palette.divider },
+                  pressed && styles.pressed,
+                ]}
+                onPress={() => {
+                  const snap = target;
+                  handleClose(() => onTranscribeVoice?.(snap));
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={isVoiceTranscriptVisible ? '收起文字' : '转文字'}
+              >
+                <Text style={[styles.rowLabel, font('500'), { color: palette.primaryText }]}>
+                  {isVoiceTranscriptVisible ? '收起文字' : '转文字'}
+                </Text>
+                <SemanticIcon name="danmakuOff" size={18} color={palette.primaryText} />
+              </Pressable>
+            ) : null}
+
+            {isQuotable ? (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.row,
+                  { borderBottomColor: palette.divider },
+                  pressed && styles.pressed,
+                ]}
+                onPress={() => {
+                  const snap = target;
+                  handleClose(() => onQuote?.(snap));
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="引用"
+              >
+                <Text style={[styles.rowLabel, font('500'), { color: palette.primaryText }]}>
+                  引用
+                </Text>
+                <SemanticIcon name="chatBubbles" size={18} color={palette.primaryText} />
               </Pressable>
             ) : null}
 

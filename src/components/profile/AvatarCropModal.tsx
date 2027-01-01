@@ -458,6 +458,7 @@ export default function AvatarCropModal({
             ) : (
               <FlatList
                 data={assets}
+                extraData={{ selectedId: selectedAsset?.id ?? null, isDark }}
                 key={columns}
                 numColumns={columns}
                 keyExtractor={(item) => item.id}

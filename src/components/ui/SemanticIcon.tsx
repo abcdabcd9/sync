@@ -16,7 +16,7 @@ export default function SemanticIcon({ name, size, color, weight = '500' }: {
     <View pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants"
       style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
       {Platform.OS === 'ios' && unavailable !== definition.ios ? (
-        <Image source={definition.ios} contentFit="contain" tintColor={color}
+        <Image key={`${definition.ios}:${color}`} source={definition.ios} contentFit="contain" tintColor={color}
           onError={() => setUnavailable(definition.ios)}
           style={{ width: size, height: size, fontSize: size * 0.88, fontWeight: weight }} />
       ) : <Ionicons name={definition.android} color={color} size={size * 0.9} />}
