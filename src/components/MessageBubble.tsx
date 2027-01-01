@@ -461,7 +461,7 @@ export default React.memo(function MessageBubble({
     const inviteCardSubtitle = isCinemaEnded
       ? '本次同步放映已结束'
       : inviteEpisode
-        ? `${inviteEpisode} · 邀请你同步观影`
+        ? `${inviteEpisode} 邀请你同步观影`
         : '邀请你同步观影';
 
     return (
