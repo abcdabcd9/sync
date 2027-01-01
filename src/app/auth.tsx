@@ -52,7 +52,7 @@ const mapAuthError = (error: AuthErrorLike | null, isLoginMode: boolean) => {
     if (msg && /[\u4e00-\u9fa5]/.test(msg) && msg.length <= 60) {
       return msg;
     }
-    return '密码强度不足，请设置至少 10 位包含字母与数字的密码';
+    return '密码强度不足，请设置至少 8 位包含字母与数字的密码';
   }
   if (code === 'over_email_send_rate_limit' || raw.includes('rate limit') || raw.includes('rate_limited')) {
     return '操作过于频繁，请稍后再试';
@@ -151,11 +151,11 @@ export default function AuthScreen() {
     ]).start();
   };
 
-  // 🔒 密码强度校验（与 @convex-dev/auth 服务端 DEFAULT_MIN_PASSWORD_LENGTH = 10 严格一致）
+  // 🔒 密码强度校验（与服务端 convex/auth.ts MIN_PASSWORD_LEN = 8 严格一致）
   const validatePassword = (pwd: string) => {
     if (!pwd) return '请输入密码';
     if (/^\s|\s$/.test(pwd)) return '密码首尾不能包含空格';
-    if ([...pwd].length < 10) return '密码至少需要 10 位字符';
+    if ([...pwd].length < 8) return '密码至少需要 8 位字符';
     if (!/[a-zA-Z]/.test(pwd)) return '密码需包含至少一个字母';
     if (!/\d/.test(pwd)) return '密码需包含至少一个数字';
     return null;
@@ -440,7 +440,7 @@ export default function AuthScreen() {
                 </Text>
                 <TextInput
                   style={[styles.fieldInput, font('400'), { color: primaryText }]}
-                  placeholder={isRegister ? '请设置密码（至少 10 位）' : '请填写 Sync 密码'}
+                  placeholder={isRegister ? '请设置密码（至少 8 位）' : '请填写 Sync 密码'}
                   placeholderTextColor={mutedText}
                   secureTextEntry
                   value={password}

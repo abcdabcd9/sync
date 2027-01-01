@@ -57,6 +57,11 @@ export default function ProfileScreen() {
   } | null>(null);
 
   const partnerId = liveMe?.partnerId ?? health?.partnerId ?? profile?.bound_partner_id ?? null;
+  const partnerProfiles = useQuery(
+    api.users.getProfilesByIds,
+    user && partnerId ? { ids: [partnerId as Id<'users'>] } : 'skip',
+  );
+  const livePartner = partnerProfiles?.[0] ?? null;
 
   const refreshFriendsCount = useCallback(async () => {
     const uid = user?.id;
@@ -159,9 +164,11 @@ export default function ProfileScreen() {
   }, [user?.id, partnerId, ownerKey]);
 
   const resolvedPartnerName =
-    partnerInfo && partnerInfo.ownerKey === ownerKey && partnerInfo.partnerId === partnerId
+    (livePartner?.nickname || livePartner?.username || '').trim() ||
+    (partnerInfo && partnerInfo.ownerKey === ownerKey && partnerInfo.partnerId === partnerId
       ? partnerInfo.name
-      : profile?.bound_partner_nickname || null;
+      : profile?.bound_partner_nickname || null);
+  const resolvedPartnerAvatarUrl = livePartner?.avatarUrl ?? null;
 
   const friendsCount = Array.isArray(liveFriends)
     ? liveFriends.length
@@ -261,6 +268,7 @@ export default function ProfileScreen() {
         favoritesCount={isSignedIn ? favoritesCount : 0}
         partnerBound={partnerBound}
         partnerName={resolvedPartnerName}
+        partnerAvatarUrl={partnerBound ? resolvedPartnerAvatarUrl : null}
         partnerSubtitle={partnerSubtitle}
         onEditProfile={handleEditProfile}
         onEditCover={handleEditCover}

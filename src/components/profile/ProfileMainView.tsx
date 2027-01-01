@@ -37,6 +37,7 @@ export interface ProfileMainViewProps {
   favoritesCount: number;
   partnerBound: boolean;
   partnerName: string | null;
+  partnerAvatarUrl?: string | null;
   partnerSubtitle: string;
   onEditProfile: () => void;
   onEditCover?: () => void;
@@ -70,6 +71,7 @@ export default function ProfileMainView({
   favoritesCount,
   partnerBound,
   partnerName,
+  partnerAvatarUrl,
   partnerSubtitle,
   onEditProfile,
   onEditCover,
@@ -259,21 +261,46 @@ export default function ProfileMainView({
         contentStyle={[styles.partnerCard, { backgroundColor: palette.cardBg }]}
       >
         <View style={styles.partnerAvatars}>
-          <View style={[styles.partnerDot, { backgroundColor: palette.partnerMeBg }]}>
-            <Text style={[styles.partnerDotText, font('500'), { color: palette.partnerMeText }]}>
-              我
-            </Text>
+          <View
+            style={[
+              styles.partnerDot,
+              { backgroundColor: palette.partnerMeBg, borderColor: palette.cardBg },
+            ]}
+          >
+            {isSignedIn && avatarUrl ? (
+              <Image
+                source={{ uri: avatarUrl }}
+                style={StyleSheet.absoluteFill}
+                contentFit="cover"
+                cachePolicy="memory-disk"
+                transition={0}
+              />
+            ) : (
+              <Text style={[styles.partnerDotText, font('500'), { color: palette.partnerMeText }]}>
+                我
+              </Text>
+            )}
           </View>
           <View
             style={[
               styles.partnerDot,
               styles.partnerDotSecond,
-              { backgroundColor: palette.partnerOtherBg },
+              { backgroundColor: palette.partnerOtherBg, borderColor: palette.cardBg },
             ]}
           >
-            <Text style={[styles.partnerDotText, font('500'), { color: palette.partnerOtherText }]}>
-              {partnerChar}
-            </Text>
+            {partnerBound && partnerAvatarUrl ? (
+              <Image
+                source={{ uri: partnerAvatarUrl }}
+                style={StyleSheet.absoluteFill}
+                contentFit="cover"
+                cachePolicy="memory-disk"
+                transition={0}
+              />
+            ) : (
+              <Text style={[styles.partnerDotText, font('500'), { color: palette.partnerOtherText }]}>
+                {partnerChar}
+              </Text>
+            )}
           </View>
         </View>
         <View style={styles.partnerMeta}>
@@ -597,6 +624,8 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
+    overflow: 'hidden',
+    borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
   },

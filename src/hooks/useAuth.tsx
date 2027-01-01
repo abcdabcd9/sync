@@ -51,7 +51,7 @@ function mapConvexUserError(code: string, minimumLength?: number): AuthErrorLike
     case 'USERNAME_TAKEN':
       return { code: 'user_already_exists', message: '该邮箱已被注册，请直接登录' };
     case 'PASSWORD_TOO_SHORT': {
-      const minLen = typeof minimumLength === 'number' && minimumLength > 0 ? minimumLength : 10;
+      const minLen = typeof minimumLength === 'number' && minimumLength > 0 ? minimumLength : 8;
       return { code: 'weak_password', message: `密码至少需要 ${minLen} 位字符` };
     }
     case 'PASSWORD_TOO_COMMON':
