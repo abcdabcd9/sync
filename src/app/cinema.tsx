@@ -450,11 +450,13 @@ export default function CinemaScreen() {
         wasPlayingRef.current = true;
         userPausedRef.current = false;
       } else if (
+        AppState.currentState === 'active' &&
         !isScrubbing.current &&
         lastStatusRef.current !== 'loading' &&
         !(IS_IOS && isIOSRateTransitionActive(player))
       ) {
-        // 外部入口（如悬浮窗暂停、系统控制中心）暂停播放时同步标记，防止后续缓冲就绪自动起播
+        // 仅在前台时将外部入口（如悬浮窗暂停、系统控制中心）暂停记为用户主动暂停，
+        // 避免后台系统挂起音频/画面表面时误把 userPausedRef 置 true 导致回前台拒绝自动续播
         wasPlayingRef.current = false;
         userPausedRef.current = true;
       }

@@ -435,60 +435,86 @@ export function HealthProvider({ children }: HealthProviderProps) {
     //    该 effect 依赖 [user, ...]，身份切换会重建监听器；旧监听器在 remove 前
     //    仍可能收到事件并执行在途 RPC 回调，因此每个异步边界都要用此快照校验。
     const listenerOrigin = originSnapshot;
+    let fgDeferredTimer: ReturnType<typeof setTimeout> | null = null;
+    let fgRafId: number | null = null;
+    const cancelFgDeferred = () => {
+      if (fgRafId !== null) {
+        cancelAnimationFrame(fgRafId);
+        fgRafId = null;
+      }
+      if (fgDeferredTimer) {
+        clearTimeout(fgDeferredTimer);
+        fgDeferredTimer = null;
+      }
+    };
 
     const subscription = AppState.addEventListener('change', nextAppState => {
       if (nextAppState === 'active') {
         // 🛡️ Round 4A / CR4-02：事件到达时先校验来源身份（同步路径）。
         if (!isIdentityCurrent(listenerOrigin)) return;
 
-        // 切回前台先静默补传离线期间的待同步记录
-        void flushNow();
+        // 延后到回前台首屏渲染与转场动画完成后再做健康数据对账，避免与观影解码/界面恢复抢占主线程
+        cancelFgDeferred();
+        fgRafId = requestAnimationFrame(() => {
+          fgRafId = null;
+          fgDeferredTimer = setTimeout(() => {
+            fgDeferredTimer = null;
+            if (AppState.currentState !== 'active' || !isIdentityCurrent(listenerOrigin)) return;
 
-        // App 切回前台时，会顺带执行 loadAllData 里的最新一次对表校准！
-        const currentDayStr = getDateStr();
-        if (lastActiveDate && lastActiveDate !== currentDayStr) {
-          loadAllDataRef.current();
-        } else if (user && convexClient && convexClient.connectionState().isWebSocketConnected) {
-          let timer: ReturnType<typeof setTimeout> | null = null;
-          Promise.race([
-            convexClient.query(api.users.getMe, {}),
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new Error('fg-me-timeout')), 6000);
-            }),
-          ])
-            .then((me) => {
-              if (!isIdentityCurrent(listenerOrigin)) return;
-              if (me && me.id !== listenerOrigin.userId) return;
-              const pId = me?.partnerId ?? null;
-              if (pId) {
-                if (pId !== partnerId) bindPartner(pId);
-                fetchPartnerRecord(pId, getDateStr())
-                  .then((rec) => {
-                    if (!isIdentityCurrent(listenerOrigin)) return;
-                    if (rec) applyPartnerRecord(rec);
-                  })
-                  .catch(() => {});
-              } else if (partnerId) {
-                clearPartner(partnerId);
-                setProfile(prev => {
-                  if (!prev || !prev.bound_partner_id) return prev;
-                  const next = { ...prev, bound_partner_id: null };
-                  writeProfileCache(next);
-                  return next;
+            // 切回前台静默补传离线期间的待同步记录
+            void flushNow();
+
+            // App 切回前台时，仅在跨日时执行全量 loadAllData 校准，同日只做轻量伴侣状态刷新
+            const currentDayStr = getDateStr();
+            if (lastActiveDate && lastActiveDate !== currentDayStr) {
+              loadAllDataRef.current();
+            } else if (user && convexClient && convexClient.connectionState().isWebSocketConnected) {
+              let timer: ReturnType<typeof setTimeout> | null = null;
+              Promise.race([
+                convexClient.query(api.users.getMe, {}),
+                new Promise<never>((_, reject) => {
+                  timer = setTimeout(() => reject(new Error('fg-me-timeout')), 6000);
+                }),
+              ])
+                .then((me) => {
+                  if (!isIdentityCurrent(listenerOrigin)) return;
+                  if (me && me.id !== listenerOrigin.userId) return;
+                  const pId = me?.partnerId ?? null;
+                  if (pId) {
+                    if (pId !== partnerId) bindPartner(pId);
+                    fetchPartnerRecord(pId, getDateStr())
+                      .then((rec) => {
+                        if (!isIdentityCurrent(listenerOrigin)) return;
+                        if (rec) applyPartnerRecord(rec);
+                      })
+                      .catch(() => {});
+                  } else if (partnerId) {
+                    clearPartner(partnerId);
+                    setProfile(prev => {
+                      if (!prev || !prev.bound_partner_id) return prev;
+                      const next = { ...prev, bound_partner_id: null };
+                      writeProfileCache(next);
+                      return next;
+                    });
+                  }
+                })
+                .catch(() => {})
+                .finally(() => {
+                  if (timer) clearTimeout(timer);
                 });
-              }
-            })
-            .catch(() => {})
-            .finally(() => {
-              if (timer) clearTimeout(timer);
-            });
-        }
+            }
+          }, 420);
+        });
       } else if (nextAppState === 'background' || nextAppState === 'inactive') {
+        cancelFgDeferred();
         // 🚨 进入后台前，强制提交还在防抖队列里的数据，防止丢失
         flushNow();
       }
     });
-    return () => subscription.remove();
+    return () => {
+      cancelFgDeferred();
+      subscription.remove();
+    };
   }, [
     lastActiveDate, getDateStr, flushNow, user, partnerId,
     bindPartner, clearPartner, fetchPartnerRecord, applyPartnerRecord,

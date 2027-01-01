@@ -565,20 +565,31 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     return () => stopPolling();
   }, [player, currentUrl, startPolling, stopPolling]);
 
-  // 2️⃣ 监听前后台切换：
-  //    - 后台保留进度与播放意图快照；
-  //    - 回前台优先直接续播（readyToPlay / 本地视频秒播，不做无谓 replaceAsync）；
-  //    - 延迟 900ms 复检错误态，避开与 iOS 原生 VideoManager.onAppForegrounded() 的双重重载竞争；
-  //    - 若回前台后因后台断连卡在 loading 超 4.5s，先轻推续播，仍卡住再重建源。
+  // 2️⃣ 监听前后台切换（强后台留存 & 毫秒级回前台续播）：
+  //    - 仅在从 active 切走的首帧锁存进度与播放意图，防止 iOS/Android 依次派发 inactive → background
+  //      时第二帧把 wasPlaying 误覆写为 false；
+  //    - 回前台优先零重载秒播（readyToPlay / 本地视频立刻 play()）；同时为长后台（≥15s）挂载
+  //      2.2s 进度推进探针：若底层 TCP 已假活/MediaCodec 表面被回收，2.2s 内自动无感重建源，不再干等 16s；
+  //    - 补齐 idle 态（系统回收播放器资源）瞬时恢复，压缩 error（300ms）与长后台 loading（1.0s 轻推 / 2.6s 重建）恢复窗口；
+  //    - replaceAsync 完成后附带一次性 readyToPlay 断点校验，杜绝 HLS 播放列表未解析完导致 seek 归零。
   const foregroundRecoveryRef = useRef<{ lastAt: number; inFlight: boolean }>({ lastAt: 0, inFlight: false });
+  const recoverySeekSubRef = useRef<{ remove: () => void } | null>(null);
+  const clearRecoverySeekSub = useCallback(() => {
+    try {
+      recoverySeekSubRef.current?.remove();
+    } catch {}
+    recoverySeekSubRef.current = null;
+  }, []);
+
   const recoverCurrentSource = useCallback((resumeTimeOverride?: number, shouldPlayOverride?: boolean) => {
     const url = currentUrlRef.current;
     if (!player || !url) return;
     const now = Date.now();
     const guard = foregroundRecoveryRef.current;
-    if (guard.inFlight || now - guard.lastAt < 3000) return;
+    if (guard.inFlight || now - guard.lastAt < 2200) return;
     guard.inFlight = true;
     guard.lastAt = now;
+    clearRecoverySeekSub();
     const rawTime = typeof resumeTimeOverride === 'number' && isFinite(resumeTimeOverride) && resumeTimeOverride > 0
       ? resumeTimeOverride
       : (player.currentTime > 0 ? player.currentTime : lastGoodTimeRef.current);
@@ -592,8 +603,37 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         if (localLoadRef.current.generation !== generation || currentUrlRef.current !== url) return;
         if (resumeTime > 0) {
           setPlayerCurrentTime(player, resumeTime);
+          // 兼容 HLS 首帧清单尚未解析完时 seek 被原生忽略的情况：readyToPlay 到达时补齐一次精准断点定位
+          if (player.status !== 'readyToPlay' && typeof player.addListener === 'function') {
+            let settled = false;
+            const sub = player.addListener('statusChange', ({ status }) => {
+              if (settled) return;
+              if (localLoadRef.current.generation !== generation || currentUrlRef.current !== url) {
+                settled = true;
+                clearRecoverySeekSub();
+                return;
+              }
+              if (status === 'readyToPlay') {
+                settled = true;
+                clearRecoverySeekSub();
+                try {
+                  if (resumeTime > 3 && (!Number.isFinite(player.currentTime) || Math.abs(player.currentTime - resumeTime) > 3)) {
+                    setPlayerCurrentTime(player, resumeTime);
+                  }
+                  if (wasPlaying && !manualPauseRef.current && !player.playing) {
+                    player.play();
+                    setIsPlaying(true);
+                  }
+                } catch {}
+              } else if (status === 'error') {
+                settled = true;
+                clearRecoverySeekSub();
+              }
+            });
+            recoverySeekSubRef.current = sub;
+          }
         }
-        if (wasPlaying) {
+        if (wasPlaying && !manualPauseRef.current) {
           player.play();
           setIsPlaying(true);
         }
@@ -603,11 +643,13 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         guard.inFlight = false;
       }
     })();
-  }, [player]);
+  }, [player, clearRecoverySeekSub]);
 
   useEffect(() => {
     recoverCurrentSourceRef.current = recoverCurrentSource;
   }, [recoverCurrentSource]);
+
+  useEffect(() => () => clearRecoverySeekSub(), [clearRecoverySeekSub]);
 
   const retryPlayback = useCallback(() => {
     foregroundRecoveryRef.current.lastAt = 0;
@@ -621,6 +663,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   }, []);
 
   const backgroundSnapshotRef = useRef<{ url: string | null; time: number; wasPlaying: boolean; at: number } | null>(null);
+  const prevAppStateRef = useRef(AppState.currentState);
   const foregroundTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const clearForegroundTimers = useCallback(() => {
     foregroundTimersRef.current.forEach((t) => clearTimeout(t));
@@ -629,78 +672,142 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
+      const prevState = prevAppStateRef.current;
+      prevAppStateRef.current = nextState;
       clearForegroundTimers();
+
       if (nextState === 'active') {
         startPolling();
-        // 🔄 P2.3：回前台时若房间 Realtime 处于断线态，触发一次安全重连并标记重连后拉取权威进度
-        if (cinemaRoomIdRef.current && partnerStatusRef.current.includes('已断开')) {
-          needsPullAfterReconnectRef.current = true;
-          setSyncReconnectSignal((n) => n + 1);
+        const snap = backgroundSnapshotRef.current;
+        const bgDurationMs = snap ? Math.max(0, Date.now() - snap.at) : 0;
+
+        // 🔄 回前台时若房间处于断线态，或后台驻留超过 20s，静默续签一次房间在线状态（绝不退房、不打断播放）；
+        //    仅在真实断线态才标记 needsPullAfterReconnectRef，避免独享观影后伙伴首次加入时被误拉回旧进度
+        if (cinemaRoomIdRef.current) {
+          const isRoomDisconnected = partnerStatusRef.current.includes('已断开');
+          if (isRoomDisconnected) {
+            needsPullAfterReconnectRef.current = true;
+            setSyncReconnectSignal((n) => n + 1);
+          } else if (bgDurationMs >= 20_000) {
+            setSyncReconnectSignal((n) => n + 1);
+          }
         }
+
         const url = currentUrlRef.current;
         if (!player || !url) return;
-        const snap = backgroundSnapshotRef.current;
         const resumeTime = snap && snap.url === url && snap.time > 0
           ? snap.time
           : (player.currentTime > 0 ? player.currentTime : lastGoodTimeRef.current);
         const shouldResume = snap && snap.url === url ? snap.wasPlaying : lastPlayingState.current;
+        const currentStatus = player.status;
 
-        // 快速路径：本地文件或缓冲仍就绪 → 立即恢复播放，零重载
-        if (player.status === 'readyToPlay') {
-          if (shouldResume && !player.playing) {
+        // ① 快速路径：本地文件或远程缓冲仍就绪 → 立即恢复播放，零重载
+        if (currentStatus === 'readyToPlay') {
+          const probeStartPos =
+            typeof player.currentTime === 'number' && Number.isFinite(player.currentTime)
+              ? player.currentTime
+              : resumeTime;
+          if (shouldResume && !manualPauseRef.current && !player.playing) {
             try {
               player.play();
               setIsPlaying(true);
             } catch {}
+          }
+          // 长后台（≥15s）远程流挂载 2.2s 进度推进探针：正常秒播时零干扰；若底层 TCP 已假活/表面脱离，2.2s 内秒重建
+          if (!isLocalMediaRef.current && shouldResume && !manualPauseRef.current && bgDurationMs >= 15_000) {
+            const tProbe = setTimeout(() => {
+              if (AppState.currentState !== 'active' || currentUrlRef.current !== url || manualPauseRef.current) return;
+              const posNow =
+                typeof player.currentTime === 'number' && Number.isFinite(player.currentTime)
+                  ? player.currentTime
+                  : probeStartPos;
+              const stalledOnResume =
+                player.status === 'error' ||
+                player.status === 'idle' ||
+                (player.status === 'loading' && Math.abs(posNow - probeStartPos) < 0.15) ||
+                (!player.playing && Math.abs(posNow - probeStartPos) < 0.15);
+              if (stalledOnResume) {
+                recoverCurrentSource(Math.max(resumeTime, posNow), true);
+              }
+            }, 2200);
+            foregroundTimersRef.current.push(tProbe);
           }
           return;
         }
 
-        // 延迟 900ms 复检 error：给 iOS 原生 reloadIfFailed 先完成机会，避免双重 replaceAsync
+        // ② 播放器因长后台被系统重置回 idle：立刻无感重建并跳回原进度
+        if (currentStatus === 'idle') {
+          const tIdle = setTimeout(() => {
+            if (AppState.currentState !== 'active' || currentUrlRef.current !== url) return;
+            if (player.status === 'idle' || player.status === 'error') {
+              recoverCurrentSource(resumeTime, shouldResume);
+            } else if (player.status === 'readyToPlay' && shouldResume && !manualPauseRef.current && !player.playing) {
+              try {
+                player.play();
+                setIsPlaying(true);
+              } catch {}
+            }
+          }, 150);
+          foregroundTimersRef.current.push(tIdle);
+          return;
+        }
+
+        // ③ 错误态：延迟 300ms 复检（避开 iOS 原生瞬态 reloadIfFailed），仍为 error 立即重建
         const tError = setTimeout(() => {
           if (AppState.currentState !== 'active' || currentUrlRef.current !== url) return;
-          if (player.status === 'error') {
+          if (player.status === 'error' || player.status === 'idle') {
             recoverCurrentSource(resumeTime, shouldResume);
-          } else if (player.status === 'readyToPlay' && shouldResume && !player.playing) {
+          } else if (player.status === 'readyToPlay' && shouldResume && !manualPauseRef.current && !player.playing) {
             try {
               player.play();
               setIsPlaying(true);
             } catch {}
           }
-        }, 900);
+        }, 300);
         foregroundTimersRef.current.push(tError);
 
-        // 远程流后台断连卡在 loading：4.5s 轻推一次，9.5s 仍卡住则单次重建连接
+        // ④ 远程流回前台卡在 loading：长后台（≥45s）TCP 大概率已断开，1.0s 轻推、2.6s 立即重建（大幅缩短旧版 9.5s 干等）
         if (!isLocalMediaRef.current) {
+          const nudgeDelayMs = bgDurationMs >= 45_000 ? 1000 : 1800;
+          const rebuildDelayMs = bgDurationMs >= 45_000 ? 2600 : 4200;
           const tNudge = setTimeout(() => {
             if (AppState.currentState !== 'active' || currentUrlRef.current !== url) return;
             if (player.status === 'loading') {
               try {
                 if (resumeTime > 0) setPlayerCurrentTime(player, resumeTime);
-                if (shouldResume) {
+                if (shouldResume && !manualPauseRef.current) {
                   player.play();
                   setIsPlaying(true);
                 }
               } catch {}
             }
-          }, 4500);
+          }, nudgeDelayMs);
           const tRebuild = setTimeout(() => {
             if (AppState.currentState !== 'active' || currentUrlRef.current !== url) return;
-            if (player.status === 'loading' || player.status === 'error') {
+            if (player.status === 'loading' || player.status === 'error' || player.status === 'idle') {
               recoverCurrentSource(resumeTime, shouldResume);
             }
-          }, 9500);
+          }, rebuildDelayMs);
           foregroundTimersRef.current.push(tNudge, tRebuild);
         }
       } else {
         // 'background' | 'inactive'（iOS 切屏/来电/下拉通知中心）
+        // 仅在刚离开 active（或尚无快照/换片源）时记录快照，避免 inactive → background 二次触发覆盖 wasPlaying
         if (player && currentUrlRef.current) {
+          const existing = backgroundSnapshotRef.current;
+          const isSecondBgEvent =
+            prevState !== 'active' &&
+            existing !== null &&
+            existing.url === currentUrlRef.current;
           const curTime = player.currentTime > 0 ? player.currentTime : lastGoodTimeRef.current;
+          const safeTime = isFinite(curTime) && curTime > 0 ? curTime : (existing?.time ?? 0);
           backgroundSnapshotRef.current = {
             url: currentUrlRef.current,
-            time: isFinite(curTime) ? curTime : 0,
-            wasPlaying: manualPauseRef.current ? false : (player.playing || lastPlayingState.current),
-            at: Date.now(),
+            time: safeTime,
+            wasPlaying: isSecondBgEvent
+              ? existing.wasPlaying
+              : (manualPauseRef.current ? false : (player.playing || lastPlayingState.current)),
+            at: isSecondBgEvent ? existing.at : Date.now(),
           };
         }
         if (Platform.OS === 'ios' && player) cancelIOSRateTransition(player);
@@ -1178,6 +1285,8 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     if (prevOwnerKeyRef.current === ownerKey) return;
     prevOwnerKeyRef.current = ownerKey;
     // 本地强制清理（不等待 RPC）
+    clearRecoverySeekSub();
+    clearForegroundTimers();
     const closed: LocalLoad = { generation: localLoadRef.current.generation + 1, status: 'idle', url: null };
     publishLocalLoad(closed);
     currentUrlRef.current = null;
@@ -1223,7 +1332,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     stallStateRef.current.lastPos = -1;
     lastPartnerBroadcastRef.current = null;
     handledRemoteCommandRef.current = null;
-  }, [ownerKey, player, publishLocalLoad]);
+  }, [ownerKey, player, publishLocalLoad, clearRecoverySeekSub, clearForegroundTimers]);
 
   const togglePlay = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);

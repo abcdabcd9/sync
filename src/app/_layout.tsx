@@ -21,6 +21,7 @@ import {
   convexClient,
   convexSecureStorage,
   isConvexConfigured,
+  nudgeConvexOnForeground,
 } from '../services/convex';
 import { isRtcCallActive } from '../services/agoraRtc';
 import { flushOutboxNow } from '../services/offlineOutbox';
@@ -236,41 +237,82 @@ function MultiAccountBridge() {
 
 /**
  * 全局断网重连 & 前后台切换静默同步桥：
- * - Convex WebSocket 重连或 App 回到前台时，后台静默回放离线队列、补传健康 V2 快照、重签离线失败的媒体 URL，
- *   并广播 `SYNC_NETWORK_RECONNECTED` 通知聊天室静默补发离线消息——全程零弹窗、零闪回、不打断当前页面。
+ * - 回前台首帧仅轻量唤醒可能处于长退避中的 Convex WebSocket（零主线程阻塞）；
+ * - 其余后台补传/重连统一延后至转场动画与首屏渲染完成后分批执行，并在 2.5s 窗口内合并
+ *   `AppState active` 与 `WebSocket reconnected` 双事件，彻底消除切回前台瞬间的卡顿与惊群效应。
  */
 function OfflineSyncBridge() {
   const { user } = useAuth()!;
   const conn = useConvexConnectionState();
   const prevConnectedRef = React.useRef<boolean>(false);
+  const lastBackgroundAtRef = React.useRef<number | null>(null);
+  const lastSyncBurstAtRef = React.useRef<number>(0);
+  const deferredTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rafRef = React.useRef<number | null>(null);
+
+  const cancelDeferredSync = React.useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (deferredTimerRef.current) {
+      clearTimeout(deferredTimerRef.current);
+      deferredTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleDeferredSyncBurst = React.useCallback((uid: string) => {
+    const now = Date.now();
+    if (now - lastSyncBurstAtRef.current < 2500) return;
+    lastSyncBurstAtRef.current = now;
+
+    cancelDeferredSync();
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      deferredTimerRef.current = setTimeout(() => {
+        deferredTimerRef.current = null;
+        if (AppState.currentState !== 'active') return;
+        void flushOutboxNow(uid);
+        void reconnectAgoraChatIfNeeded(uid);
+        retryHealthV2PendingSync();
+        triggerSignedUrlRetry();
+        DeviceEventEmitter.emit('SYNC_NETWORK_RECONNECTED');
+      }, 320);
+    });
+  }, [cancelDeferredSync]);
+
+  useEffect(() => () => cancelDeferredSync(), [cancelDeferredSync]);
 
   useEffect(() => {
     const isNowConnected = Boolean(conn.isWebSocketConnected);
     if (isNowConnected && !prevConnectedRef.current && user?.id) {
-      void flushOutboxNow(user.id);
-      void reconnectAgoraChatIfNeeded(user.id);
-      retryHealthV2PendingSync();
-      triggerSignedUrlRetry();
-      DeviceEventEmitter.emit('SYNC_NETWORK_RECONNECTED');
+      scheduleDeferredSyncBurst(user.id);
     }
     prevConnectedRef.current = isNowConnected;
-  }, [conn.isWebSocketConnected, user?.id]);
+  }, [conn.isWebSocketConnected, user?.id, scheduleDeferredSyncBurst]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
       if (!user?.id) return;
       if (state === 'active') {
-        void flushOutboxNow(user.id);
-        void reconnectAgoraChatIfNeeded(user.id);
-        retryHealthV2PendingSync();
-        triggerSignedUrlRetry();
-        DeviceEventEmitter.emit('SYNC_NETWORK_RECONNECTED');
+        const bgDurationMs =
+          lastBackgroundAtRef.current !== null
+            ? Math.max(0, Date.now() - lastBackgroundAtRef.current)
+            : 0;
+        lastBackgroundAtRef.current = null;
+        // 立刻唤醒后台可能已进入长退避或半开态的 Convex WebSocket
+        nudgeConvexOnForeground(bgDurationMs);
+        scheduleDeferredSyncBurst(user.id);
       } else if (state === 'background' || state === 'inactive') {
+        if (lastBackgroundAtRef.current === null) {
+          lastBackgroundAtRef.current = Date.now();
+        }
+        cancelDeferredSync();
         retryHealthV2PendingSync();
       }
     });
     return () => sub.remove();
-  }, [user?.id]);
+  }, [user?.id, scheduleDeferredSyncBurst, cancelDeferredSync]);
 
   return null;
 }

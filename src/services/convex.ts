@@ -122,6 +122,67 @@ export const convexClient: ConvexReactClient | null = convexDeploymentUrl
     })
   : null;
 
+interface ReconnectableSyncLike {
+  webSocketManager?: {
+    tryReconnectImmediately?: () => void;
+  };
+}
+
+let lastForegroundNudgeAt = 0;
+
+/**
+ * 移动端前后台切换快速唤醒 Convex WebSocket：
+ * - Convex 内置的 `window.addEventListener('online')` 在 React Native 中不会自动触发，
+ *   长后台休眠后容易陷入最长 16~30s 的指数退避等待；
+ * - 回前台若连接已断开，立即取消退避并尝试重连（零副作用，不打断健康连接）；
+ * - 若后台驻留 ≥ 45s 且连接自称仍在线，发起一次轻量只读探针（4s 超时），
+ *   及时发现系统已静默断开的半开 TCP 僵尸连接。
+ */
+export function nudgeConvexOnForeground(backgroundDurationMs: number = 0): void {
+  if (!convexClient) return;
+  const now = Date.now();
+  if (now - lastForegroundNudgeAt < 1500) return;
+  lastForegroundNudgeAt = now;
+
+  try {
+    const state = convexClient.connectionState();
+    if (!state.isWebSocketConnected) {
+      const sync = (convexClient as unknown as { sync?: ReconnectableSyncLike }).sync;
+      sync?.webSocketManager?.tryReconnectImmediately?.();
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        try {
+          window.dispatchEvent(new Event('online'));
+        } catch {}
+      }
+      return;
+    }
+
+    // 长时间后台后探测半开连接：仅发极轻只读心跳，不阻塞主线程
+    if (backgroundDurationMs >= 45_000) {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      void Promise.race([
+        convexClient.query(api.auth.isAuthenticated, {}),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('convex-fg-probe-timeout')), 4000);
+        }),
+      ])
+        .catch(() => {
+          try {
+            if (!convexClient?.connectionState().isWebSocketConnected) {
+              const sync = (convexClient as unknown as { sync?: ReconnectableSyncLike }).sync;
+              sync?.webSocketManager?.tryReconnectImmediately?.();
+            }
+          } catch {}
+        })
+        .finally(() => {
+          if (timer) clearTimeout(timer);
+        });
+    }
+  } catch {
+    // 探测异常绝不影响主流程
+  }
+}
+
 export const convexAuthApi = {
   refreshSession: api.auth.refreshSession,
   signOut: api.auth.signOut,
