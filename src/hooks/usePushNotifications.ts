@@ -78,7 +78,7 @@ export async function presentLocalChatNotification(opts: {
       content: {
         title: opts.title || '新消息',
         body: s.messagePreview === false ? '发来一条新消息' : (opts.body || '发来一条新消息'),
-        sound: s.notifySound === false ? undefined : 'default',
+        sound: s.notifySound !== false,
         data: {
           type: 'chat',
           targetId: opts.targetId,
@@ -193,7 +193,6 @@ async function registerForPushNotificationsAsync(): Promise<string | null> {
       importance: AndroidImportance.MAX,
       vibrationPattern: [0, 500, 300, 500],
       lightColor: '#34C759',
-      sound: 'default',
     });
   }
 
