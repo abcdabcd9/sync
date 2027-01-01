@@ -19,7 +19,7 @@ import type {
  * 相比旧版 Supabase Broadcast（纯内存广播、丢包即失联、新人进房拿不到进度）：
  *   1. 房间状态持久化于 Convex `cinemaRooms` 表（带单调递增 `stateSeq` 与服务端时间戳 `updatedAt`），
  *      断线重连或跨洋高延迟下自动对齐最新权威状态，永不丢指令；
- *   2. 成员在线状态由 `cinemaMembers` 心跳（10s 一次，30s TTL）与断网重连瞬时续签实时推送；
+ *   2. 成员在线状态由 `cinemaMembers` 心跳（10s 一次，40s TTL）与断网重连瞬时续签实时推送；
  *   3. 实时弹幕由 `cinemaDanmaku` 持久化推送（最多 100 条），新人进房立即可见近期弹幕；
  *   4. 保持零 `react-native` 依赖与既有 `SyncRoomState` 返回契约，完全兼容 `useCinema.tsx` 的原生播放引擎与长后台续播。
  */
@@ -27,10 +27,11 @@ import type {
 const MAX_DANMAKU_COUNT = 100;
 const HEARTBEAT_INTERVAL_MS = 10_000;
 const HEARTBEAT_POLL_TICK_MS = 3_000;
-const DISCONNECT_GRACE_MS = 2_500;
-const SELF_HEAL_COOLDOWN_MS = 2_500;
-const RECONNECT_RETRY_MS = 1_500;
-const MAX_EXTRAPOLATE_SEC = 600;
+const DISCONNECT_GRACE_MS = 4_000;
+const SELF_HEAL_COOLDOWN_MS = 5_000;
+const FORCE_PULL_COOLDOWN_MS = 5_000;
+const RECONNECT_RETRY_MS = 2_000;
+const MAX_EXTRAPOLATE_SEC = 120;
 const DEVICE_ID_STORAGE_KEY = '@sync_device_id';
 
 function isForbiddenRoomError(err: unknown): boolean {
@@ -131,6 +132,7 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
     let pendingRejoinAfterFlight = false;
     let lastPresenceSentAt = 0;
     let lastSelfHealAt = 0;
+    let lastForcePullAt = 0;
     let selfInMembers = false;
     let isRoomEnded = false;
     let isDisconnected = false;
@@ -294,7 +296,7 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
         void syncPresence('self_missing', true);
       }
 
-      // 在线人数判定（基于 30s TTL 的去重活跃成员，精确支持同账号多设备测试）
+      // 在线人数判定（基于 40s TTL 的去重活跃成员，兼顾跨洋高延迟与精确多设备判定）
       const hasOtherDevice = members.some((m) =>
         m.deviceId ? m.deviceId !== deviceId : !m.isSelf,
       );
@@ -312,6 +314,14 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
       const seqAdvanced = room.stateSeq > lastSeenSeqRef.current;
       const fromOtherDevice =
         room.lastActorDeviceId ? room.lastActorDeviceId !== deviceId : true;
+
+      if (forcePull) {
+        const nowTs = Date.now();
+        if (nowTs - lastForcePullAt < FORCE_PULL_COOLDOWN_MS) {
+          return;
+        }
+        lastForcePullAt = nowTs;
+      }
 
       if (forcePull || (isFirstSnapshot && room.stateSeq > 0) || seqAdvanced) {
         lastSeenSeqRef.current = Math.max(lastSeenSeqRef.current, room.stateSeq);

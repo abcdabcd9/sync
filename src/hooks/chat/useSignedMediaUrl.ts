@@ -21,6 +21,8 @@ const MAX_CACHE_ENTRIES = 500;
 // ---------------------------------------------------------------------------
 let currentOwnerId: string | null = null;
 let currentEpoch = 0;
+/** 独立重试版本号：仅用于驱动未命中组件重拉，绝不自增身份代际 currentEpoch 以免误杀同屏其他在途签名请求 */
+let retryVersion = 0;
 const identitySubscribers = new Set<() => void>();
 
 const buildCacheKey = (ownerId: string | null, objectPath: string): string =>
@@ -31,6 +33,7 @@ export function setSignedUrlOwner(ownerId: string | null, forceBump: boolean = f
   if (next !== currentOwnerId || forceBump) {
     currentOwnerId = next;
     currentEpoch += 1;
+    retryVersion += 1;
     cache.clear();
     inflight.clear();
     for (const notify of identitySubscribers) {
@@ -44,8 +47,8 @@ export function setSignedUrlOwner(ownerId: string | null, forceBump: boolean = f
   return currentEpoch;
 }
 
-export function getSignedUrlIdentity(): { ownerId: string | null; epoch: number } {
-  return { ownerId: currentOwnerId, epoch: currentEpoch };
+export function getSignedUrlIdentity(): { ownerId: string | null; epoch: number; retryVersion: number } {
+  return { ownerId: currentOwnerId, epoch: currentEpoch, retryVersion };
 }
 
 function isIdentityStillValid(ownerId: string | null, epoch: number): boolean {
@@ -135,21 +138,30 @@ export async function getSignedUrl(path: string, ttlSeconds: number = SIGNED_URL
     settled: false,
   };
   const task = (async (): Promise<string | null> => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      if (!convexClient) return null;
-      let url: string | null = null;
-      if (objectPath.startsWith(R2_PREFIX)) {
-        const r2Key = objectPath.slice(R2_PREFIX.length);
-        if (!r2Key) return null;
-        url = await convexClient.action(api.r2.getDownloadUrl, { r2Key });
-      } else if (objectPath.startsWith(CONVEX_STORAGE_PREFIX)) {
-        const storageId = objectPath.slice(CONVEX_STORAGE_PREFIX.length) as Id<'_storage'>;
-        if (!storageId) return null;
-        url = await convexClient.query(api.storage.getSignedMediaUrl, { storageId });
-      } else {
+      const client = convexClient;
+      if (!client || !client.connectionState().isWebSocketConnected) return null;
+      const runSign = async (): Promise<string | null> => {
+        if (objectPath.startsWith(R2_PREFIX)) {
+          const r2Key = objectPath.slice(R2_PREFIX.length);
+          if (!r2Key) return null;
+          return await client.action(api.r2.getDownloadUrl, { r2Key });
+        }
+        if (objectPath.startsWith(CONVEX_STORAGE_PREFIX)) {
+          const storageId = objectPath.slice(CONVEX_STORAGE_PREFIX.length) as Id<'_storage'>;
+          if (!storageId) return null;
+          return await client.query(api.storage.getSignedMediaUrl, { storageId });
+        }
         // 兼容未带前缀的 R2 对象键
-        url = await convexClient.action(api.r2.getDownloadUrl, { r2Key: objectPath });
-      }
+        return await client.action(api.r2.getDownloadUrl, { r2Key: objectPath });
+      };
+      const url = await Promise.race([
+        runSign(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('SIGNED_URL_TIMEOUT')), 8000);
+        }),
+      ]);
       if (!isIdentityStillValid(startOwnerId, startEpoch)) return null;
       if (url) cacheSet(cacheKey, url, ttlSeconds);
       return url;
@@ -158,6 +170,7 @@ export async function getSignedUrl(path: string, ttlSeconds: number = SIGNED_URL
       if (!isIdentityStillValid(startOwnerId, startEpoch)) return null;
       return cacheGet(cacheKey) ?? null;
     } finally {
+      if (timer) clearTimeout(timer);
       if (inflight.get(cacheKey) === holder.task) inflight.delete(cacheKey);
       holder.settled = true;
     }
@@ -177,7 +190,7 @@ export function invalidateSignedUrl(path: string | null | undefined): void {
   const key = buildCacheKey(currentOwnerId, objectPath);
   cache.delete(key);
   inflight.delete(key);
-  currentEpoch += 1;
+  retryVersion += 1;
   for (const notify of identitySubscribers) {
     try {
       notify();
@@ -185,13 +198,14 @@ export function invalidateSignedUrl(path: string | null | undefined): void {
   }
 }
 
-/** 断网重连 / 回前台时调用：仅通知未命中或已过期的组件重新拉取签名，不清空有效内存缓存 */
+/** 断网重连 / 回前台时调用：清理过期缓存与挂起 inflight，通知未命中组件重新拉取签名 */
 export function triggerSignedUrlRetry(): void {
   const now = Date.now();
   for (const [k, entry] of cache.entries()) {
     if (entry.expiresAt <= now) cache.delete(k);
   }
-  currentEpoch += 1;
+  inflight.clear();
+  retryVersion += 1;
   for (const notify of identitySubscribers) {
     try {
       notify();
@@ -238,7 +252,7 @@ export function useSignedMediaUrl(
   const isAbsolute = isAbsoluteUrl(value);
   const isLocal = isLocalUri(value);
 
-  const { ownerId: renderOwnerId, epoch: renderEpoch } = getSignedUrlIdentity();
+  const { ownerId: renderOwnerId, epoch: renderEpoch, retryVersion: renderRetryVersion } = getSignedUrlIdentity();
 
   const [, forceIdentityRender] = useState<number>(0);
   useEffect(() => {
@@ -292,7 +306,7 @@ export function useSignedMediaUrl(
     return () => {
       cancelled = true;
     };
-  }, [isAbsolute, isLocal, path, ttlSeconds, renderOwnerId, renderEpoch]);
+  }, [isAbsolute, isLocal, path, ttlSeconds, renderOwnerId, renderEpoch, renderRetryVersion]);
 
   const retry = () => {
     if (!path || isAbsolute || isLocal) return;

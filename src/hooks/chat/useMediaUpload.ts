@@ -1,6 +1,6 @@
 import type { LocalChatMessage } from './useChatMessages';
 // --- START OF FILE src/hooks/chat/useMediaUpload.ts ---
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import { Alert, Linking, Platform } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
@@ -14,6 +14,7 @@ import { sendAgoraChatMessage } from '../../services/agoraChat';
 import { sendPushNotification } from '../../services/pushService';
 import { persistMedia, resolveLocalMedia } from '../../services/mediaCache';
 import { getSignedUrl } from './useSignedMediaUrl';
+import { useOwnerKey } from '../useOwnerKey';
 
 const MAX_MEDIA_BYTES = 50 * 1024 * 1024; // 50MB
 export const SIGNED_URL_TTL = 60 * 60 * 24 * 7;
@@ -193,10 +194,27 @@ export function useMediaUpload({
   const [uploadProgress, setUploadProgress] = useState(0);
   const uploadingRef = useRef(false);
   const pendingQueueRef = useRef<LocalPickedAsset[]>([]);
+  const mountedRef = useRef(true);
+  const { ownerKey, isOwnerKeyCurrent } = useOwnerKey();
+
+  // 切号、切换会话或页面卸载时立刻清空尚未开始的媒体队列，杜绝把账号 A 的私密媒体传给账号 B
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      pendingQueueRef.current = [];
+    };
+  }, []);
+
+  useEffect(() => {
+    pendingQueueRef.current = [];
+  }, [ownerKey, targetId]);
 
   const sendSingleAsset = useCallback(
-    async (asset: LocalPickedAsset): Promise<void> => {
+    async (asset: LocalPickedAsset, ownerKeySnapshot: string): Promise<void> => {
       if (!user || !targetId) return;
+      const isStillValid = () => mountedRef.current && isOwnerKeyCurrent(ownerKeySnapshot);
+      if (!isStillValid()) return;
       const preSize = getLocalFileSize(asset.uri);
       if (preSize && preSize > MAX_MEDIA_BYTES) {
         Alert.alert('文件过大', '单个照片或视频不能超过 50MB。');
@@ -215,12 +233,14 @@ export function useMediaUpload({
         const prepared = isVideo
           ? { uri: asset.uri, width: Number(asset.width) || 0, height: Number(asset.height) || 0 }
           : await prepareImageForUpload(asset);
+        if (!isStillValid()) return;
 
         const sandboxMediaUri = await persistMedia(
           prepared.uri,
           msgId,
           isVideo ? 'video' : 'image',
         );
+        if (!isStillValid()) return;
         const localMediaUri = sandboxMediaUri || prepared.uri;
 
         // 落盘后再次校验体积（覆盖 Android content:// 此前无法读取大小的场景）
@@ -237,10 +257,12 @@ export function useMediaUpload({
             localThumbUri = uri;
           } catch {}
         }
+        if (!isStillValid()) return;
 
         const sandboxThumbUri = localThumbUri
           ? await persistMedia(localThumbUri, msgId, 'thumb')
           : null;
+        if (!isStillValid()) return;
         const localThumbFinal = sandboxThumbUri || localThumbUri;
 
         saveAndSend({
@@ -261,11 +283,13 @@ export function useMediaUpload({
         setUploadProgress(0.3);
         // 始终读取已持久化的沙盒副本上传，避免 Android content:// 临时授权过期
         const mediaResult = await uploadMediaFile(localMediaUri, prefix, user.id);
+        if (!isStillValid()) return;
         setUploadProgress(0.6);
 
         let thumbResult: UploadResult | null = null;
         if (localThumbFinal) {
           thumbResult = await uploadMediaFile(localThumbFinal, 'thumb', user.id);
+          if (!isStillValid()) return;
         }
         setUploadProgress(0.9);
 
@@ -283,6 +307,7 @@ export function useMediaUpload({
           mediaUrl: mediaResult.path,
           thumbnailUrl: thumbResult?.path ?? null,
         });
+        if (!isStillValid()) return;
         if (!sent.ok) throw new Error(sent.error || 'send failed');
 
         const finalId = sent.msgId || msgId;
@@ -298,6 +323,7 @@ export function useMediaUpload({
             : null) ||
           sandboxThumbUri ||
           (await resolveLocalMedia(finalId, 'thumb'));
+        if (!isStillValid()) return;
         patchMessage?.(msgId, {
           id: finalId,
           mediaUrl: mediaResult.path,
@@ -318,6 +344,7 @@ export function useMediaUpload({
         setUploadProgress(1);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       } catch (e) {
+        if (!isStillValid()) return;
         console.warn(
           '离线/发送失败，已标记为待重发',
           (e as { message?: string } | null | undefined)?.message || e,
@@ -328,12 +355,13 @@ export function useMediaUpload({
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       }
     },
-    [user, targetId, saveAndSend, patchMessage],
+    [user, targetId, saveAndSend, patchMessage, isOwnerKeyCurrent],
   );
 
   const sendMediaAssets = useCallback(
     async (assets: LocalPickedAsset[]): Promise<void> => {
       if (!user || !targetId || !assets.length) return;
+      const ownerKeySnapshot = ownerKey;
       pendingQueueRef.current.push(...assets);
       if (uploadingRef.current) return;
       uploadingRef.current = true;
@@ -341,16 +369,22 @@ export function useMediaUpload({
       setUploadProgress(0);
       try {
         while (pendingQueueRef.current.length > 0) {
+          if (!mountedRef.current || !isOwnerKeyCurrent(ownerKeySnapshot)) {
+            pendingQueueRef.current = [];
+            break;
+          }
           const item = pendingQueueRef.current.shift()!;
-          await sendSingleAsset(item);
+          await sendSingleAsset(item, ownerKeySnapshot);
         }
       } finally {
         uploadingRef.current = false;
-        setUploading(false);
-        setUploadProgress(0);
+        if (mountedRef.current) {
+          setUploading(false);
+          setUploadProgress(0);
+        }
       }
     },
-    [user, targetId, sendSingleAsset],
+    [user, targetId, sendSingleAsset, ownerKey, isOwnerKeyCurrent],
   );
 
   const pickAndSendMedia = useCallback(async (): Promise<void> => {

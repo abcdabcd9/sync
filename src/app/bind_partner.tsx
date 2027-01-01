@@ -442,18 +442,30 @@ export default function BindPartnerScreen() {
     (async () => {
       try {
         const raw = await AsyncStorage.getItem(prefsStorageKey);
-        if (!cancelled && raw) {
-          const parsed = JSON.parse(raw) as { sharingPerms?: Record<string, boolean> };
-          if (parsed?.sharingPerms) {
-            setSharingPerms({ ...DEFAULT_SHARING_PERMS, ...parsed.sharingPerms });
+        if (!cancelled) {
+          if (raw) {
+            const parsed = JSON.parse(raw) as { sharingPerms?: Record<string, boolean> };
+            if (parsed?.sharingPerms) {
+              setSharingPerms({ ...DEFAULT_SHARING_PERMS, ...parsed.sharingPerms });
+            } else {
+              setSharingPerms(DEFAULT_SHARING_PERMS);
+            }
+          } else {
+            // 切号后若新账号暂无本地共享权限缓存，必须重置为默认全部不共享，严禁沿用上一账号的权限状态
+            setSharingPerms(DEFAULT_SHARING_PERMS);
           }
         }
-      } catch {}
-      if (!cancelled && visibleBoundPartnerId && convexClient) {
+      } catch {
+        if (!cancelled) setSharingPerms(DEFAULT_SHARING_PERMS);
+      }
+      if (!cancelled && visibleBoundPartnerId && convexClient && convexClient.connectionState().isWebSocketConnected) {
         try {
-          const cloudAuth = await convexClient.query(api.health.getMyAuthorization, {
-            granteeId: visibleBoundPartnerId as Id<'users'>,
-          });
+          const cloudAuth = await Promise.race([
+            convexClient.query(api.health.getMyAuthorization, {
+              granteeId: visibleBoundPartnerId as Id<'users'>,
+            }),
+            new Promise<never>((_, reject) => setTimeout(() => reject(new Error('AUTH_QUERY_TIMEOUT')), 6000)),
+          ]);
           if (!cancelled && cloudAuth) {
             const allowed = new Set(cloudAuth.allowedCategories ?? []);
             const synced: Record<string, boolean> = {};

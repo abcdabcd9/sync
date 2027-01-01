@@ -15,6 +15,7 @@ import {
   hasRegisteredRemotePushForUser,
   markRemotePushBoundForUser,
   shouldSkipDuplicateLocalOsNotification,
+  subscribeActiveDevicePushToken,
 } from '../hooks/usePushNotifications';
 import type { MessageSubtype, MessageType } from '../types/chat';
 
@@ -28,6 +29,7 @@ interface WatcherEntry {
   displayName: string;
   client: ConvexReactClient;
   unsub: () => void;
+  unsubPushToken: () => void;
   disposed: boolean;
   baselineReady: boolean;
   seenIds: Set<string>;
@@ -72,6 +74,9 @@ function disposeEntry(userId: string): void {
   activeWatchers.delete(userId);
   try {
     entry.unsub();
+  } catch {}
+  try {
+    entry.unsubPushToken();
   } catch {}
   try {
     void entry.client.close();
@@ -189,11 +194,27 @@ async function startWatcherForAccount(acc: SecondaryAccountDescriptor): Promise<
     displayName: acc.displayName,
     client,
     unsub: () => {},
+    unsubPushToken: () => {},
     disposed: false,
     baselineReady: false,
     seenIds: new Set<string>(),
   };
   activeWatchers.set(acc.id, entry);
+
+  const bindDevicePushToken = (token: string | null) => {
+    if (entry.disposed || !token || hasRegisteredRemotePushForUser(acc.id)) return;
+    if (!client.connectionState().isWebSocketConnected) return;
+    void client
+      .mutation(api.users.savePushToken, { expoPushToken: token })
+      .then(() => {
+        markRemotePushBoundForUser(acc.id);
+      })
+      .catch(() => {});
+  };
+
+  entry.unsubPushToken = subscribeActiveDevicePushToken((token) => {
+    bindDevicePushToken(token);
+  });
 
   client.setAuth(async ({ forceRefreshToken }) => {
     if (entry.disposed) return null;
@@ -201,10 +222,16 @@ async function startWatcherForAccount(acc: SecondaryAccountDescriptor): Promise<
       const cached = await getAccountTokens(acc.id);
       if (cached?.accessToken) return cached.accessToken;
     }
-    const refreshed = await refreshVaultAccountTokens(acc.id, client);
+    // 走独立 HTTP 客户端刷新（绝不复用 WebSocket client），彻底消除 setAuth 死锁；
+    // forceRefreshToken 时网络异常返回 null 暂停认证等待下次重连，绝不回传过期 JWT 触发死循环。
+    const refreshed = await refreshVaultAccountTokens(acc.id, convexDeploymentUrl, {
+      allowCachedOnNetworkError: false,
+    });
     if (!refreshed?.accessToken) {
-      // 该副账号会话已失效/被踢出，自动停止监听
-      disposeEntry(acc.id);
+      const stillExists = await getAccountTokens(acc.id);
+      if (!stillExists) {
+        disposeEntry(acc.id);
+      }
       return null;
     }
     return refreshed.accessToken;
@@ -233,15 +260,7 @@ async function startWatcherForAccount(acc: SecondaryAccountDescriptor): Promise<
         entry.seenIds.add(m.id);
       }
       // 副账号连通后同步一次本机远程 Push Token，确保后台/杀进程也能收到带接收账号标注的系统推送且不重复弹窗
-      const deviceToken = getActiveDevicePushToken();
-      if (deviceToken && !hasRegisteredRemotePushForUser(acc.id)) {
-        void client
-          .mutation(api.users.savePushToken, { expoPushToken: deviceToken })
-          .then(() => {
-            markRemotePushBoundForUser(acc.id);
-          })
-          .catch(() => {});
-      }
+      bindDevicePushToken(getActiveDevicePushToken());
       return;
     }
 

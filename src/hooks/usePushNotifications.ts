@@ -1,6 +1,6 @@
 // --- START OF FILE src/hooks/usePushNotifications.ts ---
 import { useEffect, useRef } from 'react';
-import { AppState, Platform } from 'react-native';
+import { AppState, DeviceEventEmitter, Platform } from 'react-native';
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
 import { AndroidImportance } from 'expo-notifications';
@@ -20,11 +20,24 @@ let currentNotificationOwnerId: string | null = null;
 let currentNotificationOwnerName: string | null = null;
 let activeDevicePushToken: string | null = null;
 const remotePushBoundUserIds = new Set<string>();
+const pushTokenListeners = new Set<(token: string) => void>();
 const handledColdStartIds = new Set<string>();
 const recentLocalOsDedup = new Map<string, number>();
 
 export function getActiveDevicePushToken(): string | null {
   return activeDevicePushToken;
+}
+
+export function subscribeActiveDevicePushToken(listener: (token: string) => void): () => void {
+  pushTokenListeners.add(listener);
+  if (activeDevicePushToken) {
+    try {
+      listener(activeDevicePushToken);
+    } catch {}
+  }
+  return () => {
+    pushTokenListeners.delete(listener);
+  };
 }
 
 export function hasRegisteredRemotePushForUser(userId: string | null | undefined): boolean {
@@ -35,6 +48,10 @@ export function hasRegisteredRemotePushForUser(userId: string | null | undefined
 
 export function markRemotePushBoundForUser(userId: string): void {
   if (userId) remotePushBoundUserIds.add(userId);
+}
+
+export function clearRemotePushBoundForUser(userId: string | null | undefined): void {
+  if (userId) remotePushBoundUserIds.delete(userId);
 }
 
 export function shouldSkipDuplicateLocalOsNotification(key: string): boolean {
@@ -73,17 +90,20 @@ Notifications.setNotificationHandler({
       };
     }
     if (data?.type === 'chat' && data?.targetId) {
-      const activePeer = getActiveChatConvexPeerId();
-      if (
-        (activePeer && activePeer === data.targetId) ||
-        isPeerMutedSnapshot(currentNotificationOwnerId, data.targetId)
-      ) {
-        return {
-          shouldShowBanner: false,
-          shouldShowList: false,
-          shouldPlaySound: false,
-          shouldSetBadge: false,
-        };
+      const isForCurrentAccount = !data?.recipientId || data.recipientId === currentNotificationOwnerId;
+      if (isForCurrentAccount) {
+        const activePeer = getActiveChatConvexPeerId();
+        if (
+          (activePeer && activePeer === data.targetId) ||
+          isPeerMutedSnapshot(currentNotificationOwnerId, data.targetId)
+        ) {
+          return {
+            shouldShowBanner: false,
+            shouldShowList: false,
+            shouldPlaySound: false,
+            shouldSetBadge: false,
+          };
+        }
       }
     }
     return {
@@ -180,6 +200,14 @@ export function usePushNotifications(): void {
   const notificationListener = useRef<{ remove: () => void } | undefined>(undefined);
   const responseListener = useRef<{ remove: () => void } | undefined>(undefined);
   const registeredUserIdRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const userId = user?.id ?? null;
   const userNick =
@@ -217,9 +245,10 @@ export function usePushNotifications(): void {
     const navigateFromData = (data: PushNotificationData | null | undefined) => {
       if (!data) return;
       // 点击发给本机其他账号的系统推送：先自动免密切到对应接收账号，再直达目标会话
+      // 注意用 mountedRef（而非 effect 级 cancelled），防止切号导致 userId 变化触发 cleanup 误中断跳转
       if (data.recipientId && userId && data.recipientId !== userId) {
         void switchAccount(data.recipientId).then((res) => {
-          if (cancelled) return;
+          if (!mountedRef.current) return;
           if (res.ok) {
             pushRouteFromData(data);
           } else {
@@ -231,20 +260,37 @@ export function usePushNotifications(): void {
       pushRouteFromData(data);
     };
 
-    if (!userId) {
-      registeredUserIdRef.current = null;
-    } else if (registeredUserIdRef.current !== userId) {
+    const ensurePushTokenRegistered = () => {
+      if (!userId || registeredUserIdRef.current === userId) return;
+      if (!convexClient?.connectionState().isWebSocketConnected) return;
       const targetUid = userId;
       registerForPushNotificationsAsync()
         .then(async (token) => {
-          if (cancelled || !token || typeof token !== 'string' || token.trim() === '' || !convexClient) {
+          if (
+            cancelled ||
+            !token ||
+            typeof token !== 'string' ||
+            token.trim() === '' ||
+            !convexClient ||
+            !convexClient.connectionState().isWebSocketConnected
+          ) {
             return;
           }
-          await convexClient.mutation(api.users.savePushToken, { expoPushToken: token });
+          await Promise.race([
+            convexClient.mutation(api.users.savePushToken, { expoPushToken: token }),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('SAVE_PUSH_TOKEN_TIMEOUT')), 8000),
+            ),
+          ]);
           if (!cancelled) {
             activeDevicePushToken = token;
             remotePushBoundUserIds.add(targetUid);
             registeredUserIdRef.current = targetUid;
+            for (const fn of pushTokenListeners) {
+              try {
+                fn(token);
+              } catch {}
+            }
           }
         })
         .catch((err) => {
@@ -252,7 +298,17 @@ export function usePushNotifications(): void {
             console.warn('⚠️ 获取/保存 Push Token 失败:', (err as { message?: string } | null)?.message ?? err);
           }
         });
+    };
+
+    if (!userId) {
+      registeredUserIdRef.current = null;
+    } else {
+      ensurePushTokenRegistered();
     }
+
+    const reconnectSub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      ensurePushTokenRegistered();
+    });
 
     // 冷启动点推送恢复跳转（每个通知 identifier 仅消费一次）
     if (userId) {
@@ -326,6 +382,7 @@ export function usePushNotifications(): void {
 
     return () => {
       cancelled = true;
+      reconnectSub.remove();
       notificationListener.current?.remove();
       responseListener.current?.remove();
     };

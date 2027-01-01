@@ -328,8 +328,54 @@ function isTerminalServerError(err: unknown): boolean {
   return /FORBIDDEN|NOT_FOUND|无权|不存在/i.test(msg);
 }
 
-async function executeOp(op: OutboxOp): Promise<void> {
+function isOutboxOnline(): boolean {
+  try {
+    return Boolean(convexClient?.connectionState().isWebSocketConnected);
+  } catch {
+    return false;
+  }
+}
+
+async function runWithTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label}_TIMEOUT`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function pruneLocalMomentDraft(userId: string, localId: string): Promise<void> {
+  try {
+    const key = `@sync_moments_v1_${userId}`;
+    const raw = await AsyncStorage.getItem(key);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return;
+    const next = parsed.filter((p: { id?: unknown }) => p?.id !== localId);
+    if (next.length !== parsed.length) {
+      await AsyncStorage.setItem(key, JSON.stringify(next));
+    }
+  } catch {}
+}
+
+async function executeOp(op: OutboxOp, userId: string, startEpoch: number): Promise<void> {
   if (!convexClient) throw new Error('CONVEX_NOT_READY');
+  if (!isOutboxOnline()) throw new Error('OFFLINE_NO_NETWORK');
+  if (activeOwnerId !== userId || ownerEpoch !== startEpoch) {
+    throw new Error('OWNER_CHANGED');
+  }
+  const guardBeforeMutation = () => {
+    if (!isOutboxOnline()) throw new Error('OFFLINE_NO_NETWORK');
+    if (activeOwnerId !== userId || ownerEpoch !== startEpoch) {
+      throw new Error('OWNER_CHANGED');
+    }
+  };
   switch (op.kind) {
     case 'profile.update': {
       const p = op.payload;
@@ -343,45 +389,66 @@ async function executeOp(op: OutboxOp): Promise<void> {
         const up = await uploadLocalUriToConvex(p.coverLocalUri, 'cover', 'image/jpeg');
         coverStorageId = up.storageId;
       }
-      await convexClient.mutation(api.users.updateProfile, {
-        ...(p.nickname !== undefined ? { nickname: p.nickname } : {}),
-        ...(p.bio !== undefined ? { bio: p.bio } : {}),
-        ...(p.allowSearch !== undefined ? { allowSearch: p.allowSearch } : {}),
-        ...(p.allowFriendRequest !== undefined ? { allowFriendRequest: p.allowFriendRequest } : {}),
-        ...(avatarStorageId ? { avatarStorageId } : {}),
-        ...(coverStorageId ? { coverStorageId } : {}),
-        ...(p.clearCover ? { clearCover: true } : {}),
-      });
+      guardBeforeMutation();
+      await runWithTimeout(
+        convexClient.mutation(api.users.updateProfile, {
+          ...(p.nickname !== undefined ? { nickname: p.nickname } : {}),
+          ...(p.bio !== undefined ? { bio: p.bio } : {}),
+          ...(p.allowSearch !== undefined ? { allowSearch: p.allowSearch } : {}),
+          ...(p.allowFriendRequest !== undefined ? { allowFriendRequest: p.allowFriendRequest } : {}),
+          ...(avatarStorageId ? { avatarStorageId } : {}),
+          ...(coverStorageId ? { coverStorageId } : {}),
+          ...(p.clearCover ? { clearCover: true } : {}),
+        }),
+        8000,
+        'OUTBOX_PROFILE',
+      );
       return;
     }
     case 'friend.updateMeta': {
       const p = op.payload;
-      await convexClient.mutation(api.friends.updateFriendMeta, {
-        friendId: p.friendId as Id<'users'>,
-        ...(p.remark !== undefined ? { remark: p.remark } : {}),
-        ...(p.isStarred !== undefined ? { isStarred: p.isStarred } : {}),
-        ...(p.isMuted !== undefined ? { isMuted: p.isMuted } : {}),
-        ...(p.isBlocked !== undefined ? { isBlocked: p.isBlocked } : {}),
-        ...(p.hideMyMoments !== undefined ? { hideMyMoments: p.hideMyMoments } : {}),
-        ...(p.hideTheirMoments !== undefined ? { hideTheirMoments: p.hideTheirMoments } : {}),
-      });
+      guardBeforeMutation();
+      await runWithTimeout(
+        convexClient.mutation(api.friends.updateFriendMeta, {
+          friendId: p.friendId as Id<'users'>,
+          ...(p.remark !== undefined ? { remark: p.remark } : {}),
+          ...(p.isStarred !== undefined ? { isStarred: p.isStarred } : {}),
+          ...(p.isMuted !== undefined ? { isMuted: p.isMuted } : {}),
+          ...(p.isBlocked !== undefined ? { isBlocked: p.isBlocked } : {}),
+          ...(p.hideMyMoments !== undefined ? { hideMyMoments: p.hideMyMoments } : {}),
+          ...(p.hideTheirMoments !== undefined ? { hideTheirMoments: p.hideTheirMoments } : {}),
+        }),
+        8000,
+        'OUTBOX_FRIEND_META',
+      );
       return;
     }
     case 'health.patchPlanPrefs': {
-      await convexClient.mutation(api.health.patchMyPlanPrefs, op.payload);
+      guardBeforeMutation();
+      await runWithTimeout(
+        convexClient.mutation(api.health.patchMyPlanPrefs, op.payload),
+        8000,
+        'OUTBOX_HEALTH_PREFS',
+      );
       return;
     }
     case 'social.setMomentLike': {
-      await convexClient.mutation(api.social.setMomentLike, {
-        momentId: op.payload.momentId as Id<'moments'>,
-        liked: op.payload.liked,
-      });
+      guardBeforeMutation();
+      await runWithTimeout(
+        convexClient.mutation(api.social.setMomentLike, {
+          momentId: op.payload.momentId as Id<'moments'>,
+          liked: op.payload.liked,
+        }),
+        8000,
+        'OUTBOX_MOMENT_LIKE',
+      );
       return;
     }
     case 'social.createMoment': {
       const mediaR2Keys: string[] = [];
       const mediaStorageIds: Id<'_storage'>[] = [];
       for (const uri of op.payload.localMediaUris) {
+        guardBeforeMutation();
         if (/^r2:/i.test(uri)) {
           mediaR2Keys.push(uri.replace(/^r2:/i, ''));
         } else {
@@ -390,13 +457,20 @@ async function executeOp(op: OutboxOp): Promise<void> {
           else if (uploaded.storageId) mediaStorageIds.push(uploaded.storageId);
         }
       }
-      const res = await convexClient.mutation(api.social.createMoment, {
-        content: op.payload.content,
-        ...(mediaStorageIds.length > 0 ? { mediaStorageIds } : {}),
-        ...(mediaR2Keys.length > 0 ? { mediaR2Keys } : {}),
-        visibility: op.payload.visibility,
-      });
+      guardBeforeMutation();
+      const res = await runWithTimeout(
+        convexClient.mutation(api.social.createMoment, {
+          content: op.payload.content,
+          ...(mediaStorageIds.length > 0 ? { mediaStorageIds } : {}),
+          ...(mediaR2Keys.length > 0 ? { mediaR2Keys } : {}),
+          visibility: op.payload.visibility,
+        }),
+        10000,
+        'OUTBOX_CREATE_MOMENT',
+      );
       if (res?.id) {
+        // 即使朋友圈页面已卸载，也在底层清理本地待发草稿，杜绝重连后出现永久重复动态
+        await pruneLocalMomentDraft(userId, op.payload.localId);
         for (const cb of momentSyncedCallbacks) {
           try {
             cb(op.payload.localId, String(res.id));
@@ -406,18 +480,28 @@ async function executeOp(op: OutboxOp): Promise<void> {
       return;
     }
     case 'social.deleteMoment': {
-      await convexClient.mutation(api.social.deleteMoment, {
-        momentId: op.payload.momentId as Id<'moments'>,
-      });
+      guardBeforeMutation();
+      await runWithTimeout(
+        convexClient.mutation(api.social.deleteMoment, {
+          momentId: op.payload.momentId as Id<'moments'>,
+        }),
+        8000,
+        'OUTBOX_DELETE_MOMENT',
+      );
       return;
     }
     case 'social.upsertPrivateNote': {
-      const res = await convexClient.mutation(api.social.upsertPrivateNote, {
-        ...(op.payload.noteId ? { noteId: op.payload.noteId as Id<'privateNotes'> } : {}),
-        title: op.payload.title,
-        content: op.payload.content,
-        ...(op.payload.pinned !== undefined ? { pinned: op.payload.pinned } : {}),
-      });
+      guardBeforeMutation();
+      const res = await runWithTimeout(
+        convexClient.mutation(api.social.upsertPrivateNote, {
+          ...(op.payload.noteId ? { noteId: op.payload.noteId as Id<'privateNotes'> } : {}),
+          title: op.payload.title,
+          content: op.payload.content,
+          ...(op.payload.pinned !== undefined ? { pinned: op.payload.pinned } : {}),
+        }),
+        8000,
+        'OUTBOX_UPSERT_NOTE',
+      );
       if (res?.id) {
         for (const cb of noteSyncedCallbacks) {
           try {
@@ -428,35 +512,60 @@ async function executeOp(op: OutboxOp): Promise<void> {
       return;
     }
     case 'social.deletePrivateNote': {
-      await convexClient.mutation(api.social.deletePrivateNote, {
-        noteId: op.payload.noteId as Id<'privateNotes'>,
-      });
+      guardBeforeMutation();
+      await runWithTimeout(
+        convexClient.mutation(api.social.deletePrivateNote, {
+          noteId: op.payload.noteId as Id<'privateNotes'>,
+        }),
+        8000,
+        'OUTBOX_DELETE_NOTE',
+      );
       return;
     }
     case 'chat.markRead': {
-      await convexClient.mutation(api.chat.markConversationRead, {
-        targetUserId: op.payload.peerId as Id<'users'>,
-      });
+      guardBeforeMutation();
+      await runWithTimeout(
+        convexClient.mutation(api.chat.markConversationRead, {
+          targetUserId: op.payload.peerId as Id<'users'>,
+        }),
+        8000,
+        'OUTBOX_MARK_READ',
+      );
       return;
     }
     case 'chat.recallMessage': {
-      await convexClient.mutation(api.chat.recallMessage, {
-        clientMsgId: op.payload.clientMsgId,
-        targetUserId: op.payload.peerId as Id<'users'>,
-      });
+      guardBeforeMutation();
+      await runWithTimeout(
+        convexClient.mutation(api.chat.recallMessage, {
+          clientMsgId: op.payload.clientMsgId,
+          targetUserId: op.payload.peerId as Id<'users'>,
+        }),
+        8000,
+        'OUTBOX_RECALL',
+      );
       return;
     }
     case 'chat.deleteMessage': {
-      await convexClient.mutation(api.chat.deleteSingleMessage, {
-        clientMsgId: op.payload.clientMsgId,
-        targetUserId: op.payload.peerId as Id<'users'>,
-      });
+      guardBeforeMutation();
+      await runWithTimeout(
+        convexClient.mutation(api.chat.deleteSingleMessage, {
+          clientMsgId: op.payload.clientMsgId,
+          targetUserId: op.payload.peerId as Id<'users'>,
+        }),
+        8000,
+        'OUTBOX_DELETE_MSG',
+      );
       return;
     }
     case 'chat.clearConversation': {
-      await convexClient.mutation(api.chat.clearConversation, {
-        targetUserId: op.payload.peerId as Id<'users'>,
-      });
+      guardBeforeMutation();
+      await runWithTimeout(
+        convexClient.mutation(api.chat.clearConversation, {
+          targetUserId: op.payload.peerId as Id<'users'>,
+        }),
+        8000,
+        'OUTBOX_CLEAR_CONV',
+      );
       return;
     }
   }
@@ -540,6 +649,7 @@ export function enqueueOutboxOp(userId: string | null | undefined, opInput: NewO
 export async function flushOutboxNow(targetUserId?: string | null): Promise<void> {
   const userId = targetUserId ?? activeOwnerId;
   if (!userId || userId !== activeOwnerId || !convexClient) return;
+  if (!isOutboxOnline()) return;
   const startEpoch = ownerEpoch;
   const st = await hydrateOwner(userId);
   if (st.flushing || st.ops.length === 0) return;
@@ -552,10 +662,10 @@ export async function flushOutboxNow(targetUserId?: string | null): Promise<void
 
   try {
     while (st.ops.length > 0) {
-      if (activeOwnerId !== userId || ownerEpoch !== startEpoch) break;
+      if (activeOwnerId !== userId || ownerEpoch !== startEpoch || !isOutboxOnline()) break;
       const head = st.ops[0]!;
       try {
-        await executeOp(head);
+        await executeOp(head, userId, startEpoch);
         // 仅在队列头部仍是同一条 op 时移除（防止执行期间同 key 被新本地编辑覆盖）
         const idx = st.ops.findIndex((o) => o.id === head.id);
         if (idx >= 0) {
@@ -564,6 +674,10 @@ export async function flushOutboxNow(targetUserId?: string | null): Promise<void
           notifyListeners();
         }
       } catch (err) {
+        const msg = String((err as { message?: unknown } | null)?.message ?? '');
+        if (msg === 'OWNER_CHANGED' || msg === 'OFFLINE_NO_NETWORK') {
+          break;
+        }
         if (isTerminalServerError(err)) {
           const idx = st.ops.findIndex((o) => o.id === head.id);
           if (idx >= 0) {
@@ -583,6 +697,37 @@ export async function flushOutboxNow(targetUserId?: string | null): Promise<void
   } finally {
     st.flushing = false;
   }
+}
+
+/** 取消一条尚未上传的离线待发动态（用户离线删除草稿时调用，避免联网后复活） */
+export function cancelPendingMomentCreate(
+  userId: string | null | undefined,
+  localId: string,
+): void {
+  if (!userId || !localId) return;
+  const st = getOrCreateState(userId);
+  const next = st.ops.filter(
+    (op) => !(op.kind === 'social.createMoment' && op.payload.localId === localId),
+  );
+  if (next.length !== st.ops.length) {
+    st.ops = next;
+    void persistOps(userId, st.ops);
+    notifyListeners();
+  }
+}
+
+/** 返回该账号当前在离线队列中待删除的远端动态 ID 集合（用于离线删帖立即隐藏） */
+export function getPendingDeletedMomentIds(userId: string | null | undefined): Set<string> {
+  const out = new Set<string>();
+  if (!userId) return out;
+  const st = ownerStates.get(userId);
+  if (!st) return out;
+  for (const op of st.ops) {
+    if (op.kind === 'social.deleteMoment') {
+      out.add(op.payload.momentId);
+    }
+  }
+  return out;
 }
 
 export function onOutboxMomentSynced(cb: (localId: string, cloudId: string) => void): () => void {

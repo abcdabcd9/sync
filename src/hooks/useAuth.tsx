@@ -17,8 +17,13 @@ import {
   useSignUpWithUsernamePassword,
 } from '@convex-dev/auth/methods/username-password/react';
 import { api } from '../../convex/_generated/api';
-import { convexClient, readActiveConvexStorageTokens } from '../services/convex';
 import {
+  convexClient,
+  convexDeploymentUrl,
+  readActiveConvexStorageTokens,
+} from '../services/convex';
+import {
+  clearActiveVaultDraft,
   getAccountTokens,
   refreshVaultAccountTokens,
   removeAccountTokens,
@@ -34,6 +39,8 @@ import { setProfileCacheOwner } from './profile/useProfileCache';
 import { setMediaCacheOwner } from '../services/mediaCache';
 import { flushHealthV2ForSignOut, setHealthV2Owner } from './health/useHealthV2Store';
 import { flushOutboxNow, setOutboxOwner } from '../services/offlineOutbox';
+import { prefetchChatPrefs } from './chat/useChatPrefs';
+import { clearRemotePushBoundForUser } from './usePushNotifications';
 import type {
   AuthContextValue,
   AuthCredentialsResult,
@@ -51,6 +58,28 @@ export interface AuthProviderProps {
 
 function readErrField(e: unknown, key: 'code' | 'message'): unknown {
   return (e as { code?: unknown; message?: unknown } | null | undefined)?.[key];
+}
+
+function isConvexOnline(): boolean {
+  try {
+    return Boolean(convexClient?.connectionState().isWebSocketConnected);
+  } catch {
+    return false;
+  }
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, code: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject({ code, message: '网络连接超时，请稍后重试' }), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function mapConvexUserError(code: string, minimumLength?: number): AuthErrorLike {
@@ -151,6 +180,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       setOutboxOwner(nextOwnerId);
       if (nextOwnerId) {
         pauseSecondaryWatcher(nextOwnerId);
+        prefetchChatPrefs(nextOwnerId);
         void ensureAgoraChatConnected(nextOwnerId);
       } else {
         void leaveAgoraRtcCall();
@@ -161,11 +191,17 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
   // 自动将当前登录账号的会话双令牌镜像到硬件加密保险箱，并保持本地账号档案（昵称/Sync ID/头像）实时新鲜
   useEffect(() => {
-    if (!user?.id || !me) return;
+    if (!user?.id || !me || switchInFlightRef.current || signOutInFlightRef.current) return;
     setActiveVaultUserId(user.id);
+    const uid = user.id;
     void readActiveConvexStorageTokens().then((tokens) => {
-      if (tokens && ownerIdRef.current === user.id) {
-        void saveAccountTokens(user.id, tokens);
+      if (
+        tokens &&
+        !switchInFlightRef.current &&
+        !signOutInFlightRef.current &&
+        ownerIdRef.current === uid
+      ) {
+        void saveAccountTokens(uid, tokens).catch(() => {});
       }
     });
     void rememberAccountGlobal({
@@ -180,8 +216,12 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const retrySession = useCallback(async () => {
     setAuthError(null);
     if (!convexClient) return;
+    if (!isConvexOnline()) {
+      setAuthError({ code: 'NETWORK_OFFLINE', message: '当前处于离线状态，请连接网络后重试' });
+      return;
+    }
     try {
-      await convexClient.query(api.users.getMe, {});
+      await withTimeout(convexClient.query(api.users.getMe, {}), 6000, 'RETRY_TIMEOUT');
     } catch (e) {
       // 未登录抛 UNAUTHORIZED 属于正常态，只有存储/底层异常才报 authError
       const msg = String(readErrField(e, 'message') ?? e ?? '');
@@ -196,16 +236,21 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
   const waitForAuthenticatedMe = useCallback(async (expectedUserId?: string) => {
     if (!convexClient) return null;
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      if (!isConvexOnline()) return null;
       try {
-        const fetched = await convexClient.query(api.users.getMe, {});
+        const fetched = await withTimeout(
+          convexClient.query(api.users.getMe, {}),
+          3000,
+          'GET_ME_TIMEOUT',
+        );
         if (fetched?.id && (!expectedUserId || fetched.id === expectedUserId)) {
           return fetched;
         }
       } catch {
         // 新签发的 JWT 同步到 WebSocket 可能需要 50~300ms
       }
-      await new Promise((resolve) => setTimeout(resolve, 120));
+      await new Promise((resolve) => setTimeout(resolve, 140));
     }
     return null;
   }, []);
@@ -213,23 +258,35 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const signIn = useCallback(
     async (email: string, password: string): Promise<AuthCredentialsResult> => {
       const normalized = email.trim().toLowerCase();
+      if (!isConvexOnline()) {
+        return {
+          data: { user: null, session: null },
+          error: { code: 'NETWORK_OFFLINE', message: '当前处于离线状态，请连接网络后登录' },
+        };
+      }
+      const prevUid = ownerIdRef.current;
+      let switchedAwayFromPrev = false;
       try {
-        // 若当前已有登录账号（例如从「添加账号」进入），先安全快照旧账号会话并刷出待同步队列，绝不吊销旧账号会话
-        const prevUid = ownerIdRef.current;
+        // 若当前已有登录账号（例如从「添加账号」进入），先安全快照旧账号会话并短时限刷出队列；
+        // 注意：在密码校验真正通过前，绝不提前断开旧账号的 Agora Chat，防止输错密码返回后原账号消息失联！
         if (prevUid) {
           const prevTokens = await readActiveConvexStorageTokens();
           if (prevTokens) {
             await saveAccountTokens(prevUid, prevTokens).catch(() => {});
           }
-          await flushOutboxNow(prevUid).catch(() => {});
-          await flushHealthV2ForSignOut(prevUid).catch(() => {});
-          await leaveAgoraRtcCall().catch(() => {});
-          await logoutAgoraChat().catch(() => {});
+          await Promise.race([
+            Promise.allSettled([flushOutboxNow(prevUid), flushHealthV2ForSignOut(prevUid)]),
+            new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+          ]);
           // 暂停自动镜像直到新账号 uid 确定，避免新 token 错写到旧账号保险箱槽位
           setActiveVaultUserId(null);
         }
 
-        const res = await convexSignIn({ username: normalized, password });
+        const res = await withTimeout(
+          convexSignIn({ username: normalized, password }),
+          12000,
+          'SIGN_IN_TIMEOUT',
+        );
         if (res.status === 'error') {
           if (prevUid) setActiveVaultUserId(prevUid);
           const errObj = res.userError as { error?: string; minimumLength?: number } | undefined;
@@ -239,6 +296,13 @@ export function AuthProvider({ children }: AuthProviderProps) {
             error: mapConvexUserError(code, errObj?.minimumLength),
           };
         }
+
+        switchedAwayFromPrev = true;
+        if (prevUid) {
+          await leaveAgoraRtcCall().catch(() => {});
+          await logoutAgoraChat().catch(() => {});
+        }
+
         const rawTokens = res.tokens as unknown as {
           accessToken?: string;
           refreshToken?: string;
@@ -258,6 +322,10 @@ export function AuthProvider({ children }: AuthProviderProps) {
         const fetchedMe = await waitForAuthenticatedMe(targetUidHint);
         const uid = fetchedMe?.id ?? targetUidHint ?? '';
         if (!uid) {
+          if (prevUid) {
+            setActiveVaultUserId(prevUid);
+            void ensureAgoraChatConnected(prevUid);
+          }
           return {
             data: { user: null, session: null },
             error: { code: 'AUTH_NO_USER', message: '服务器未返回有效用户信息，请重试' },
@@ -300,9 +368,14 @@ export function AuthProvider({ children }: AuthProviderProps) {
           setMediaCacheOwner(uid, true);
           setHealthV2Owner(uid);
           setOutboxOwner(uid);
+          void ensureAgoraChatConnected(uid);
         }
         return { data: { user: nextUser, session: nextSession }, error: null };
       } catch (e) {
+        if (prevUid) {
+          setActiveVaultUserId(prevUid);
+          if (switchedAwayFromPrev) void ensureAgoraChatConnected(prevUid);
+        }
         return {
           data: { user: null, session: null },
           error: {
@@ -318,21 +391,32 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const signUp = useCallback(
     async (email: string, password: string): Promise<AuthCredentialsResult> => {
       const normalized = email.trim().toLowerCase();
+      if (!isConvexOnline()) {
+        return {
+          data: { user: null, session: null },
+          error: { code: 'NETWORK_OFFLINE', message: '当前处于离线状态，请连接网络后注册' },
+        };
+      }
+      const prevUid = ownerIdRef.current;
+      let switchedAwayFromPrev = false;
       try {
-        const prevUid = ownerIdRef.current;
         if (prevUid) {
           const prevTokens = await readActiveConvexStorageTokens();
           if (prevTokens) {
             await saveAccountTokens(prevUid, prevTokens).catch(() => {});
           }
-          await flushOutboxNow(prevUid).catch(() => {});
-          await flushHealthV2ForSignOut(prevUid).catch(() => {});
-          await leaveAgoraRtcCall().catch(() => {});
-          await logoutAgoraChat().catch(() => {});
+          await Promise.race([
+            Promise.allSettled([flushOutboxNow(prevUid), flushHealthV2ForSignOut(prevUid)]),
+            new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+          ]);
           setActiveVaultUserId(null);
         }
 
-        const res = await convexSignUp({ username: normalized, password });
+        const res = await withTimeout(
+          convexSignUp({ username: normalized, password }),
+          12000,
+          'SIGN_UP_TIMEOUT',
+        );
         if (res.status === 'error') {
           if (prevUid) setActiveVaultUserId(prevUid);
           const errObj = res.userError as { error?: string; minimumLength?: number } | undefined;
@@ -342,6 +426,13 @@ export function AuthProvider({ children }: AuthProviderProps) {
             error: mapConvexUserError(code, errObj?.minimumLength),
           };
         }
+
+        switchedAwayFromPrev = true;
+        if (prevUid) {
+          await leaveAgoraRtcCall().catch(() => {});
+          await logoutAgoraChat().catch(() => {});
+        }
+
         const rawTokens = res.tokens as unknown as {
           accessToken?: string;
           refreshToken?: string;
@@ -361,12 +452,18 @@ export function AuthProvider({ children }: AuthProviderProps) {
         const fetchedMe = await waitForAuthenticatedMe(targetUidHint);
         const defaultNick = normalized.split('@')[0]?.slice(0, 20) || 'Sync 用户';
         if (fetchedMe?.id) {
-          await updateProfile({ email: normalized, username: normalized, nickname: defaultNick }).catch(
-            () => {},
-          );
+          await withTimeout(
+            updateProfile({ email: normalized, username: normalized, nickname: defaultNick }),
+            5000,
+            'INIT_PROFILE_TIMEOUT',
+          ).catch(() => {});
         }
         const uid = fetchedMe?.id ?? targetUidHint ?? '';
         if (!uid) {
+          if (prevUid) {
+            setActiveVaultUserId(prevUid);
+            void ensureAgoraChatConnected(prevUid);
+          }
           return {
             data: { user: null, session: null },
             error: { code: 'AUTH_NO_USER', message: '注册已完成但会话同步超时，请直接登录' },
@@ -402,6 +499,10 @@ export function AuthProvider({ children }: AuthProviderProps) {
         };
         return { data: { user: nextUser, session: nextSession }, error: null };
       } catch (e) {
+        if (prevUid) {
+          setActiveVaultUserId(prevUid);
+          if (switchedAwayFromPrev) void ensureAgoraChatConnected(prevUid);
+        }
         return {
           data: { user: null, session: null },
           error: {
@@ -417,7 +518,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   /**
    * 抖音式一键免密无缝切号：
    * - 不吊销旧账号会话、不清空旧账号推送令牌（旧账号切到后台仍可实时接收带账号标注的消息提醒）；
-   * - 从硬件加密保险箱读取目标账号会话令牌并安全刷新，直接调用 `setSession` 切换 Convex 身份。
+   * - 从硬件加密保险箱读取目标账号会话令牌并通过独立 HTTP 客户端安全刷新，再调用 `setSession` 切换 Convex 身份。
    */
   const switchAccount = useCallback(
     async (targetUserId: string): Promise<{ ok: boolean; error?: AuthErrorLike }> => {
@@ -430,13 +531,17 @@ export function AuthProvider({ children }: AuthProviderProps) {
       if (switchInFlightRef.current || signOutInFlightRef.current) {
         return { ok: false, error: { code: 'SWITCH_IN_PROGRESS', message: '正在切换账号，请稍候' } };
       }
-      if (!convexClient) {
+      if (!convexClient || !convexDeploymentUrl) {
         return { ok: false, error: { code: 'NO_CLIENT', message: '服务尚未初始化' } };
+      }
+      if (!isConvexOnline()) {
+        return { ok: false, error: { code: 'NETWORK_OFFLINE', message: '当前处于离线状态，联网后即可切换账号' } };
       }
 
       switchInFlightRef.current = true;
       setIsIdentityTransitioning(true);
       const prevUid = ownerIdRef.current;
+      let disconnectedPrevChat = false;
 
       try {
         // 1. 先停掉目标账号的副号后台监听，彻底杜绝 RefreshToken 并发轮转竞争
@@ -451,36 +556,51 @@ export function AuthProvider({ children }: AuthProviderProps) {
           };
         }
 
-        // 3. 刷新目标账号会话以获取最新 JWT（同时落盘轮转后的 RefreshToken）
-        const fresh = await refreshVaultAccountTokens(targetUserId, convexClient);
+        // 3. 通过独立 HTTP 客户端刷新目标账号会话（不占主 WS 队列，绝不作废 RT）
+        const fresh = await refreshVaultAccountTokens(targetUserId, convexDeploymentUrl, {
+          allowCachedOnNetworkError: false,
+        });
         if (!fresh?.accessToken || !fresh?.refreshToken) {
+          const stillHasVault = await getAccountTokens(targetUserId);
           return {
             ok: false,
-            error: { code: 'SESSION_EXPIRED', message: '该账号登录状态已过期，请重新输入密码验证' },
+            error: stillHasVault
+              ? { code: 'NETWORK_ERROR', message: '网络波动，请稍后重试切换' }
+              : { code: 'SESSION_EXPIRED', message: '该账号登录状态已过期，请重新输入密码验证' },
           };
         }
 
-        // 4. 安全保存当前账号双令牌并刷出待同步队列，断开当前账号音视频/Agora（不吊销会话、不清除推送令牌）
+        // 4. 安全保存当前账号双令牌并短时限刷出待同步队列，断开当前账号音视频/Agora（不吊销会话、不清除推送令牌）
         if (prevUid) {
           const prevTokens = await readActiveConvexStorageTokens();
           if (prevTokens) {
             await saveAccountTokens(prevUid, prevTokens).catch(() => {});
           }
-          await flushOutboxNow(prevUid).catch(() => {});
-          await flushHealthV2ForSignOut(prevUid).catch(() => {});
+          await Promise.race([
+            Promise.allSettled([flushOutboxNow(prevUid), flushHealthV2ForSignOut(prevUid)]),
+            new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+          ]);
         }
         await leaveAgoraRtcCall().catch(() => {});
         await logoutAgoraChat().catch(() => {});
+        disconnectedPrevChat = true;
 
-        // 5. 原子切换 Convex 会话至目标账号
+        // 5. 先暂停保险箱镜像并清空草稿，待 convexSetSession 完整落盘双令牌后再绑定 targetUserId，彻底杜绝 A/B 令牌错配
+        setActiveVaultUserId(null);
+        clearActiveVaultDraft();
+        await withTimeout(
+          convexSetSession({
+            accessToken: fresh.accessToken,
+            refreshToken: fresh.refreshToken,
+            refreshTokenExpiresAt:
+              fresh.refreshTokenExpiresAt ?? Date.now() + 30 * 24 * 60 * 60 * 1000,
+            userId: targetUserId,
+          }),
+          8000,
+          'SET_SESSION_TIMEOUT',
+        );
         setActiveVaultUserId(targetUserId);
-        await convexSetSession({
-          accessToken: fresh.accessToken,
-          refreshToken: fresh.refreshToken,
-          refreshTokenExpiresAt:
-            fresh.refreshTokenExpiresAt ?? Date.now() + 30 * 24 * 60 * 60 * 1000,
-          userId: targetUserId,
-        });
+        await saveAccountTokens(targetUserId, fresh).catch(() => {});
 
         const confirmedMe = await waitForAuthenticatedMe(targetUserId);
         if (confirmedMe?.id) {
@@ -494,7 +614,10 @@ export function AuthProvider({ children }: AuthProviderProps) {
         }
         return { ok: true };
       } catch (e) {
-        if (prevUid) setActiveVaultUserId(prevUid);
+        if (prevUid) {
+          setActiveVaultUserId(prevUid);
+          if (disconnectedPrevChat) void ensureAgoraChatConnected(prevUid);
+        }
         return {
           ok: false,
           error: {
@@ -518,22 +641,35 @@ export function AuthProvider({ children }: AuthProviderProps) {
     setIsIdentityTransitioning(true);
     setSignOutError(null);
     const exitingUid = ownerIdRef.current;
+    const online = isConvexOnline();
     try {
-      // 退出登录前先刷完当前账号待同步离线队列与健康 V2 数据，再挂断音视频、断开 Agora Chat 并抹除设备推送令牌
-      if (exitingUid) {
-        await flushOutboxNow(exitingUid).catch(() => {});
-        await flushHealthV2ForSignOut(exitingUid).catch(() => {});
+      // 在线时短时限刷完待同步队列并清除设备推送令牌；离线时直接跳过网络等待避免永久卡死
+      if (exitingUid && online) {
+        await Promise.race([
+          Promise.allSettled([flushOutboxNow(exitingUid), flushHealthV2ForSignOut(exitingUid)]),
+          new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+        ]);
       }
       await leaveAgoraRtcCall().catch(() => {});
       await logoutAgoraChat().catch(() => {});
-      if (convexClient && exitingUid) {
-        await convexClient.mutation(api.users.savePushToken, { expoPushToken: null }).catch(() => {});
+      if (convexClient && exitingUid && online) {
+        await Promise.race([
+          convexClient.mutation(api.users.savePushToken, { expoPushToken: null }),
+          new Promise<void>((resolve) => setTimeout(resolve, 2000)),
+        ]).catch(() => {});
+      }
+      if (exitingUid) {
+        clearRemotePushBoundForUser(exitingUid);
       }
       setActiveVaultUserId(null);
+      clearActiveVaultDraft();
       if (exitingUid) {
         await removeAccountTokens(exitingUid).catch(() => {});
       }
-      await convexSignOut();
+      await Promise.race([
+        convexSignOut(),
+        new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+      ]).catch(() => {});
       bumpAuthEpoch();
       setSignedUrlOwner(null);
       setProfileCacheOwner(null);

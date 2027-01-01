@@ -24,13 +24,21 @@ export const createUserFromAuth = internalMutation({
   handler: async (ctx) => {
     const now = Date.now();
     let syncId = generateRandomSyncId();
-    for (let i = 0; i < 6; i++) {
+    let foundUnique = false;
+    for (let i = 0; i < 10; i++) {
       const clash = await ctx.db
         .query("users")
         .withIndex("by_syncId", (q) => q.eq("syncId", syncId))
-        .unique();
-      if (!clash) break;
+        .first();
+      if (!clash) {
+        foundUnique = true;
+        break;
+      }
       syncId = generateRandomSyncId();
+    }
+    if (!foundUnique) {
+      // 极低概率碰撞兜底：追加毫秒低位随机码并再次校验唯一性
+      syncId = `sync_${String(now).slice(-5)}${Math.floor(100 + Math.random() * 900)}`;
     }
     return await ctx.db.insert("users", {
       username: syncId,

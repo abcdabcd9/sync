@@ -35,8 +35,23 @@ async function ensureAgoraChatUser(opts: {
     "Content-Type": "application/json",
   };
 
+  const fetchWithTimeout = async (url: string, init: RequestInit): Promise<Response> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12_000);
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } catch (err) {
+      if ((err as { name?: string } | null)?.name === "AbortError") {
+        throw new ConvexError({ code: "AGORA_TIMEOUT", message: "Agora Chat 服务端请求超时" });
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   // 先尝试创建用户
-  const createResp = await fetch(baseUrl, {
+  const createResp = await fetchWithTimeout(baseUrl, {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -52,8 +67,18 @@ async function ensureAgoraChatUser(opts: {
     if (uuid) return uuid;
   }
 
+  const createErrBody = await createResp.text().catch(() => "");
+  const alreadyExists =
+    createResp.status === 400 && /duplicate_unique_property_exists|already\s*exist/i.test(createErrBody);
+  if (!alreadyExists) {
+    throw new ConvexError({
+      code: "AGORA_CHAT_REGISTER_FAILED",
+      message: `Agora Chat 账号初始化失败 (${createResp.status}): ${createErrBody.slice(0, 120)}`,
+    });
+  }
+
   // 若已存在（400 duplicate_unique_property_exists），查询拿回既有 UUID
-  const getResp = await fetch(`${baseUrl}/${encodeURIComponent(opts.username)}`, {
+  const getResp = await fetchWithTimeout(`${baseUrl}/${encodeURIComponent(opts.username)}`, {
     method: "GET",
     headers,
   });

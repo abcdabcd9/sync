@@ -1,13 +1,13 @@
 import * as SecureStore from 'expo-secure-store';
-import type { ConvexReactClient } from 'convex/react';
+import { ConvexHttpClient } from 'convex/browser';
 import { api } from '../../convex/_generated/api';
 
 /**
  * 硬件加密多账号会话保险箱（基于 iOS Keychain / Android Keystore `expo-secure-store`）
  *
  * - 仅保存 Convex Auth 签发的 `{ accessToken, refreshToken }`，绝不保存明文密码；
- * - 每个 userId 配备独立异步互斥锁，避免主客户端自动刷新与副号监听刷新并发触发 Refresh Token 轮转冲突；
- * - 暴露 `mirrorActiveStorageToken` 给 `convexSecureStorage.setItem`，主账号每次静默续签自动回写保险箱。
+ * - 每个 userId 配备独立异步互斥锁，且刷新/吊销走独立 `ConvexHttpClient`（绝不复用 WebSocket 客户端，彻底杜绝 setAuth 8s 死锁与离线队列回放作废 RT）；
+ * - 暴露 `mirrorActiveStorageToken` 给 `convexSecureStorage.setItem`，仅当成对新双令牌齐备后才落盘，杜绝跨账号拼接污染。
  */
 export interface VaultedSessionTokens {
   accessToken: string;
@@ -25,15 +25,54 @@ const KEYCHAIN_OPTIONS: SecureStore.SecureStoreOptions | undefined =
     ? { keychainAccessible: KEYCHAIN_ACCESSIBLE }
     : undefined;
 
+function isIosKeychainTransientError(err: unknown): boolean {
+  const msg =
+    typeof err === 'object' && err !== null && 'message' in err
+      ? String((err as { message?: unknown }).message ?? '')
+      : String(err ?? '');
+  return /user interaction is not allowed/i.test(msg);
+}
+
+async function retryKeychainOp<T>(op: () => Promise<T>): Promise<T> {
+  const delays = [120, 250, 450];
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+    try {
+      return await op();
+    } catch (err) {
+      lastErr = err;
+      if (!isIosKeychainTransientError(err) || attempt === delays.length) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+    }
+  }
+  throw lastErr;
+}
+
 function vaultKeyForUser(userId: string): string {
   return `cvx_vault_${userId.replace(/[^A-Za-z0-9._-]/g, '_')}`;
 }
 
 let activeVaultUserId: string | null = null;
-const pendingActiveDraft: { accessToken: string | null; refreshToken: string | null } = {
+const pendingActiveDraft: {
+  accessToken: string | null;
+  refreshToken: string | null;
+  accessUpdatedAt: number;
+  refreshUpdatedAt: number;
+} = {
   accessToken: null,
   refreshToken: null,
+  accessUpdatedAt: 0,
+  refreshUpdatedAt: 0,
 };
+
+export function clearActiveVaultDraft(): void {
+  pendingActiveDraft.accessToken = null;
+  pendingActiveDraft.refreshToken = null;
+  pendingActiveDraft.accessUpdatedAt = 0;
+  pendingActiveDraft.refreshUpdatedAt = 0;
+}
 
 // 按 userId 串行化读写与刷新，彻底消除 Refresh Token 轮转竞争
 const userLocks = new Map<string, Promise<unknown>>();
@@ -80,9 +119,11 @@ export async function withAccountVaultLock<T>(
 async function readRawVault(userId: string): Promise<VaultedSessionTokens | null> {
   try {
     const key = vaultKeyForUser(userId);
-    const raw = KEYCHAIN_OPTIONS
-      ? await SecureStore.getItemAsync(key, KEYCHAIN_OPTIONS)
-      : await SecureStore.getItemAsync(key);
+    const raw = await retryKeychainOp(() =>
+      KEYCHAIN_OPTIONS
+        ? SecureStore.getItemAsync(key, KEYCHAIN_OPTIONS)
+        : SecureStore.getItemAsync(key),
+    );
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<VaultedSessionTokens> | null;
     if (
@@ -111,46 +152,46 @@ async function readRawVault(userId: string): Promise<VaultedSessionTokens | null
 async function writeRawVault(userId: string, tokens: VaultedSessionTokens): Promise<void> {
   const key = vaultKeyForUser(userId);
   const serialized = JSON.stringify(tokens);
-  if (KEYCHAIN_OPTIONS) {
-    await SecureStore.setItemAsync(key, serialized, KEYCHAIN_OPTIONS);
-  } else {
-    await SecureStore.setItemAsync(key, serialized);
-  }
+  await retryKeychainOp(() =>
+    KEYCHAIN_OPTIONS
+      ? SecureStore.setItemAsync(key, serialized, KEYCHAIN_OPTIONS)
+      : SecureStore.setItemAsync(key, serialized),
+  );
 }
 
 async function deleteRawVault(userId: string): Promise<void> {
   try {
     const key = vaultKeyForUser(userId);
-    if (KEYCHAIN_OPTIONS) {
-      await SecureStore.deleteItemAsync(key, KEYCHAIN_OPTIONS);
-    } else {
-      await SecureStore.deleteItemAsync(key);
-    }
+    await retryKeychainOp(() =>
+      KEYCHAIN_OPTIONS
+        ? SecureStore.deleteItemAsync(key, KEYCHAIN_OPTIONS)
+        : SecureStore.deleteItemAsync(key),
+    );
   } catch {}
 }
 
 export function setActiveVaultUserId(userId: string | null): void {
-  activeVaultUserId = userId;
-  // 若 auth provider 在 userId 落地前已经把最新双 token 写入草稿，立刻落入对应账号保险箱
-  if (userId && pendingActiveDraft.accessToken && pendingActiveDraft.refreshToken) {
-    const draft = {
-      accessToken: pendingActiveDraft.accessToken,
-      refreshToken: pendingActiveDraft.refreshToken,
-    };
-    void saveAccountTokens(userId, draft);
+  if (activeVaultUserId !== userId) {
+    // 身份切换或退出瞬间必须清空旧草稿，严禁把账号 A 残留的令牌写进账号 B 的保险箱
+    clearActiveVaultDraft();
   }
+  activeVaultUserId = userId;
 }
 
 /**
  * 供 `convexSecureStorage.setItem` 钩子调用：
  * 主账号登录或静默续签（每 5 分钟轮转）写入新 JWT / RefreshToken 时自动镜像到当前账号保险箱。
+ * 要求 JWT 与 RefreshToken 在同一轮写入周期（≤3s 内成对到达）才落盘，杜绝新旧半套错配。
  */
 export function mirrorActiveStorageToken(rawKey: string, value: string): void {
   if (!value) return;
+  const now = Date.now();
   if (rawKey.includes('__convexAuthJWT')) {
     pendingActiveDraft.accessToken = value;
+    pendingActiveDraft.accessUpdatedAt = now;
   } else if (rawKey.includes('__convexAuthRefreshToken')) {
     pendingActiveDraft.refreshToken = value;
+    pendingActiveDraft.refreshUpdatedAt = now;
   } else {
     return;
   }
@@ -160,11 +201,14 @@ export function mirrorActiveStorageToken(rawKey: string, value: string): void {
   const snapshotAccess = pendingActiveDraft.accessToken;
   const snapshotRefresh = pendingActiveDraft.refreshToken;
   if (!snapshotAccess || !snapshotRefresh) return;
+  if (Math.abs(pendingActiveDraft.accessUpdatedAt - pendingActiveDraft.refreshUpdatedAt) > 3000) {
+    return;
+  }
 
   void saveAccountTokens(uid, {
     accessToken: snapshotAccess,
     refreshToken: snapshotRefresh,
-  });
+  }).catch(() => {});
 }
 
 export async function saveAccountTokens(
@@ -200,25 +244,31 @@ export async function removeAccountTokens(userId: string): Promise<void> {
 }
 
 /**
- * 在按 userId 串行锁保护下刷新指定账号的 Convex 会话，并将轮转后的新 RefreshToken 立即落盘。
- * - 若服务端返回无效/已吊销会话，自动清理死令牌并返回 null。
+ * 在按 userId 串行锁保护下通过独立 HTTP 客户端刷新指定账号的 Convex 会话，并将轮转后的新 RefreshToken 立即落盘。
+ * - 使用 `ConvexHttpClient`（绝不复用 WebSocket `ConvexReactClient`），根治 `setAuth` 回调内 8s 死锁与离线重放作废 RT；
+ * - 若服务端返回无效/已吊销会话，自动清理死令牌并返回 null；
+ * - 断网/超时保留旧令牌不误删，但 `allowCachedOnNetworkError === false`（如强制续签）时返回 null 避免死循环。
  */
 export async function refreshVaultAccountTokens(
   userId: string,
-  client: ConvexReactClient,
+  deploymentUrl: string | null,
+  options?: { allowCachedOnNetworkError?: boolean },
 ): Promise<VaultedSessionTokens | null> {
+  if (!deploymentUrl) return null;
   return await withAccountVaultLock(userId, async () => {
     const existing = await readRawVault(userId);
     if (!existing?.refreshToken) return null;
 
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
     try {
+      const httpClient = new ConvexHttpClient(deploymentUrl);
       const res = (await Promise.race([
-        client.mutation(api.auth.refreshSession, {
+        httpClient.mutation(api.auth.refreshSession, {
           refreshToken: existing.refreshToken,
         }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('VAULT_REFRESH_TIMEOUT')), 8000),
-        ),
+        new Promise<never>((_, reject) => {
+          timeoutId = setTimeout(() => reject(new Error('VAULT_REFRESH_TIMEOUT')), 8000);
+        }),
       ])) as
         | {
             accessToken: string;
@@ -280,24 +330,36 @@ export async function refreshVaultAccountTokens(
         notifyVaultChange();
         return null;
       }
-      // 网络波动但已有未完全失效的 token：交由调用方决定是否使用缓存
-      return existing;
+      return options?.allowCachedOnNetworkError ? existing : null;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
     }
   });
 }
 
 /**
- * 吊销指定非活跃账号的服务端会话并清除其本机保险箱凭证（从本机移除账号时调用）。
+ * 吊销指定非活跃账号的服务端会话（先解绑本机远程推送 Token）并清除其本机保险箱凭证。
  */
 export async function revokeAndRemoveAccountSession(
   userId: string,
-  client: ConvexReactClient | null,
+  deploymentUrl: string | null,
 ): Promise<void> {
   const existing = await getAccountTokens(userId);
-  if (existing?.refreshToken && client) {
+  if (existing?.refreshToken && deploymentUrl) {
+    const httpClient = new ConvexHttpClient(deploymentUrl);
+    if (existing.accessToken) {
+      try {
+        httpClient.setAuth(existing.accessToken);
+        await Promise.race([
+          httpClient.mutation(api.users.savePushToken, { expoPushToken: null }),
+          new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+        ]);
+      } catch {}
+    }
     try {
+      httpClient.clearAuth();
       await Promise.race([
-        client.mutation(api.auth.signOut, { refreshToken: existing.refreshToken }),
+        httpClient.mutation(api.auth.signOut, { refreshToken: existing.refreshToken }),
         new Promise<void>((resolve) => setTimeout(resolve, 4000)),
       ]);
     } catch {}

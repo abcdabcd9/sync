@@ -52,7 +52,8 @@ export const listMyHistory = query({
       .withIndex("by_user_date", (q) =>
         q.eq("userId", me).gte("date", startDate).lte("date", endDate),
       )
-      .collect();
+      .order("desc")
+      .take(366);
   },
 });
 

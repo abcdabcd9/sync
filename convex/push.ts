@@ -48,6 +48,8 @@ export const sendPush = action({
       : baseTitle;
     const cleanBody = body.trim().slice(0, 200) || "发来一条新消息";
     const isCall = kind === "call";
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 12_000);
     try {
       const resp = await fetch("https://exp.host/--/api/v2/push/send", {
         method: "POST",
@@ -55,6 +57,7 @@ export const sendPush = action({
           Accept: "application/json",
           "Content-Type": "application/json",
         },
+        signal: controller.signal,
         body: JSON.stringify({
           to: info.targetToken,
           sound: "default",
@@ -73,25 +76,31 @@ export const sendPush = action({
       if (!resp.ok) {
         return { ok: false, reason: `EXPO_PUSH_${resp.status}` };
       }
-      // 检测 Expo 返回的 DeviceNotRegistered，自动清理已卸载/失效设备的陈旧 Token
+      // 检测 Expo 返回的错误（自动清理已卸载/失效设备的陈旧 Token，并透传其他推送错误）
       try {
         const json = (await resp.json()) as {
-          data?: { status?: string; details?: { error?: string } };
+          data?: { status?: string; message?: string; details?: { error?: string } };
         };
-        if (
-          json?.data?.status === "error" &&
-          json?.data?.details?.error === "DeviceNotRegistered"
-        ) {
-          await ctx.runMutation(internal.users.clearStalePushToken, {
-            userId: targetUserId,
-            staleToken: info.targetToken,
-          });
-          return { ok: true, skipped: true, reason: "DEVICE_NOT_REGISTERED" };
+        if (json?.data?.status === "error") {
+          const errCode = json.data.details?.error || json.data.message || "EXPO_TICKET_ERROR";
+          if (errCode === "DeviceNotRegistered") {
+            await ctx.runMutation(internal.users.clearStalePushToken, {
+              userId: targetUserId,
+              staleToken: info.targetToken,
+            });
+            return { ok: true, skipped: true, reason: "DEVICE_NOT_REGISTERED" };
+          }
+          return { ok: false, reason: errCode };
         }
       } catch {}
       return { ok: true };
-    } catch {
+    } catch (err) {
+      if ((err as { name?: string } | null)?.name === "AbortError") {
+        return { ok: false, reason: "PUSH_TIMEOUT" };
+      }
       return { ok: false, reason: "NETWORK_ERROR" };
+    } finally {
+      clearTimeout(timeoutId);
     }
   },
 });

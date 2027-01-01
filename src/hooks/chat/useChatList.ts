@@ -210,16 +210,21 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
       }
     }
 
-    if (!convexClient) {
+    if (!convexClient || !convexClient.connectionState().isWebSocketConnected) {
       if (!isStale()) setLoading(false);
       return;
     }
 
     try {
-      const [convexFriends, convexReqs, agoraSummaries] = await Promise.all([
-        convexClient.query(api.friends.listFriends, {}),
-        convexClient.query(api.friends.listPendingRequests, {}),
-        fetchAgoraConversationSummaries(currentUserId),
+      const [convexFriends, convexReqs, agoraSummaries] = await Promise.race([
+        Promise.all([
+          convexClient.query(api.friends.listFriends, {}),
+          convexClient.query(api.friends.listPendingRequests, {}),
+          fetchAgoraConversationSummaries(currentUserId),
+        ]),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('CHAT_LIST_TIMEOUT')), 7000),
+        ),
       ]);
       if (isStale()) return;
 

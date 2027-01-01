@@ -3,7 +3,7 @@ import * as SecureStore from 'expo-secure-store';
 import { ConvexReactClient } from 'convex/react';
 import type { TokenStorage } from '@convex-dev/auth/react';
 import { api } from '../../convex/_generated/api';
-import { mirrorActiveStorageToken } from './accountSessionVault';
+import { clearActiveVaultDraft, mirrorActiveStorageToken } from './accountSessionVault';
 
 const rawConvexUrl: string | undefined = process.env.EXPO_PUBLIC_CONVEX_URL;
 
@@ -86,6 +86,7 @@ export const convexSecureStorage: TokenStorage = {
     mirrorActiveStorageToken(key, value);
   },
   async removeItem(key: string): Promise<void> {
+    clearActiveVaultDraft();
     const safeKey = sanitizeSecureStoreKey(key);
     await retryKeychainOp(() =>
       KEYCHAIN_OPTIONS

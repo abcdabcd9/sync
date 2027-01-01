@@ -48,9 +48,15 @@ export function useTimeSync(): UseTimeSyncResult {
    * @returns {Promise<boolean>} 是否校准成功
    */
   const calibrate = useCallback(async (): Promise<boolean> => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      if (!convexClient) return false;
-      const result = await convexClient.query(api.health.getServerTime, {});
+      if (!convexClient || !convexClient.connectionState().isWebSocketConnected) return false;
+      const result = await Promise.race([
+        convexClient.query(api.health.getServerTime, {}),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('TIME_SYNC_TIMEOUT')), 4000);
+        }),
+      ]);
       if (!result?.serverTimeMs) return false;
 
       const nextOffset = result.serverTimeMs - Date.now();
@@ -65,6 +71,8 @@ export function useTimeSync(): UseTimeSyncResult {
       // 🍎 校准失败：保留旧 offset，降级使用上一次的校准结果（首次失败则用本地时间）
       console.warn('⚠️ 异国时空校准失败，沿用上一次的偏移量', e);
       return false;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }, [refreshToday]);
 

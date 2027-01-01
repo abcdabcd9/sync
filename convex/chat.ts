@@ -284,7 +284,7 @@ export const recallMessage = mutation({
       const candidates = await ctx.db
         .query("chatMessages")
         .withIndex("by_clientMsgId", (q) => q.eq("clientMsgId", clientMsgId))
-        .collect();
+        .take(20);
       row = candidates.find((c) => c.senderId === me) ?? null;
     }
     if (!row) return { ok: false, error: "消息不存在" };
@@ -323,8 +323,8 @@ export const updatePartnerInviteSubtype = mutation({
       )
       .first();
     if (!row) return { ok: false };
-    if (row.senderId !== me && row.receiverId !== me) {
-      throw new ConvexError({ code: "FORBIDDEN", message: "无权更新该邀请卡片" });
+    if (row.receiverId !== me) {
+      throw new ConvexError({ code: "FORBIDDEN", message: "仅被邀请方可更新搭子邀请状态" });
     }
     if (row.subtype !== "SYNC_PARTNER_INVITE") {
       return { ok: true };
@@ -354,7 +354,7 @@ export const deleteSingleMessage = mutation({
       const candidates = await ctx.db
         .query("chatMessages")
         .withIndex("by_clientMsgId", (q) => q.eq("clientMsgId", clientMsgId))
-        .collect();
+        .take(20);
       row = candidates.find((c) => c.senderId === me || c.receiverId === me) ?? null;
     }
     if (!row) return { ok: true };

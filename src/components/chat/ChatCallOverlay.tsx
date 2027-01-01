@@ -101,6 +101,15 @@ export default function ChatCallOverlay({
   const activeCallIdRef = useRef<Id<'callSignals'> | null>(null);
   const phaseRef = useRef(phase);
   const userEndedBeforeStartRef = useRef(false);
+  const selfAcceptedCallIdRef = useRef<Id<'callSignals'> | null>(null);
+  const acceptingInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   useEffect(() => {
     phaseRef.current = phase;
   }, [phase]);
@@ -284,7 +293,13 @@ export default function ChatCallOverlay({
       return () => clearTimeout(t);
     }
     // 被叫多端在线时，另一台设备已接听：本端立刻静默收起来电页，避免双端同时入房
-    if (direction === 'incoming' && phase === 'incoming' && callSignal.status === 'accepted') {
+    // 严格排除本机自己刚发起接听的来电（防止 enterRtcChannel 等待权限/令牌期间误自毁挂断）
+    if (
+      direction === 'incoming' &&
+      phase === 'incoming' &&
+      callSignal.status === 'accepted' &&
+      selfAcceptedCallIdRef.current !== callSignal._id
+    ) {
       const t = setTimeout(() => {
         void leaveAgoraRtcCall();
         onHangup({ kind, durationSec: 0, outcome: 'cancelled' });
@@ -386,36 +401,68 @@ export default function ChatCallOverlay({
   };
 
   const handleAcceptIncoming = async () => {
+    const isCallEnded = () => phaseRef.current === 'ended';
+    if (acceptingInFlightRef.current || isCallEnded()) return;
     if (!RTC_SUPPORTED) {
       Alert.alert('当前环境不支持通话', 'Expo Go 预览模式不包含原生音视频引擎，请使用开发版或正式版接听。');
       handleTransitionToEnded('declined');
       return;
     }
+    if (!convexClient?.connectionState().isWebSocketConnected) {
+      Alert.alert('网络已断开', '当前处于离线状态，无法接听通话。');
+      return;
+    }
+    acceptingInFlightRef.current = true;
     haptic.success();
     const cid = activeCallIdRef.current ?? incomingCallId ?? null;
-    if (cid && convexClient) {
-      try {
-        await convexClient.mutation(api.calls.updateCallStatus, { callId: cid, status: 'accepted' });
-      } catch {
-        setOutcome('missed');
-        setPhase('ended');
-        return;
-      }
-    }
-    const ch = incomingChannelName ?? callSignal?.channelName;
-    if (ch) {
-      const joined = await enterRtcChannel(ch, kind === 'video');
-      if (!joined) {
-        if (cid && convexClient) {
-          convexClient.mutation(api.calls.updateCallStatus, { callId: cid, status: 'ended' }).catch(() => {});
+    // 在调用 updateCallStatus 之前先标记本机接听，彻底防止服务端推送 accepted 触发「他端已接听」误挂断
+    if (cid) selfAcceptedCallIdRef.current = cid;
+    try {
+      if (cid && convexClient) {
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        try {
+          await Promise.race([
+            convexClient.mutation(api.calls.updateCallStatus, { callId: cid, status: 'accepted' }),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error('ACCEPT_TIMEOUT')), 8000);
+            }),
+          ]);
+        } catch {
+          if (mountedRef.current && !isCallEnded()) {
+            setOutcome('missed');
+            setPhase('ended');
+          }
+          return;
+        } finally {
+          if (timer) clearTimeout(timer);
         }
-        setOutcome('missed');
-        setPhase('ended');
-        Alert.alert('无法接通', '请检查麦克风/摄像头权限或网络状态后重试。');
+      }
+      if (!mountedRef.current || isCallEnded()) {
         return;
       }
+      const ch = incomingChannelName ?? callSignal?.channelName;
+      if (ch) {
+        const joined = await enterRtcChannel(ch, kind === 'video');
+        if (!mountedRef.current || isCallEnded()) {
+          void leaveAgoraRtcCall();
+          return;
+        }
+        if (!joined) {
+          if (cid && convexClient && convexClient.connectionState().isWebSocketConnected) {
+            convexClient.mutation(api.calls.updateCallStatus, { callId: cid, status: 'ended' }).catch(() => {});
+          }
+          setOutcome('missed');
+          setPhase('ended');
+          Alert.alert('无法接通', '请检查麦克风/摄像头权限或网络状态后重试。');
+          return;
+        }
+      }
+      if (mountedRef.current && !isCallEnded()) {
+        setPhase('connected');
+      }
+    } finally {
+      acceptingInFlightRef.current = false;
     }
-    setPhase('connected');
   };
 
   const handleReturnToChat = () => {

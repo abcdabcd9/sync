@@ -120,6 +120,16 @@ export function isPeerMutedSnapshot(userId: string | null | undefined, peerId: s
   return bucket.prefs.muted.includes(peerId);
 }
 
+/** 身份就绪时预热该账号的本地免打扰与置顶配置，确保冷启动/切号首条来信即刻遵守免打扰设置 */
+export function prefetchChatPrefs(userId: string | null | undefined): void {
+  if (!userId) return;
+  const storageKey = `${KEY_PREFIX}${userId}`;
+  const bucket = getBucket(storageKey);
+  if (!bucket.loaded) {
+    void hydrateBucket(storageKey);
+  }
+}
+
 /** 清理某好友在本地聊天偏好中的所有残留（删好友时调用） */
 export function cleanupFriendChatPrefs(userId: string | null | undefined, peerId: string | null | undefined): void {
   if (!userId || !peerId) return;
@@ -174,6 +184,9 @@ export function useChatPrefs(user: ChatPrefsUser | null | undefined): ChatPrefsA
     bucket.listeners.add(onChange);
     if (!bucket.loaded) {
       void hydrateBucket(storageKey);
+    } else {
+      // 防止首帧渲染与 useEffect 挂载之间完成水合而漏刷一次
+      queueMicrotask(onChange);
     }
     return () => {
       bucket.listeners.delete(onChange);

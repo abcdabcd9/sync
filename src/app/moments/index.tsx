@@ -28,7 +28,9 @@ import { useProfileCache } from '../../hooks/profile/useProfileCache';
 import { useQuery } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
 import {
+  cancelPendingMomentCreate,
   enqueueOutboxOp,
+  getPendingDeletedMomentIds,
   onOutboxMomentSynced,
   useOutboxMomentLikeOverlay,
 } from '../../services/offlineOutbox';
@@ -231,8 +233,13 @@ export default function MomentsScreen() {
     });
   }, [remoteRows, currentUserId, selfDisplayName, selfAvatarUrl]);
 
+  const [deletedRemoteIds, setDeletedRemoteIds] = useState<string[]>([]);
+
   const feedPosts = useMemo<MomentFeedPost[]>(() => {
-    const remoteIds = new Set(remotePosts.map((p) => p.id));
+    const pendingDeleted = getPendingDeletedMomentIds(user?.id);
+    for (const id of deletedRemoteIds) pendingDeleted.add(id);
+    const visibleRemote = remotePosts.filter((p) => !pendingDeleted.has(p.id));
+    const remoteIds = new Set(visibleRemote.map((p) => p.id));
     const localMapped: MomentFeedPost[] = localPosts
       .filter((lp) => !remoteIds.has(lp.id))
       .map((lp) => ({
@@ -249,7 +256,7 @@ export default function MomentsScreen() {
         source: 'local',
       }));
     const merged = [
-      ...remotePosts.map((rp) => ({
+      ...visibleRemote.map((rp) => ({
         ...rp,
         // 仅在离线队列尚有未确认点赞操作时叠加本地态；确认后完全尊重云端实时态，消除跨端点赞不同步
         liked: rp.id in pendingLikeOverlay ? Boolean(pendingLikeOverlay[rp.id]) : rp.liked,
@@ -257,7 +264,7 @@ export default function MomentsScreen() {
       ...localMapped,
     ];
     return merged.sort((a, b) => b.createdAt - a.createdAt);
-  }, [remotePosts, localPosts, localOnlyLikes, pendingLikeOverlay, uid, selfDisplayName, selfAvatarUrl]);
+  }, [remotePosts, localPosts, localOnlyLikes, pendingLikeOverlay, deletedRemoteIds, uid, user?.id, selfDisplayName, selfAvatarUrl]);
 
   const commitLocalPosts = useCallback(
     (updater: (prev: LocalMomentPost[]) => LocalMomentPost[]) => {
@@ -383,7 +390,10 @@ export default function MomentsScreen() {
         style: 'destructive',
         onPress: () => {
           commitLocalPosts((prev) => prev.filter((p) => p.id !== post.id));
-          if (post.source === 'remote' && user?.id) {
+          if (post.source === 'local' && user?.id) {
+            cancelPendingMomentCreate(user.id, post.id);
+          } else if (post.source === 'remote' && user?.id) {
+            setDeletedRemoteIds((prev) => (prev.includes(post.id) ? prev : [...prev, post.id]));
             enqueueOutboxOp(user.id, {
               kind: 'social.deleteMoment',
               payload: { momentId: post.id },

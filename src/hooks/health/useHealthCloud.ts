@@ -542,18 +542,25 @@ export function useHealthCloud(
     //      3) 旧载荷兼容：两者都缺 opId 且是同一对象 → 视为未变化。
     const submittedOpId = payload.opId ?? null;
     const submittedRef = payload;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      if (!convexClient) return false;
-      await convexClient.mutation(api.health.upsertMyDay, {
-        date: payload.recordDate,
-        waterMl: payload.water,
-        meals: toConvexMeals(payload.meals),
-      });
+      if (!convexClient || !convexClient.connectionState().isWebSocketConnected) return false;
+      await Promise.race([
+        convexClient.mutation(api.health.upsertMyDay, {
+          date: payload.recordDate,
+          waterMl: payload.water,
+          meals: toConvexMeals(payload.meals),
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('HEALTH_COMMIT_TIMEOUT')), 8000);
+        }),
+      ]);
       return true;
     } catch (e) {
       console.warn('⚠️ Convex 健康记录写入异常(保留待重试)', (e as { message?: string } | null)?.message || e);
       return false;
     } finally {
+      if (timer) clearTimeout(timer);
       inflightKeysRef.current.delete(key);
       // 🛡️ TASK-P0.3 / B4-L4-R1（L4-01 / I-9）：**in-flight 完成后自动补传**。
       //    释放 key 后，若该 key 仍有 pending 且它已**不是**本次提交的那一版，

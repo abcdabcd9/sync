@@ -38,13 +38,41 @@ export const listMoments = query({
   handler: async (ctx, { authorId, limit }) => {
     const me = await requireUserId(ctx);
     const cap = Math.min(Math.max(limit ?? 30, 1), 60);
-    const rows = authorId
-      ? await ctx.db
-          .query("moments")
-          .withIndex("by_author_time", (q) => q.eq("authorId", authorId))
-          .order("desc")
-          .take(cap)
-      : await ctx.db.query("moments").withIndex("by_time").order("desc").take(cap * 4);
+    let rows: Doc<"moments">[] = [];
+    if (authorId) {
+      rows = await ctx.db
+        .query("moments")
+        .withIndex("by_author_time", (q) => q.eq("authorId", authorId))
+        .order("desc")
+        .take(cap);
+    } else {
+      // 按当前用户的「自己 + 好友列表」定向拉取，杜绝全站陌生人发帖冲空好友朋友圈与全表响应式风暴
+      const [lowEdges, highEdges] = await Promise.all([
+        ctx.db
+          .query("friendships")
+          .withIndex("by_low", (q) => q.eq("userLow", me))
+          .take(200),
+        ctx.db
+          .query("friendships")
+          .withIndex("by_high", (q) => q.eq("userHigh", me))
+          .take(200),
+      ]);
+      const authorIdSet = new Set<Id<"users">>([me]);
+      for (const e of lowEdges) authorIdSet.add(e.userHigh);
+      for (const e of highEdges) authorIdSet.add(e.userLow);
+      const authorIds = Array.from(authorIdSet);
+      const perAuthorCap = Math.min(cap, Math.max(8, Math.ceil((cap * 2) / Math.max(1, authorIds.length))));
+      const buckets = await Promise.all(
+        authorIds.map((aid) =>
+          ctx.db
+            .query("moments")
+            .withIndex("by_author_time", (q) => q.eq("authorId", aid))
+            .order("desc")
+            .take(perAuthorCap),
+        ),
+      );
+      rows = buckets.flat().sort((a, b) => b.createdAt - a.createdAt);
+    }
 
     const visible = [];
     for (const m of rows) {
@@ -62,7 +90,7 @@ export const listMoments = query({
       const interactions = await ctx.db
         .query("momentInteractions")
         .withIndex("by_moment", (q) => q.eq("momentId", m._id))
-        .collect();
+        .take(200);
       const likes = interactions.filter((i) => i.kind === "like").map((i) => i.userId);
       const comments = await Promise.all(
         interactions
@@ -172,6 +200,20 @@ export const deleteMoment = mutation({
         if (!meta || meta.ownerId === me) {
           await ctx.storage.delete(sid);
           if (meta) await ctx.db.delete(meta._id);
+        }
+      } catch {}
+    }
+    // 同步清理 R2 媒体索引记录，确保已删动态的图片无法再被签出下载链接
+    for (const rawKey of m.mediaR2Keys ?? []) {
+      try {
+        const cleanKey = rawKey.trim().replace(/^r2:/i, "");
+        if (!cleanKey) continue;
+        const meta = await ctx.db
+          .query("mediaObjects")
+          .withIndex("by_r2Key", (q) => q.eq("r2Key", cleanKey))
+          .first();
+        if (meta && meta.ownerId === me) {
+          await ctx.db.delete(meta._id);
         }
       } catch {}
     }

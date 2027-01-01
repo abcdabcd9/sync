@@ -437,6 +437,7 @@ export const pullSyncBundle = mutation({
         ctx.db
           .query("healthRecordsV2")
           .withIndex("by_user_date", (q) => q.eq("userId", me))
+          .order("desc")
           .take(1000),
         ctx.db
           .query("healthPlans")

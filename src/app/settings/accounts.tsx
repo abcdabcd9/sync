@@ -6,7 +6,8 @@ import { useRouter } from 'expo-router';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { useAccountSwitcher } from '../../hooks/useAccountSwitcher';
-import { convexClient } from '../../services/convex';
+import { convexDeploymentUrl } from '../../services/convex';
+import { clearRemotePushBoundForUser } from '../../hooks/usePushNotifications';
 import {
   hasAccountSession,
   revokeAndRemoveAccountSession,
@@ -145,7 +146,8 @@ export default function AccountsSettingsScreen() {
           style: 'destructive',
           onPress: async () => {
             pauseSecondaryWatcher(account.id);
-            await revokeAndRemoveAccountSession(account.id, convexClient);
+            clearRemotePushBoundForUser(account.id);
+            await revokeAndRemoveAccountSession(account.id, convexDeploymentUrl);
             await forgetAccount(account.id);
             haptic.success();
           },

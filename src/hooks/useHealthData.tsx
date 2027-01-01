@@ -267,10 +267,15 @@ export function HealthProvider({ children }: HealthProviderProps) {
       }
     }
 
-    // 2️⃣ 云端刷新（Convex）：任何异常都只降级，绝不清空用户状态
+    // 2️⃣ 云端刷新（Convex）：断网立即降级本地缓存，绝不阻塞
     try {
-      if (!convexClient) throw new Error('convex-not-configured');
-      const me = await convexClient.query(api.users.getMe, {});
+      if (!convexClient || !convexClient.connectionState().isWebSocketConnected) {
+        throw new Error('offline');
+      }
+      const me = await Promise.race([
+        convexClient.query(api.users.getMe, {}),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('profile-timeout')), 6000)),
+      ]);
 
       if (profileUserIdRef.current !== uid) return;
       if (getProfileCacheGeneration() !== startGeneration) return;
@@ -281,9 +286,13 @@ export function HealthProvider({ children }: HealthProviderProps) {
           username: me.username,
           sync_id: me.syncId,
           nickname: me.nickname,
+          motto: me.bio ?? null,
           avatar_url: me.avatarUrl ?? null,
           cover_url: me.coverUrl ?? null,
           bound_partner_id: me.partnerId ?? null,
+          last_id_modified_at: me.syncIdUpdatedAt
+            ? new Date(me.syncIdUpdatedAt).toISOString()
+            : null,
         });
         if (getProfileCacheGeneration() !== startGeneration) return;
         setProfile(nextProfile as ProfileCacheRecord);
@@ -302,42 +311,34 @@ export function HealthProvider({ children }: HealthProviderProps) {
   }, [setPartnerId]);
 
   const loadAllData = async (): Promise<void> => {
-    // 🛡️ Round 4A / CR4-02：**先校验来源身份，再产生任何副作用**。
-    //    旧实现在第一行就无条件 userInteractedRef.current = false，
-    //    旧会话（A）的迟到 loadAllData 会把新会话（B）刚设置的交互保护锁解开，
-    //    随后 B 的云端回包就会覆盖 B 的本地秒级操作。
-    //    这里用回调创建时捕获的 originSnapshot 做 fail-closed 校验。
     if (!isIdentityCurrent(originSnapshot)) return;
 
-    // 🔓 每次强制刷新都解开"本地操作保护锁"：
-    //    否则用户交互过一次后锁永久为 true，跨天/切回前台时云端数据会被错误丢弃
     userInteractedRef.current = false;
 
-    // 🛡️ X-02 / CR-05：快照发起时的 owner + 会话代际。云端往返期间若身份
-    //    或会话已切换（含 A→B→A / 同账号重登），迟到的 health_records 响应
-    //    绝不能写进新账号/新会话的 V2 key。
     const loadOwnerId = user?.id ?? null;
     const loadEpoch = getSessionEpoch();
 
-    // 🍎 先校准时空法则（失败时 useTimeSync 内部会保留旧 offset）
-    await calibrate();
-
-    // 🛡️ Round 4A / CR4-02：异步边界 ①（calibrate 网络往返）后再校验一次。
-    if (!isIdentityCurrent(originSnapshot)) return;
-
-    // 校准后重新取一次"今天"，确保拿到的是最新偏移量下的日期
-    const currentDayStr = getDateStr();
-
-    // 1️⃣ 先读本地磁盘（含跨天清零）
+    // 1️⃣ 优先秒开本地磁盘（含跨天清零），确保断网冷启动 0ms 解除白屏占位
     await loadLocal();
-
-    // 🛡️ Round 4A / CR4-02：异步边界 ②（loadLocal 磁盘往返）后再校验一次。
     if (!isIdentityCurrent(originSnapshot)) return;
 
-    // 2️⃣ 再拉云端（Convex），拿到后显式覆盖本地（编排层负责串联 storage ↔ cloud）
-    if (user && convexClient) {
+    // 2️⃣ 在线时校准服务端时间（离线立即跳过，绝不卡死）；若校准后跨天则重读本地状态
+    const beforeDayStr = getDateStr();
+    const calibrated = await calibrate();
+    if (!isIdentityCurrent(originSnapshot)) return;
+    const currentDayStr = getDateStr();
+    if (calibrated && currentDayStr !== beforeDayStr) {
+      await loadLocal();
+      if (!isIdentityCurrent(originSnapshot)) return;
+    }
+
+    // 3️⃣ 再拉云端（Convex），断网直接跳过，带 6s 超时防挂起
+    if (user && convexClient && convexClient.connectionState().isWebSocketConnected) {
       try {
-        const me = await convexClient.query(api.users.getMe, {});
+        const me = await Promise.race([
+          convexClient.query(api.users.getMe, {}),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('health-me-timeout')), 6000)),
+        ]);
 
         if (!isIdentityCurrent(originSnapshot)) return;
 
@@ -659,19 +660,26 @@ export function HealthProvider({ children }: HealthProviderProps) {
     const selectionIdAtStart = selectedMeal ? selectedMeal.selectionId : null;
     userInteractedRef.current = true;
 
-    // ① storage 纯本地修改 → ② Haptics → ③ cloud.syncToCloud（防抖）
+    // ① storage 纯本地修改 → ② Haptics → ③ cloud.syncToCloud（防抖）→ ④ 立即关闭弹窗（绝不被离线网络查询阻塞）
     const newMeals: MealsStatus = { ...mealsStatus, [meal]: true };
     setMeals(newMeals);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    // 🛡️ BLOCK-01：回拨期间归属不确定 → 不同步云端，仅保留本地。
     if (!isBackwardSkew()) syncToCloud(waterAmount, newMeals, todayStr);
+    setSelectedMeal(prev => {
+      if (!prev) return prev;
+      if (prev.selectionId !== selectionIdAtStart) return prev;
+      return null;
+    });
 
-    // 伴侣通知（非阻塞，失败不影响本地状态）
-    if (user && convexClient) {
+    // 伴侣通知（后台异步非阻塞，断网跳过）
+    if (user && convexClient && convexClient.connectionState().isWebSocketConnected) {
       let targetId = partnerId;
       if (!targetId) {
         try {
-          const me = await convexClient.query(api.users.getMe, {});
+          const me = await Promise.race([
+            convexClient.query(api.users.getMe, {}),
+            new Promise<never>((_, reject) => setTimeout(() => reject(new Error('partner-lookup-timeout')), 5000)),
+          ]);
           if (!isIdentityCurrent(originSnapshot)) return;
           targetId = me?.partnerId ?? null;
           if (targetId) bindPartner(targetId);
@@ -683,18 +691,9 @@ export function HealthProvider({ children }: HealthProviderProps) {
       if (!isIdentityCurrent(originSnapshot)) return;
 
       if (targetId) {
-        sendPushNotification(targetId, '', `完成了 ${meal} 饮食打卡`, { type: 'health' });
+        void sendPushNotification(targetId, '', `完成了 ${meal} 饮食打卡`, { type: 'health' });
       }
     }
-    // 🛡️ Round 4A 收尾 / R4A-02（修复 2）：异步返回后清理选择前，必须确认
-    //    ① 身份仍是创建时身份；② 当前选中实例仍是本次操作对应的实例。
-    //    否则 A 的迟到 Promise 会清空 B 刚打开的选择，或清空同账号新打开的实例。
-    if (!isIdentityCurrent(originSnapshot)) return;
-    setSelectedMeal(prev => {
-      if (!prev) return prev;
-      if (prev.selectionId !== selectionIdAtStart) return prev;
-      return null;
-    });
   }, [visibleSelectedMeal, selectedMeal, mealsStatus, waterAmount, user, partnerId, bindPartner, syncToCloud, setMeals, originSnapshot, isIdentityCurrent, isBackwardSkew, rejectDueToSkew, todayStr]);
 
   const undoCheck = useCallback(() => {
@@ -766,6 +765,7 @@ export function HealthProvider({ children }: HealthProviderProps) {
   }, [user, partnerId, clearPartner, bindPartner, fetchPartnerRecord, applyPartnerRecord, getDateStr, originSnapshot, isIdentityCurrent]);
 
   const updateMaxWater = useCallback((val: number) => {
+    if (!isIdentityCurrent(originSnapshot)) return;
     setMaxWater(val);
     if (user?.id && Number.isFinite(val) && val > 0) {
       const rounded = Math.round(val);
@@ -773,14 +773,10 @@ export function HealthProvider({ children }: HealthProviderProps) {
         kind: 'health.patchPlanPrefs',
         payload: { waterGoalMl: rounded },
       });
-      if (convexClient) {
-        convexClient
-          .mutation(api.health.upsertMyDay, { date: todayStr, waterGoalMl: rounded })
-          .catch(() => {});
-      }
     }
-  }, [setMaxWater, user, todayStr]);
+  }, [setMaxWater, user, originSnapshot, isIdentityCurrent]);
   const updateMotto = useCallback((text: string) => {
+    if (!isIdentityCurrent(originSnapshot)) return;
     setMotto(text);
     if (user?.id) {
       // 仅更新健康首页寄语，不再误覆盖个人资料个性签名（users.bio），且走离线队列断网也可改
@@ -789,7 +785,7 @@ export function HealthProvider({ children }: HealthProviderProps) {
         payload: { motto: text },
       });
     }
-  }, [setMotto, user]);
+  }, [setMotto, user, originSnapshot, isIdentityCurrent]);
   const updateMealGuide = useCallback((meal: MealName, text: string) => { setMealGuide(meal, text); }, [setMealGuide]);
 
   // 顺序：① storage 纯本地重置 → ② Haptics → ③ cloud.syncToCloud（防抖）

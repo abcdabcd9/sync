@@ -73,6 +73,9 @@ export const transcribeAudio = action({
       if (!blob) {
         throw new ConvexError({ code: "NOT_FOUND", message: "音频文件不存在" });
       }
+      if (blob.size > 24 * 1024 * 1024) {
+        throw new ConvexError({ code: "PAYLOAD_TOO_LARGE", message: "录音文件过大，请缩短录音时长" });
+      }
       const form = new FormData();
       form.append("file", blob, "audio.m4a");
       form.append("model", "whisper-large-v3-turbo");

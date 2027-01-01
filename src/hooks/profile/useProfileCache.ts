@@ -175,6 +175,9 @@ export async function fetchProfileFromCloud(
 ): Promise<FetchProfileResult> {
   if (!userId) return { data: null, error: new Error('no-user') };
   if (!convexClient) return { data: null, error: new Error('convex-not-configured') };
+  if (!convexClient.connectionState().isWebSocketConnected) {
+    return { data: null, error: new Error('offline') };
+  }
 
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
@@ -354,9 +357,14 @@ export function useProfileCache(
 
   /** 本地乐观更新（如保存昵称/Sync ID 成功后），同时回写缓存 */
   const updateLocalProfile = useCallback((patch: ProfileCacheRecord) => {
+    const activeUid = paramsRef.current.userId;
     setProfile(prev => {
       const next = normalizeProfile({ ...(prev || {}), ...patch });
-      if (next?.id) writeProfileCache(next, generationRef.current);
+      if (next?.id && (!activeUid || next.id === activeUid)) {
+        const curGen = getProfileCacheGeneration();
+        generationRef.current = curGen;
+        writeProfileCache(next, curGen);
+      }
       return next;
     });
   }, []);

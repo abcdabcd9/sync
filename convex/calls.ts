@@ -91,8 +91,11 @@ export const updateCallStatus = mutation({
     if (call.callerId !== me && call.calleeId !== me) {
       throw new ConvexError({ code: "FORBIDDEN", message: "无权操作该通话" });
     }
-    // 已终结的通话不可逆转回振铃/接通态
+    // 已终结的通话不可逆转回振铃/接通态；若被叫在对方取消瞬间点接听，必须显式报错避免客户端继续进房
     if (call.status === "ended" || call.status === "declined" || call.status === "cancelled") {
+      if (status === "accepted") {
+        throw new ConvexError({ code: "INVALID_TRANSITION", message: "通话已结束或已被取消" });
+      }
       return { ok: true };
     }
     if (status === "accepted" || status === "declined") {
@@ -100,8 +103,14 @@ export const updateCallStatus = mutation({
         throw new ConvexError({ code: "INVALID_TRANSITION", message: "仅被叫方可在振铃阶段接听或拒绝" });
       }
     }
-    if (status === "cancelled" && call.callerId !== me) {
-      throw new ConvexError({ code: "INVALID_TRANSITION", message: "仅主叫方可取消呼叫" });
+    if (status === "cancelled") {
+      if (call.callerId !== me) {
+        throw new ConvexError({ code: "INVALID_TRANSITION", message: "仅主叫方可取消呼叫" });
+      }
+      // 并发竞态保护：若被叫刚刚接通，迟到的 cancelled 不得覆盖 accepted
+      if (call.status !== "ringing") {
+        return { ok: true };
+      }
     }
     await ctx.db.patch(callId, { status, updatedAt: Date.now() });
     return { ok: true };

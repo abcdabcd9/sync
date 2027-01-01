@@ -22,14 +22,23 @@ export async function sendPushNotification(
   if (!convexClient) {
     return { ok: false, reason: 'convex not configured' };
   }
+  if (!convexClient.connectionState().isWebSocketConnected) {
+    return { ok: false, reason: 'offline' };
+  }
 
+  let timer: ReturnType<typeof setTimeout> | null = null;
   try {
-    const res = await convexClient.action(api.push.sendPush, {
-      targetUserId: receiverId as Id<'users'>,
-      title: title || undefined,
-      body,
-      data,
-    });
+    const res = await Promise.race([
+      convexClient.action(api.push.sendPush, {
+        targetUserId: receiverId as Id<'users'>,
+        title: title || undefined,
+        body,
+        data,
+      }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('PUSH_TIMEOUT')), 8000);
+      }),
+    ]);
     if (!res?.ok) {
       return { ok: false, reason: res?.reason || 'push failed' };
     }
@@ -38,6 +47,8 @@ export async function sendPushNotification(
     const msg = (error as { message?: string } | null)?.message ?? String(error);
     console.warn('⚠️ 发送推送异常:', msg);
     return { ok: false, reason: msg };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 // --- END OF FILE src/services/pushService.ts ---

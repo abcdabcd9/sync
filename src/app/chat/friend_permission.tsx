@@ -6,8 +6,7 @@ import { useLocalSearchParams } from 'expo-router';
 import { useQuery } from 'convex/react';
 
 import { api } from '../../../convex/_generated/api';
-import type { Id } from '../../../convex/_generated/dataModel';
-import { convexClient } from '../../services/convex';
+import { enqueueOutboxOp } from '../../services/offlineOutbox';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
@@ -74,15 +73,16 @@ export default function FriendPermissionScreen() {
     haptic.selection();
     setLocalOverride({ key: storageKey, value: key });
     AsyncStorage.setItem(storageKey, key).catch(() => {});
-    if (convexClient && id) {
+    if (user?.id && id) {
       const chatOnly = key === 'chat';
-      convexClient
-        .mutation(api.friends.updateFriendMeta, {
-          friendId: id as Id<'users'>,
+      enqueueOutboxOp(user.id, {
+        kind: 'friend.updateMeta',
+        payload: {
+          friendId: id,
           hideMyMoments: chatOnly,
           hideTheirMoments: chatOnly,
-        })
-        .catch(() => {});
+        },
+      });
     }
     haptic.success();
   };

@@ -45,11 +45,38 @@ async function readLocalBlobChecked(localUri: string): Promise<Blob> {
   return blob;
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number, code: string): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<never>((_, reject) => setTimeout(() => reject(new Error(code)), ms)),
-  ]);
+async function withTimeout<T>(promise: Promise<T>, ms: number, code: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(code)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function fetchWithAbortTimeout(
+  url: string,
+  init: RequestInit,
+  ms: number,
+  code: string,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (controller.signal.aborted) {
+      throw new Error(code);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function assertConvexOnline(): void {
@@ -78,12 +105,13 @@ export async function uploadLocalUriToConvex(
     'UPLOAD_URL_TIMEOUT',
   );
 
-  const uploadResp = await withTimeout(
-    fetch(uploadUrl, {
+  const uploadResp = await fetchWithAbortTimeout(
+    uploadUrl,
+    {
       method: 'POST',
       headers: { 'Content-Type': mimeType || blob.type || 'application/octet-stream' },
       body: blob,
-    }),
+    },
     30000,
     'UPLOAD_PUT_TIMEOUT',
   );
@@ -131,12 +159,13 @@ export async function uploadLocalUriToR2OrConvex(
       10000,
       'R2_SIGN_TIMEOUT',
     );
-    const putResp = await withTimeout(
-      fetch(uploadUrl, {
+    const putResp = await fetchWithAbortTimeout(
+      uploadUrl,
+      {
         method: 'PUT',
         headers: { 'Content-Type': mimeType || blob.type || 'application/octet-stream' },
         body: blob,
-      }),
+      },
       30000,
       'R2_PUT_TIMEOUT',
     );
@@ -149,11 +178,17 @@ export async function uploadLocalUriToR2OrConvex(
       url: readUrl,
     };
   } catch (err) {
-    // 断网直接快速失败，不进入降级重试避免卡死或误触发后台排队
-    if (!client.connectionState().isWebSocketConnected) {
+    // 断网或网络超时直接快速失败，不进入二次降级等待
+    const msg = String((err as { message?: unknown } | null)?.message ?? '');
+    if (
+      !client.connectionState().isWebSocketConnected ||
+      msg === 'R2_SIGN_TIMEOUT' ||
+      msg === 'R2_PUT_TIMEOUT' ||
+      msg === 'OFFLINE_NO_NETWORK'
+    ) {
       throw err;
     }
-    console.warn('⚠️ R2 上传降级至 Convex Storage:', (err as { message?: string } | null)?.message ?? err);
+    console.warn('⚠️ R2 上传降级至 Convex Storage:', msg || err);
     return await uploadLocalUriToConvex(localUri, scope, mimeType);
   }
 }

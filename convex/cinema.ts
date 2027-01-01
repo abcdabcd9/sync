@@ -3,7 +3,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { areFriends, isBlockedBetween, requireUserId } from "./lib/authGuard";
 
-const MEMBER_ONLINE_TTL_MS = 30_000;
+const MEMBER_ONLINE_TTL_MS = 40_000;
 const MAX_DANMAKU_RETURN = 100;
 
 async function upsertMemberPresence(
@@ -165,7 +165,8 @@ export const updateRoomState = mutation({
       if (!(await canAccessRoom(ctx, me, room))) {
         throw new ConvexError({ code: "FORBIDDEN", message: "无权操作该放映厅" });
       }
-      if (room.endedAt && room.hostUserId !== me) {
+      // 已结束的放映厅不再接受在途播放/同步指令（防止退房瞬间残留 AUTO_SYNC/PAUSE 误复活房间）
+      if (room.endedAt) {
         return { ok: false, stateSeq: room.stateSeq, serverNow: now };
       }
     }
@@ -205,7 +206,6 @@ export const updateRoomState = mutation({
       lastActorId: me,
       ...(args.senderDeviceId !== undefined ? { lastActorDeviceId: args.senderDeviceId } : {}),
       stateSeq: nextSeq,
-      ...(room.hostUserId === me ? { endedAt: undefined } : {}),
       updatedAt: now,
     });
     if (args.senderDeviceId) {
@@ -323,6 +323,9 @@ export const sendDanmaku = mutation({
       .unique();
     if (!room || !(await canAccessRoom(ctx, me, room))) {
       throw new ConvexError({ code: "FORBIDDEN", message: "无权向该放映厅发送弹幕" });
+    }
+    if (room.endedAt) {
+      return { ok: false };
     }
     const clean = text.trim().slice(0, 120);
     if (!clean) return { ok: false };

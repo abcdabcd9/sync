@@ -126,6 +126,7 @@ export async function joinAgoraRtcCall(opts: JoinRtcCallOptions): Promise<boolea
   if (!rtc) return false;
   const mySeq = ++joinSeq;
   let createdEngine: IRtcEngine | null = null;
+  let createdHandler: IRtcEngineEventHandler | null = null;
   try {
     if (!convexClient.connectionState().isWebSocketConnected) {
       return false;
@@ -158,17 +159,31 @@ export async function joinAgoraRtcCall(opts: JoinRtcCallOptions): Promise<boolea
       channelProfile: rtc.ChannelProfileType.ChannelProfileCommunication,
     });
 
+    let renewInFlight = false;
     const renewRtcToken = async () => {
-      if (!convexClient || activeEngine !== engine || !activeChannelName) return;
+      if (renewInFlight || !convexClient || activeEngine !== engine || !activeChannelName) return;
+      if (!convexClient.connectionState().isWebSocketConnected) return;
+      renewInFlight = true;
+      let timer: ReturnType<typeof setTimeout> | null = null;
       try {
-        const refreshed = await convexClient.action(api.agora.getRtcToken, {
-          channelName: activeChannelName,
-          uid: 0,
-        });
+        const refreshed = await Promise.race([
+          convexClient.action(api.agora.getRtcToken, {
+            channelName: activeChannelName,
+            uid: 0,
+          }),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('RTC_RENEW_TIMEOUT')), 8000);
+          }),
+        ]);
         if (activeEngine === engine && refreshed?.token) {
           engine.renewToken(refreshed.token);
         }
-      } catch {}
+      } catch {
+        // 断网或超时静默忽略，待声网重连回调再次续签
+      } finally {
+        if (timer) clearTimeout(timer);
+        renewInFlight = false;
+      }
     };
 
     const handler: IRtcEngineEventHandler = {
@@ -202,6 +217,7 @@ export async function joinAgoraRtcCall(opts: JoinRtcCallOptions): Promise<boolea
       },
     };
     engine.registerEventHandler(handler);
+    createdHandler = handler;
     engine.enableAudio();
     try {
       engine.setDefaultAudioRouteToSpeakerphone(opts.isVideo);
@@ -227,10 +243,14 @@ export async function joinAgoraRtcCall(opts: JoinRtcCallOptions): Promise<boolea
     activeHandler = handler;
     activeChannelName = channelName;
     createdEngine = null;
+    createdHandler = null;
     return true;
   } catch (e) {
     if (createdEngine) {
       try {
+        if (createdHandler) {
+          createdEngine.unregisterEventHandler(createdHandler);
+        }
         createdEngine.stopPreview();
         createdEngine.leaveChannel();
         createdEngine.release();
@@ -266,24 +286,26 @@ export function enableRtcRemoteVideoSubscription(): void {
 }
 
 export async function setRtcCameraEnabled(enabled: boolean): Promise<boolean> {
-  if (!activeEngine) return false;
+  const targetEngine = activeEngine;
+  if (!targetEngine) return false;
   if (enabled) {
     const granted = await ensureCameraPermission();
     if (!granted) return false;
   }
   try {
-    if (!activeEngine) return false;
+    // 权限弹窗等待期间若已挂断或切入另一通纯语音通话，绝不误开新通话摄像头
+    if (!activeEngine || activeEngine !== targetEngine) return false;
     if (enabled) {
-      activeEngine.enableVideo();
-      activeEngine.muteLocalVideoStream(false);
-      activeEngine.startPreview();
-      activeEngine.updateChannelMediaOptions({
+      targetEngine.enableVideo();
+      targetEngine.muteLocalVideoStream(false);
+      targetEngine.startPreview();
+      targetEngine.updateChannelMediaOptions({
         publishCameraTrack: true,
         autoSubscribeVideo: true,
       });
     } else {
-      activeEngine.muteLocalVideoStream(true);
-      activeEngine.updateChannelMediaOptions({
+      targetEngine.muteLocalVideoStream(true);
+      targetEngine.updateChannelMediaOptions({
         publishCameraTrack: false,
       });
     }
