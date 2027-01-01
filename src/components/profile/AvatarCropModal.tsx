@@ -14,7 +14,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { Image } from 'expo-image';
-import * as ImageManipulator from 'expo-image-manipulator';
+import { safeManipulateImage, type ImageManipulatorAction } from '../../utils/safeImageManipulator';
 import { Ionicons } from '@expo/vector-icons';
 import * as MediaLibrary from 'expo-media-library/legacy';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -272,7 +272,7 @@ export default function AvatarCropModal({
     try {
       const naturalW = cropDims?.width ?? 0;
       const naturalH = cropDims?.height ?? 0;
-      const actions: ImageManipulator.Action[] = [];
+      const actions: ImageManipulatorAction[] = [];
       if (naturalW > 0 && naturalH > 0) {
         // 预览图以 cover 模式铺满 cropDiameter × cropDiameter 并乘以 scale、偏移 panBridge
         const baseFit = Math.max(cropDiameter / naturalW, cropDiameter / naturalH);
@@ -286,12 +286,12 @@ export default function AvatarCropModal({
         actions.push({ crop: { originX, originY, width: cropW, height: cropH } });
       }
       actions.push({ resize: { width: 640 } });
-      const result = await ImageManipulator.manipulateAsync(cropUri, actions, {
+      const result = await safeManipulateImage(cropUri, actions, {
         compress: 0.88,
-        format: ImageManipulator.SaveFormat.JPEG,
+        format: 'jpeg',
       });
       haptic.success();
-      onConfirmUri(result.uri);
+      onConfirmUri(result?.uri || cropUri);
     } catch {
       haptic.success();
       onConfirmUri(cropUri);

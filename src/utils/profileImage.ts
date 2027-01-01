@@ -1,6 +1,6 @@
 import { Alert, Linking } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
-import * as ImageManipulator from 'expo-image-manipulator';
+import { safeManipulateImage, type ImageManipulatorAction } from './safeImageManipulator';
 import { File, Paths } from 'expo-file-system';
 
 /**
@@ -44,33 +44,35 @@ export async function saveNormalizedProfileImage(
 ): Promise<string> {
   let readyUri = sourceUri;
   try {
-    const actions: ImageManipulator.Action[] =
+    const actions: ImageManipulatorAction[] =
       maxEdge > 0 ? [{ resize: { width: maxEdge } }] : [];
     // 若无法预先获知宽高，仅在头像（640）或明显超宽时缩放；封面先以 JPEG 0.85 转码避免放大窄图
-    const manipulated = await ImageManipulator.manipulateAsync(
+    const manipulated = await safeManipulateImage(
       sourceUri,
       prefix === 'profile_avatar' ? actions : [],
       {
         compress: prefix === 'profile_avatar' ? 0.88 : 0.84,
-        format: ImageManipulator.SaveFormat.JPEG,
+        format: 'jpeg',
       },
     );
-    readyUri = manipulated.uri || sourceUri;
-    // 封面若长边超过 maxEdge 再等比缩小一次，确保极高像素 iPhone 48MP 照片不爆内存
-    if (
-      prefix === 'profile_cover' &&
-      maxEdge > 0 &&
-      Math.max(manipulated.width || 0, manipulated.height || 0) > maxEdge
-    ) {
-      const resizeAction: ImageManipulator.Action =
-        (manipulated.width || 0) >= (manipulated.height || 0)
-          ? { resize: { width: maxEdge } }
-          : { resize: { height: maxEdge } };
-      const resized = await ImageManipulator.manipulateAsync(readyUri, [resizeAction], {
-        compress: 0.84,
-        format: ImageManipulator.SaveFormat.JPEG,
-      });
-      if (resized.uri) readyUri = resized.uri;
+    if (manipulated) {
+      readyUri = manipulated.uri || sourceUri;
+      // 封面若长边超过 maxEdge 再等比缩小一次，确保极高像素 iPhone 48MP 照片不爆内存
+      if (
+        prefix === 'profile_cover' &&
+        maxEdge > 0 &&
+        Math.max(manipulated.width || 0, manipulated.height || 0) > maxEdge
+      ) {
+        const resizeAction: ImageManipulatorAction =
+          (manipulated.width || 0) >= (manipulated.height || 0)
+            ? { resize: { width: maxEdge } }
+            : { resize: { height: maxEdge } };
+        const resized = await safeManipulateImage(readyUri, [resizeAction], {
+          compress: 0.84,
+          format: 'jpeg',
+        });
+        if (resized?.uri) readyUri = resized.uri;
+      }
     }
   } catch {
     // 转码异常时保留原 URI 继续落盘

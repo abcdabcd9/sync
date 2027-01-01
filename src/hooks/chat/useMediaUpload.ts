@@ -3,7 +3,7 @@ import type { LocalChatMessage } from './useChatMessages';
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { Alert, Linking, Platform } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
-import * as ImageManipulator from 'expo-image-manipulator';
+import { safeManipulateImage, type ImageManipulatorAction } from '../../utils/safeImageManipulator';
 import * as VideoThumbnails from 'expo-video-thumbnails';
 import { File } from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
@@ -159,7 +159,7 @@ async function prepareImageForUpload(
     return { uri: asset.uri, width: origW, height: origH };
   }
   try {
-    const actions: ImageManipulator.Action[] = [];
+    const actions: ImageManipulatorAction[] = [];
     if (origW > 0 && origH > 0) {
       const longEdge = Math.max(origW, origH);
       if (longEdge > MAX_COMPRESSED_EDGE) {
@@ -170,10 +170,13 @@ async function prepareImageForUpload(
         );
       }
     }
-    const manipulated = await ImageManipulator.manipulateAsync(asset.uri, actions, {
+    const manipulated = await safeManipulateImage(asset.uri, actions, {
       compress: 0.72,
-      format: ImageManipulator.SaveFormat.JPEG,
+      format: 'jpeg',
     });
+    if (!manipulated) {
+      return { uri: asset.uri, width: origW, height: origH };
+    }
     return {
       uri: manipulated.uri,
       width: manipulated.width || origW,

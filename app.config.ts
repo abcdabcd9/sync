@@ -6,7 +6,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   return {
     ...config,
     name: isDevVariant ? 'Sync test' : config.name ?? 'Sync',
-    version: isDevVariant ? '3.0.2' : config.version ?? '2.0.3',
+    version: isDevVariant ? '3.0.2' : config.version ?? '2.1.0',
     slug: config.slug ?? 'my-app',
     ios: {
       ...config.ios,
