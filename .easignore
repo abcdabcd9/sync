@@ -23,14 +23,6 @@ web-build
 .env.*
 !.env.example
 
-# Supabase 本地开发配置（可能含 service_role key / JWT secret）
-supabase/.env
-supabase/.env.*
-supabase/functions/.env
-supabase/functions/.env.*
-supabase/.temp
-supabase/.branches
-
 # ---- 🔴 签名与证书 ----
 *.jks
 *.keystore
