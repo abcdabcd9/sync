@@ -1,0 +1,70 @@
+export interface InAppNotificationPayload {
+  id: string;
+  type: 'chat' | 'friend_request' | 'cinema' | 'health' | 'system';
+  title: string;
+  body: string;
+  targetId?: string;
+  targetName?: string;
+  roomId?: string;
+  createdAt: number;
+}
+
+export type InAppNotificationInput = Omit<InAppNotificationPayload, 'id' | 'createdAt'>;
+
+type BannerListener = (event: { kind: 'show'; item: InAppNotificationPayload } | { kind: 'dismiss'; targetId?: string }) => void;
+
+const listeners = new Set<BannerListener>();
+const recentDedup = new Map<string, number>();
+const DEDUP_WINDOW_MS = 3500;
+
+function isDuplicate(input: InAppNotificationInput): boolean {
+  const now = Date.now();
+  // 清理过期去重键
+  for (const [k, ts] of recentDedup.entries()) {
+    if (now - ts > DEDUP_WINDOW_MS) recentDedup.delete(k);
+  }
+  const key = `${input.type}:${input.targetId ?? ''}:${input.roomId ?? ''}:${input.body.trim()}`;
+  const prev = recentDedup.get(key);
+  if (prev !== undefined && now - prev <= DEDUP_WINDOW_MS) {
+    return true;
+  }
+  recentDedup.set(key, now);
+  return false;
+}
+
+/**
+ * 在软件前台顶部弹出应用内 Liquid Glass 通知横幅（自动对 Agora 实时通道与远程推送做 3.5s 去重）
+ */
+export function showInAppNotification(input: InAppNotificationInput): void {
+  if (!input.title && !input.body) return;
+  if (isDuplicate(input)) return;
+
+  const item: InAppNotificationPayload = {
+    ...input,
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    createdAt: Date.now(),
+  };
+  for (const fn of listeners) {
+    try {
+      fn({ kind: 'show', item });
+    } catch {}
+  }
+}
+
+/**
+ * 主动收起当前展示的应用内通知（传入 targetId 时仅收起对应会话的横幅）
+ */
+export function dismissInAppNotification(targetId?: string): void {
+  for (const fn of listeners) {
+    try {
+      fn({ kind: 'dismiss', targetId });
+    } catch {}
+  }
+}
+
+export function subscribeInAppNotifications(listener: BannerListener): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}

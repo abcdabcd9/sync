@@ -27,6 +27,7 @@ import { flushOutboxNow } from '../services/offlineOutbox';
 import { retryHealthV2PendingSync } from '../hooks/health/useHealthV2Store';
 import { triggerSignedUrlRetry } from '../hooks/chat/useSignedMediaUrl';
 import ChatCallOverlay from '../components/chat/ChatCallOverlay';
+import InAppNotificationBanner from '../components/ui/InAppNotificationBanner';
 
 // 🔒 安全审计 #10：无需登录即可访问的公开路由白名单
 const PUBLIC_ROUTES = new Set<string | undefined>(['auth']);
@@ -159,6 +160,7 @@ function RootNavigation() {
         <Stack.Screen name="cinema-downloads" />
       </Stack>
       <FloatingPlayer />
+      <InAppNotificationBanner />
       <GlobalIncomingCallOverlay />
       <OfflineSyncBridge />
     </View>

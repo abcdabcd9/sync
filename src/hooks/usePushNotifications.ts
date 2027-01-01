@@ -1,6 +1,6 @@
 // --- START OF FILE src/hooks/usePushNotifications.ts ---
 import { useEffect, useRef } from 'react';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
 import { AndroidImportance } from 'expo-notifications';
@@ -13,12 +13,22 @@ import { getAppSettingsSnapshot } from './useAppSettings';
 import { useAuth } from './useAuth';
 import { getActiveChatConvexPeerId } from '../services/agoraChat';
 import { isPeerMutedSnapshot } from './chat/useChatPrefs';
+import { showInAppNotification } from '../services/inAppNotificationBus';
 
 let currentNotificationOwnerId: string | null = null;
 const handledColdStartIds = new Set<string>();
 
 Notifications.setNotificationHandler({
   handleNotification: async (notification) => {
+    // 位于软件内（前台）时一律不弹系统级通知弹窗，交由软件内顶部 Liquid Glass 横幅展示
+    if (AppState.currentState === 'active') {
+      return {
+        shouldShowBanner: false,
+        shouldShowList: false,
+        shouldPlaySound: false,
+        shouldSetBadge: false,
+      };
+    }
     const s = getAppSettingsSnapshot();
     const data = (notification?.request?.content?.data ?? {}) as PushNotificationData;
     const isCall = data?.type === 'call';
@@ -31,7 +41,6 @@ Notifications.setNotificationHandler({
       };
     }
     if (data?.type === 'chat' && data?.targetId) {
-      // 当前正停留在与该好友的聊天室里，或该好友已设消息免打扰：静默抑制前台横幅与铃声
       const activePeer = getActiveChatConvexPeerId();
       if (
         (activePeer && activePeer === data.targetId) ||
@@ -62,7 +71,9 @@ interface PushNotificationData {
 }
 
 /**
- * 触发本机系统级本地通知（用于 Agora Chat 长连接收到消息时——国内无谷歌安卓 0 延迟弹窗响铃）
+ * 触发聊天消息提醒：
+ * - 软件位于前台时：弹出软件内顶部 Liquid Glass 横幅（不弹系统通知）；
+ * - 软件位于后台/锁屏时：触发系统级本地通知（国内无谷歌安卓同样 0 延迟响铃弹窗）。
  */
 export async function presentLocalChatNotification(opts: {
   title: string;
@@ -73,16 +84,33 @@ export async function presentLocalChatNotification(opts: {
   const s = getAppSettingsSnapshot();
   if (s.notifyMessage === false) return;
   if (isPeerMutedSnapshot(currentNotificationOwnerId, opts.targetId)) return;
+  const activePeer = getActiveChatConvexPeerId();
+  if (activePeer && activePeer === opts.targetId) return;
+
+  const displayBody = s.messagePreview === false ? '发来一条新消息' : (opts.body || '发来一条新消息');
+  const displayTitle = opts.title || '新消息';
+
+  if (AppState.currentState === 'active') {
+    showInAppNotification({
+      type: 'chat',
+      title: displayTitle,
+      body: displayBody,
+      targetId: opts.targetId,
+      targetName: opts.targetName || displayTitle,
+    });
+    return;
+  }
+
   try {
     await Notifications.scheduleNotificationAsync({
       content: {
-        title: opts.title || '新消息',
-        body: s.messagePreview === false ? '发来一条新消息' : (opts.body || '发来一条新消息'),
+        title: displayTitle,
+        body: displayBody,
         sound: s.notifySound !== false,
         data: {
           type: 'chat',
           targetId: opts.targetId,
-          targetName: opts.targetName || opts.title || '',
+          targetName: opts.targetName || displayTitle,
         },
       },
       trigger: null,
@@ -161,8 +189,50 @@ export function usePushNotifications(): void {
         .catch(() => {});
     }
 
-    notificationListener.current = Notifications.addNotificationReceivedListener(() => {
-      // 前台通知已由 setNotificationHandler 展示
+    notificationListener.current = Notifications.addNotificationReceivedListener((notification) => {
+      // 仅在软件位于前台时，将远程推送转为软件内 Liquid Glass 顶部横幅（避免弹出系统通知）
+      if (AppState.currentState !== 'active') return;
+      const content = notification?.request?.content;
+      const data = (content?.data ?? {}) as PushNotificationData;
+      // 来电由 GlobalIncomingCallOverlay 实时弹窗接管，不重复弹横幅
+      if (data?.type === 'call') return;
+
+      const s = getAppSettingsSnapshot();
+      if (s.notifyMessage === false) return;
+
+      if (data?.type === 'chat' && data?.targetId) {
+        const activePeer = getActiveChatConvexPeerId();
+        if (
+          (activePeer && activePeer === data.targetId) ||
+          isPeerMutedSnapshot(currentNotificationOwnerId, data.targetId)
+        ) {
+          return;
+        }
+      }
+
+      const rawType = data?.type;
+      const bannerType =
+        rawType === 'chat' || rawType === 'friend_request' || rawType === 'cinema' || rawType === 'health'
+          ? rawType
+          : 'system';
+      const title =
+        (typeof content?.title === 'string' && content.title.trim()) ||
+        (typeof data?.targetName === 'string' && data.targetName.trim()) ||
+        'Sync 提醒';
+      const rawBody = typeof content?.body === 'string' ? content.body.trim() : '';
+      const body =
+        bannerType === 'chat' && s.messagePreview === false
+          ? '发来一条新消息'
+          : rawBody || '你有一条新通知';
+
+      showInAppNotification({
+        type: bannerType,
+        title,
+        body,
+        targetId: data?.targetId,
+        targetName: data?.targetName || title,
+        roomId: data?.roomId,
+      });
     });
 
     responseListener.current = Notifications.addNotificationResponseReceivedListener((response) => {

@@ -10,6 +10,7 @@ import type { Id } from '../../convex/_generated/dataModel';
 import { convexClient } from './convex';
 import { hasNativeModule, isExpoGoRuntime } from './nativeRuntime';
 import { presentLocalChatNotification } from '../hooks/usePushNotifications';
+import { dismissInAppNotification } from './inAppNotificationBus';
 import { isPeerMutedSnapshot } from '../hooks/chat/useChatPrefs';
 import { enqueueOutboxOp } from './offlineOutbox';
 import type { LocalChatMessage } from '../hooks/chat/useChatMessages';
@@ -141,6 +142,9 @@ export function registerPeerDirectory(
 export function setActiveChatPeer(convexPeerId: string | null): void {
   activeChatPeerConvexId = convexPeerId ?? null;
   activeChatPeerAgoraId = convexPeerId ? toAgoraUserId(convexPeerId) : null;
+  if (convexPeerId) {
+    dismissInAppNotification(convexPeerId);
+  }
 }
 
 export function getActiveChatPeer(): string | null {
