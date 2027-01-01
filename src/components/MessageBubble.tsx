@@ -254,6 +254,20 @@ export default React.memo(function MessageBubble({
   if (callRecord) {
     return (
       <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther]}>
+        {isMe && isFailed && (
+          <TouchableOpacity
+            style={styles.failedBadge}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+              onResendMessage?.(item);
+            }}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            accessibilityRole="button"
+            accessibilityLabel="发送失败，点击重发"
+          >
+            <Ionicons name="alert-circle" size={20} color="#FF3B30" />
+          </TouchableOpacity>
+        )}
         <Pressable
           onPress={() => {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -333,7 +347,21 @@ export default React.memo(function MessageBubble({
   const nudgeText = msgType === 'text' ? parseNudgeMessage(displayText) : null;
   if (nudgeText) {
     return (
-      <View style={styles.actionMessageContainer}>
+      <View style={[styles.actionMessageContainer, { flexDirection: 'row', justifyContent: 'center', gap: 6 }]}>
+        {isMe && isFailed && (
+          <TouchableOpacity
+            style={styles.failedBadge}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+              onResendMessage?.(item);
+            }}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            accessibilityRole="button"
+            accessibilityLabel="发送失败，点击重发"
+          >
+            <Ionicons name="alert-circle" size={20} color="#FF3B30" />
+          </TouchableOpacity>
+        )}
         <Text
           style={[
             styles.actionMessageText,
@@ -373,7 +401,7 @@ export default React.memo(function MessageBubble({
             accessibilityRole="button"
             accessibilityLabel="发送失败，点击重发"
           >
-            <Ionicons name="alert-circle" size={18} color={chatTheme.danger} />
+            <Ionicons name="alert-circle" size={20} color="#FF3B30" />
           </TouchableOpacity>
         )}
         <View ref={bubbleRef} collapsable={false} style={styles.bubbleWrapper}>
@@ -559,7 +587,7 @@ export default React.memo(function MessageBubble({
             accessibilityRole="button"
             accessibilityLabel="发送失败，点击重发"
           >
-            <Ionicons name="alert-circle" size={18} color={chatTheme.danger} />
+            <Ionicons name="alert-circle" size={20} color="#FF3B30" />
           </TouchableOpacity>
         )}
         <View style={[styles.inviteCard, { backgroundColor: chatTheme.cardBg }]}>

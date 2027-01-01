@@ -580,11 +580,11 @@ export async function sendAgoraChatMessage(
   targetConvexUserId: string,
   payload: SendAgoraPayload,
 ): Promise<{ ok: boolean; msgId?: string; error?: string }> {
-  // 断网快速失败：若 Convex WebSocket 未连通且原生 Agora 未在线，绝不让 Convex 客户端悄悄排队挂起，
-  // 立刻返回失败，让聊天气泡立刻亮起红色感叹号，待恢复网络后由用户手动点击重发（微信标准体验）
+  // 断网快速失败：Convex WebSocket 未连通时立刻返回失败（安卓开飞行模式时 Agora TCP 断连回调可能延迟 15-30s），
+  // 确保文字/图片/视频/语音/位置/邀请等所有消息断网秒亮红色感叹号，待恢复网络后由用户手动点击重发
   const isConvexOnline = Boolean(convexClient?.connectionState().isWebSocketConnected);
   const mod = loadAgoraChatModule();
-  if (!isConvexOnline && (!mod || !agoraNativeConnected)) {
+  if (!isConvexOnline) {
     return { ok: false, error: '当前处于离线状态' };
   }
 

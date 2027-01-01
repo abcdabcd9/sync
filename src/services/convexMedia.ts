@@ -45,6 +45,22 @@ async function readLocalBlobChecked(localUri: string): Promise<Blob> {
   return blob;
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, code: string): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error(code)), ms)),
+  ]);
+}
+
+function assertConvexOnline(): void {
+  if (!convexClient) {
+    throw new Error('Convex 客户端未配置');
+  }
+  if (!convexClient.connectionState().isWebSocketConnected) {
+    throw new Error('OFFLINE_NO_NETWORK');
+  }
+}
+
 /**
  * 直传 Convex File Storage（主要用于需要 Convex Storage ID 的头像/封面/语音转写）
  */
@@ -53,26 +69,37 @@ export async function uploadLocalUriToConvex(
   scope: MediaScope,
   mimeType: string = 'image/jpeg',
 ): Promise<UploadedConvexMedia & { storageId: Id<'_storage'> }> {
-  if (!convexClient) {
-    throw new Error('Convex 客户端未配置');
-  }
+  assertConvexOnline();
+  const client = convexClient!;
   const blob = await readLocalBlobChecked(localUri);
-  const uploadUrl = await convexClient.mutation(api.storage.generateUploadUrl, {});
+  const uploadUrl = await withTimeout(
+    client.mutation(api.storage.generateUploadUrl, {}),
+    10000,
+    'UPLOAD_URL_TIMEOUT',
+  );
 
-  const uploadResp = await fetch(uploadUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': mimeType || blob.type || 'application/octet-stream' },
-    body: blob,
-  });
+  const uploadResp = await withTimeout(
+    fetch(uploadUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': mimeType || blob.type || 'application/octet-stream' },
+      body: blob,
+    }),
+    30000,
+    'UPLOAD_PUT_TIMEOUT',
+  );
   if (!uploadResp.ok) {
     throw new Error(`媒体上传失败 (${uploadResp.status})`);
   }
   const { storageId } = (await uploadResp.json()) as { storageId: Id<'_storage'> };
-  const registered = await convexClient.mutation(api.storage.registerMediaObject, {
-    storageId,
-    scope,
-    mimeType: mimeType || blob.type || undefined,
-  });
+  const registered = await withTimeout(
+    client.mutation(api.storage.registerMediaObject, {
+      storageId,
+      scope,
+      mimeType: mimeType || blob.type || undefined,
+    }),
+    10000,
+    'REGISTER_MEDIA_TIMEOUT',
+  );
   return {
     storageId: registered.storageId,
     path: `convex:${registered.storageId}`,
@@ -82,30 +109,37 @@ export async function uploadLocalUriToConvex(
 
 /**
  * 优先直传 Cloudflare R2 私有桶（零出站流量费 + 7 天鉴权预签名链接），
- * 若 R2 不可用则自动降级至 Convex File Storage。
+ * 若 R2 不可用则自动降级至 Convex File Storage；断网时立刻抛错，绝不挂起。
  */
 export async function uploadLocalUriToR2OrConvex(
   localUri: string,
   scope: MediaScope,
   mimeType: string = 'image/jpeg',
 ): Promise<UploadedConvexMedia> {
-  if (!convexClient) {
-    throw new Error('Convex 客户端未配置');
-  }
+  assertConvexOnline();
+  const client = convexClient!;
   try {
     const safeUri = normalizeUploadUri(localUri);
     const blob = await readLocalBlobChecked(safeUri);
     const ext = inferExtFromMime(mimeType, safeUri);
-    const { r2Key, uploadUrl, readUrl } = await convexClient.action(api.r2.createUploadUrl, {
-      scope,
-      mimeType,
-      ext,
-    });
-    const putResp = await fetch(uploadUrl, {
-      method: 'PUT',
-      headers: { 'Content-Type': mimeType || blob.type || 'application/octet-stream' },
-      body: blob,
-    });
+    const { r2Key, uploadUrl, readUrl } = await withTimeout(
+      client.action(api.r2.createUploadUrl, {
+        scope,
+        mimeType,
+        ext,
+      }),
+      10000,
+      'R2_SIGN_TIMEOUT',
+    );
+    const putResp = await withTimeout(
+      fetch(uploadUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': mimeType || blob.type || 'application/octet-stream' },
+        body: blob,
+      }),
+      30000,
+      'R2_PUT_TIMEOUT',
+    );
     if (!putResp.ok) {
       throw new Error(`R2 上传失败 (${putResp.status})`);
     }
@@ -115,6 +149,10 @@ export async function uploadLocalUriToR2OrConvex(
       url: readUrl,
     };
   } catch (err) {
+    // 断网直接快速失败，不进入降级重试避免卡死或误触发后台排队
+    if (!client.connectionState().isWebSocketConnected) {
+      throw err;
+    }
     console.warn('⚠️ R2 上传降级至 Convex Storage:', (err as { message?: string } | null)?.message ?? err);
     return await uploadLocalUriToConvex(localUri, scope, mimeType);
   }
