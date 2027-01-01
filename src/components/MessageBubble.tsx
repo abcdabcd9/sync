@@ -4,7 +4,7 @@ import type { LocalChatMessage } from '../hooks/chat/useChatMessages';
 import type { ThemeColors } from '../types/settings';
 import type { ChatActionMessage } from './ChatContextMenu';
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, Pressable, Platform, TouchableOpacity, Linking, ActivityIndicator } from 'react-native';
+import { Animated, View, Text, StyleSheet, Pressable, Platform, TouchableOpacity, Linking, ActivityIndicator } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
@@ -67,6 +67,8 @@ interface MessageBubbleProps {
   isGroupedWithNext?: boolean;
   /** 点击对方头像时跳转联系人详情 */
   onPressPeerAvatar?: () => void;
+  /** 双击对方头像触发「拍一拍」 */
+  onDoubleTapPeerAvatar?: () => void;
   /** 仅会话最新一条消息为己方消息时显示已读/未读回执（iMessage 风格） */
   showReceipt?: boolean;
   /** 点击引用块跳转至原消息时的短暂高亮态 */
@@ -183,6 +185,7 @@ export default React.memo(function MessageBubble({
   showAvatar = true,
   isGroupedWithNext = false,
   onPressPeerAvatar,
+  onDoubleTapPeerAvatar,
   showReceipt = false,
   isHighlighted = false,
   isMenuTarget = false,
@@ -246,6 +249,49 @@ export default React.memo(function MessageBubble({
   }
 
   const bubbleRef = useRef<ComponentRef<typeof View> | null>(null);
+  const avatarLastTapRef = useRef(0);
+  const avatarTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [avatarWobbleAnim] = useState(() => new Animated.Value(0));
+
+  useEffect(() => () => {
+    if (avatarTapTimerRef.current) {
+      clearTimeout(avatarTapTimerRef.current);
+      avatarTapTimerRef.current = null;
+    }
+  }, []);
+
+  const handlePeerAvatarPress = () => {
+    const now = Date.now();
+    if (onDoubleTapPeerAvatar && now - avatarLastTapRef.current < 260) {
+      avatarLastTapRef.current = 0;
+      if (avatarTapTimerRef.current) {
+        clearTimeout(avatarTapTimerRef.current);
+        avatarTapTimerRef.current = null;
+      }
+      // 微信式「拍一拍」头像左右晃动反馈
+      avatarWobbleAnim.setValue(0);
+      Animated.sequence([
+        Animated.timing(avatarWobbleAnim, { toValue: -1, duration: 55, useNativeDriver: true }),
+        Animated.timing(avatarWobbleAnim, { toValue: 1, duration: 75, useNativeDriver: true }),
+        Animated.timing(avatarWobbleAnim, { toValue: -0.65, duration: 65, useNativeDriver: true }),
+        Animated.timing(avatarWobbleAnim, { toValue: 0.4, duration: 55, useNativeDriver: true }),
+        Animated.timing(avatarWobbleAnim, { toValue: 0, duration: 45, useNativeDriver: true }),
+      ]).start();
+      onDoubleTapPeerAvatar();
+      return;
+    }
+    avatarLastTapRef.current = now;
+    if (!onPressPeerAvatar) return;
+    if (avatarTapTimerRef.current) clearTimeout(avatarTapTimerRef.current);
+    if (onDoubleTapPeerAvatar) {
+      avatarTapTimerRef.current = setTimeout(() => {
+        avatarTapTimerRef.current = null;
+        onPressPeerAvatar();
+      }, 240);
+    } else {
+      onPressPeerAvatar();
+    }
+  };
 
   const needsMedia = msgType === 'image' || msgType === 'video' || msgType === 'audio';
 
@@ -426,19 +472,25 @@ export default React.memo(function MessageBubble({
         dark={isDark}
       />
     );
-    if (!isMe && onPressPeerAvatar) {
+    if (!isMe && (onPressPeerAvatar || onDoubleTapPeerAvatar)) {
+      const wobbleRotate = avatarWobbleAnim.interpolate({
+        inputRange: [-1, 1],
+        outputRange: ['-13deg', '13deg'],
+      });
       return (
         <Pressable
-          onPress={onPressPeerAvatar}
+          onPress={handlePeerAvatarPress}
           style={({ pressed }) => [
             styles.avatarSlot,
             slotStyle,
             pressed && Platform.OS === 'ios' && { opacity: 0.78 },
           ]}
           accessibilityRole="button"
-          accessibilityLabel={`查看 ${peerName || '好友'} 资料`}
+          accessibilityLabel={`查看 ${peerName || '好友'} 资料，双击拍一拍`}
         >
-          {avatarNode}
+          <Animated.View style={{ transform: [{ rotate: wobbleRotate }] }}>
+            {avatarNode}
+          </Animated.View>
         </Pressable>
       );
     }

@@ -221,7 +221,6 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const isOwnerMismatch = messagesOwnerKey !== currentOwnerKey;
   const { pickAndSendMedia, sendMediaAssets } = useMediaUpload({ targetId, user, saveAndSend, patchMessage, deleteMessage });
   const [mediaPickerVisible, setMediaPickerVisible] = useState(false);
-  const [moreMenuVisible, setMoreMenuVisible] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState<{ kind: 'recall' | 'delete'; id: string } | null>(null);
   const [toastState, setToastState] = useState<{
     text: string;
@@ -363,7 +362,6 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       setActionMessage(null);
       setReplyTarget(null);
       setHighlightedMsgId(null);
-      setMoreMenuVisible(false);
       setConfirmDialog(null);
       setMediaPickerVisible(false);
       setPreviewState({ visible: false, index: 0, mediaList: [] });
@@ -645,6 +643,15 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const handleNudge = useCallback(() => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     void handleSendText('[震一下] 向对方发送了震动提醒');
+  }, [handleSendText]);
+
+  const lastPatAtRef = useRef(0);
+  const handlePatPeer = useCallback(() => {
+    const now = Date.now();
+    if (now - lastPatAtRef.current < 1500) return;
+    lastPatAtRef.current = now;
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    void handleSendText('[拍一拍]');
   }, [handleSendText]);
 
   // ===== 语音播放（带并发代际锁 + 原生 playbackStatusUpdate 事件，消除重播/切条 60ms 误杀） =====
@@ -1202,6 +1209,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
                     showAvatar={showAvatar}
                     isGroupedWithNext={isGroupedWithNext}
                     onPressPeerAvatar={handleOpenPeerProfile}
+                    onDoubleTapPeerAvatar={handlePatPeer}
                     showReceipt={index === 0}
                     isHighlighted={highlightedMsgId === item.id}
                     isMenuTarget={actionMessage?.id === item.id}
@@ -1292,94 +1300,22 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
           <View style={styles.headerSpacer} pointerEvents="none" />
         )}
 
-        <SpringGlassPressable
-          scaleTo={0.94}
-          onPress={openChatSettings}
-          accessibilityLabel={`${targetName || '好友'}，查看聊天设置`}
-        >
-          <GlassSurface dark={isDark} radius={22} style={[styles.headerTitlePill, darkHeaderBorder]}>
-            <Text numberOfLines={1} style={[styles.headerTitle, { color: chatTheme.primaryText }]}>
-              {targetName || '好友'}
-            </Text>
-          </GlassSurface>
-        </SpringGlassPressable>
+        <GlassSurface dark={isDark} radius={22} style={[styles.headerTitlePill, darkHeaderBorder]}>
+          <Text numberOfLines={1} style={[styles.headerTitle, { color: chatTheme.primaryText }]}>
+            {targetName || '好友'}
+          </Text>
+        </GlassSurface>
 
         <SpringGlassPressable
-          onPress={() => {
-            Keyboard.dismiss();
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            setMoreMenuVisible((v) => !v);
-          }}
-          accessibilityLabel="更多菜单"
-          accessibilityHint="打开单聊更多菜单"
+          onPress={openChatSettings}
+          accessibilityLabel="聊天设置"
+          accessibilityHint="打开单聊聊天设置"
         >
           <GlassSurface dark={isDark} radius={22} style={[styles.headerCircleBtn, darkHeaderBorder]}>
             <SemanticIcon name="ellipsis" size={20} color={chatTheme.primaryText} />
           </GlassSurface>
         </SpringGlassPressable>
       </View>
-
-      {/* Figma `308:1283` 单聊右上角更多菜单浮层 */}
-      <Modal
-        visible={moreMenuVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setMoreMenuVisible(false)}
-      >
-        <Pressable style={StyleSheet.absoluteFill} onPress={() => setMoreMenuVisible(false)}>
-          <View style={[styles.moreMenuAnchor, { top: headerTopOffset + 52 }]}>
-            <GlassSurface dark={isDark} radius={20} style={styles.moreMenuCard}>
-              {(
-                [
-                  { key: 'profile', label: '联系人详情' },
-                  { key: 'settings', label: '聊天设置' },
-                  { key: 'search', label: '搜索聊天记录' },
-                  { key: 'tickle', label: '拍一拍对方' },
-                  { key: 'favorites', label: '消息收藏' },
-                ] as const
-              ).map((entry, idx, arr) => (
-                <Pressable
-                  key={entry.key}
-                  onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    setMoreMenuVisible(false);
-                    if (entry.key === 'profile') {
-                      router.push({
-                        pathname: '/contact_profile',
-                        params: { id: targetId, nickname: targetName || '' },
-                      });
-                    } else if (entry.key === 'settings') {
-                      openChatSettings();
-                    } else if (entry.key === 'search') {
-                      router.push({
-                        pathname: '/chat/chat_search',
-                        params: { targetId, targetName: targetName || '' },
-                      });
-                    } else if (entry.key === 'tickle') {
-                      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-                      void handleSendText('[拍一拍]');
-                    } else if (entry.key === 'favorites') {
-                      router.push('/chat/favorites');
-                    }
-                  }}
-                  style={({ pressed }) => [
-                    styles.moreMenuRow,
-                    idx < arr.length - 1 && {
-                      borderBottomWidth: StyleSheet.hairlineWidth,
-                      borderBottomColor: chatTheme.divider,
-                    },
-                    pressed && Platform.OS === 'ios' && { opacity: 0.65 },
-                  ]}
-                >
-                  <Text style={[styles.moreMenuLabel, { color: chatTheme.primaryText }]}>
-                    {entry.label}
-                  </Text>
-                </Pressable>
-              ))}
-            </GlassSurface>
-          </View>
-        </Pressable>
-      </Modal>
 
       {/* 统一居中 HUD 提示浮层（复制/收藏/保存/说话太短/警告等全部统一样式居中展示） */}
       {toastState ? (
@@ -1564,28 +1500,6 @@ const styles = StyleSheet.create({
   loadingContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   timeDividerContainer: { alignItems: 'center', justifyContent: 'center', marginVertical: 10, width: '100%' },
   timeDividerText: { fontSize: 12, textAlign: 'center', fontWeight: '500' },
-  moreMenuAnchor: {
-    position: 'absolute',
-    right: 16,
-    width: 196,
-    zIndex: 100,
-  },
-  moreMenuCard: {
-    paddingHorizontal: 16,
-    paddingVertical: 4,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 12 },
-    shadowOpacity: 0.2,
-    shadowRadius: 24,
-    elevation: 12,
-  },
-  moreMenuRow: {
-    height: 48,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  moreMenuLabel: { fontSize: 16, fontWeight: '500' },
   centerToastHost: {
     ...StyleSheet.absoluteFill,
     alignItems: 'center',
