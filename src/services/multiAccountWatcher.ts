@@ -36,6 +36,8 @@ interface WatcherEntry {
 const activeWatchers = new Map<string, WatcherEntry>();
 const secondaryUnreadCounts = new Map<string, number>();
 const unreadListeners = new Set<() => void>();
+let currentActiveUserId: string | null = null;
+let desiredSecondaryIds = new Set<string>();
 
 let unreadSnapshot: Record<string, number> = {};
 
@@ -80,6 +82,7 @@ function disposeEntry(userId: string): void {
  * 切换到指定账号前必须先停止该账号的副号监听，避免新主会话与旧副号客户端抢夺 RefreshToken 轮转
  */
 export function pauseSecondaryWatcher(userId: string): void {
+  desiredSecondaryIds.delete(userId);
   disposeEntry(userId);
   if (secondaryUnreadCounts.delete(userId)) {
     emitUnreadChange();
@@ -87,6 +90,8 @@ export function pauseSecondaryWatcher(userId: string): void {
 }
 
 export function stopAllSecondaryWatchers(): void {
+  currentActiveUserId = null;
+  desiredSecondaryIds = new Set<string>();
   for (const uid of Array.from(activeWatchers.keys())) {
     disposeEntry(uid);
   }
@@ -166,8 +171,14 @@ async function startWatcherForAccount(acc: SecondaryAccountDescriptor): Promise<
 
   const initialTokens = await getAccountTokens(acc.id);
   if (!initialTokens) return;
-  // 异步读取期间可能已被其他同步逻辑建立或切换成主号
-  if (activeWatchers.has(acc.id)) return;
+  // 异步读取期间若已切换为当前主号、不再需要监听或已被其他调用建立，立刻中止，绝不抢占主号 RefreshToken
+  if (
+    acc.id === currentActiveUserId ||
+    !desiredSecondaryIds.has(acc.id) ||
+    activeWatchers.has(acc.id)
+  ) {
+    return;
+  }
 
   const client = new ConvexReactClient(convexDeploymentUrl, {
     unsavedChangesWarning: false,
@@ -282,14 +293,15 @@ export function syncSecondaryAccountWatchers(
     return;
   }
 
+  currentActiveUserId = activeUserId;
   // 主账号绝不留在副号监听池中
   pauseSecondaryWatcher(activeUserId);
 
   const desired = knownAccounts.filter((a) => a.id && a.id !== activeUserId).slice(0, 4);
-  const desiredIds = new Set(desired.map((a) => a.id));
+  desiredSecondaryIds = new Set(desired.map((a) => a.id));
 
   for (const existingUid of Array.from(activeWatchers.keys())) {
-    if (!desiredIds.has(existingUid)) {
+    if (!desiredSecondaryIds.has(existingUid)) {
       pauseSecondaryWatcher(existingUid);
     }
   }

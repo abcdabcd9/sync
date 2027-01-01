@@ -24,6 +24,7 @@ import {
 } from '../services/convex';
 import { isRtcCallActive } from '../services/agoraRtc';
 import { flushOutboxNow } from '../services/offlineOutbox';
+import { reconnectAgoraChatIfNeeded } from '../services/agoraChat';
 import { retryHealthV2PendingSync } from '../hooks/health/useHealthV2Store';
 import { triggerSignedUrlRetry } from '../hooks/chat/useSignedMediaUrl';
 import ChatCallOverlay from '../components/chat/ChatCallOverlay';
@@ -227,6 +228,7 @@ function OfflineSyncBridge() {
     const isNowConnected = Boolean(conn.isWebSocketConnected);
     if (isNowConnected && !prevConnectedRef.current && user?.id) {
       void flushOutboxNow(user.id);
+      void reconnectAgoraChatIfNeeded(user.id);
       retryHealthV2PendingSync();
       triggerSignedUrlRetry();
       DeviceEventEmitter.emit('SYNC_NETWORK_RECONNECTED');
@@ -239,6 +241,7 @@ function OfflineSyncBridge() {
       if (!user?.id) return;
       if (state === 'active') {
         void flushOutboxNow(user.id);
+        void reconnectAgoraChatIfNeeded(user.id);
         retryHealthV2PendingSync();
         triggerSignedUrlRetry();
         DeviceEventEmitter.emit('SYNC_NETWORK_RECONNECTED');

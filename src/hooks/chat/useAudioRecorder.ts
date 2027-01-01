@@ -76,6 +76,7 @@ export function useAudioRecorder({
   const [recordingDuration, setRecordingDuration] = useState(0);
 
   const recordStartTimeRef = useRef(0);
+  const recordIntentActiveRef = useRef(false);
   const recordSessionIdRef = useRef(0);
   const durationTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const recorder = useExpoAudioRecorder(AUDIO_OPTIONS);
@@ -113,6 +114,7 @@ export function useAudioRecorder({
         }
       } catch {}
       recordStartTimeRef.current = 0;
+      recordIntentActiveRef.current = false;
       resetAudioSession();
     };
   }, [clearDurationTimer, recorder, resetAudioSession]);
@@ -122,11 +124,13 @@ export function useAudioRecorder({
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
       recordStartTimeRef.current = 0;
+      recordIntentActiveRef.current = true;
 
       // 延迟到用户真正按住说话时再申请麦克风权限并开启录音会话，避免刚进聊天室就弹权限弹窗
       const perm = await requestRecordingPermissionsAsync();
       if (sessionId !== recordSessionIdRef.current) return false;
       if (!perm?.granted) {
+        recordIntentActiveRef.current = false;
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
         Alert.alert('需要麦克风权限', '请在系统设置中允许 Sync 访问麦克风后再发送语音消息。', [
           { text: '取消', style: 'cancel' },
@@ -143,12 +147,14 @@ export function useAudioRecorder({
       }
 
       if (sessionId !== recordSessionIdRef.current) {
+        recordIntentActiveRef.current = false;
         resetAudioSession();
         return false;
       }
 
       await recorder.prepareToRecordAsync();
       if (sessionId !== recordSessionIdRef.current) {
+        recordIntentActiveRef.current = false;
         resetAudioSession();
         return false;
       }
@@ -163,6 +169,7 @@ export function useAudioRecorder({
       if (sessionId !== recordSessionIdRef.current) return false;
       console.warn('录音引擎启动失败:', e);
       recordStartTimeRef.current = 0;
+      recordIntentActiveRef.current = false;
       setIsRecording(false);
       clearDurationTimer();
       resetAudioSession();
@@ -175,13 +182,18 @@ export function useAudioRecorder({
     recordSessionIdRef.current += 1;
     const uid = user?.id;
     const tid = targetId;
+    const hadIntent = recordIntentActiveRef.current;
+    recordIntentActiveRef.current = false;
     if (!uid || !tid || !recordStartTimeRef.current) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       resetAudioSession();
+      if (hadIntent) {
+        onShortRecord?.();
+      }
       return;
     }
 
-    const durationSec = Math.round((Date.now() - recordStartTimeRef.current) / 1000);
+    const durationSec = Math.min(60, Math.round((Date.now() - recordStartTimeRef.current) / 1000));
     recordStartTimeRef.current = 0;
 
     setIsRecording(false);
@@ -271,6 +283,7 @@ export function useAudioRecorder({
   const cancelRecord = useCallback(() => {
     recordSessionIdRef.current += 1;
     recordStartTimeRef.current = 0;
+    recordIntentActiveRef.current = false;
     setIsRecording(false);
     setRecordingDuration(0);
     clearDurationTimer();
@@ -287,6 +300,7 @@ export function useAudioRecorder({
     recordSessionIdRef.current += 1;
     const hadStarted = recordStartTimeRef.current > 0;
     recordStartTimeRef.current = 0;
+    recordIntentActiveRef.current = false;
     setIsRecording(false);
     setRecordingDuration(0);
     clearDurationTimer();

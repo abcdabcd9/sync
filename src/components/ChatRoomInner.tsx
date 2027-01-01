@@ -216,21 +216,38 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const [mediaPickerVisible, setMediaPickerVisible] = useState(false);
   const [moreMenuVisible, setMoreMenuVisible] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState<{ kind: 'recall' | 'delete'; id: string } | null>(null);
-  const [toastText, setToastText] = useState<string | null>(null);
+  const [toastState, setToastState] = useState<{
+    text: string;
+    kind: 'success' | 'warning';
+    placement: 'top' | 'center';
+  } | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showChatToast = useCallback((msg: string) => {
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setToastText(msg);
-    toastTimerRef.current = setTimeout(() => {
-      setToastText(null);
-      toastTimerRef.current = null;
-    }, 1800);
-  }, []);
+  const showChatToast = useCallback(
+    (
+      msg: string,
+      opts?: { kind?: 'success' | 'warning'; placement?: 'top' | 'center'; durationMs?: number },
+    ) => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      setToastState({
+        text: msg,
+        kind: opts?.kind ?? 'success',
+        placement: opts?.placement ?? 'top',
+      });
+      toastTimerRef.current = setTimeout(() => {
+        setToastState(null);
+        toastTimerRef.current = null;
+      }, opts?.durationMs ?? 1900);
+    },
+    [],
+  );
   useEffect(() => () => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
   }, []);
   const handleShortRecord = useCallback(() => {
-    showChatToast('说话时间太短');
+    showChatToast('说话时间太短', { kind: 'warning', placement: 'center', durationMs: 1800 });
+  }, [showChatToast]);
+  const handleMaxRecordReached = useCallback(() => {
+    showChatToast('已达 60 秒上限，已自动发送', { kind: 'warning', placement: 'center', durationMs: 2000 });
   }, [showChatToast]);
   const { startRecord, stopAndSendRecord, cancelRecord, stopRecordForTranscribe, audioRecorder } = useAudioRecorder({
     targetId,
@@ -771,7 +788,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       const res = await revokeMessage(current.id);
       if (res && !res.ok) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-        showChatToast('撤回失败，请稍后重试');
+        showChatToast('撤回失败，请稍后重试', { kind: 'warning', placement: 'center' });
       }
     } else {
       await deleteMessage(current.id);
@@ -808,12 +825,13 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       const msgId = Crypto.randomUUID();
       const localUri = await persistMedia(tempUri, msgId, 'audio');
       const stableUploadUri = localUri || tempUri;
+      const clampedDuration = Math.max(1, Math.min(60, Math.round(durationSec || 1)));
       saveAndSend({
         id: msgId,
         type: 'audio',
         mediaUrl: stableUploadUri,
         localUri: stableUploadUri,
-        duration: Math.max(1, durationSec),
+        duration: clampedDuration,
         isMe: true,
         status: 'sending',
         timestamp: Date.now(),
@@ -828,7 +846,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         clientMsgId: msgId,
         type: 'audio',
         mediaUrl: audioResult.path,
-        duration: Math.max(1, durationSec),
+        duration: clampedDuration,
       });
       if (!sent.ok) {
         patchMessage(msgId, { status: 'failed' });
@@ -879,6 +897,9 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   }, [router, targetId, targetName]);
 
   const chatTheme = isDark ? chatColors.dark : chatColors.light;
+  const darkHeaderBorder = isDark
+    ? { borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.16)' }
+    : undefined;
   const effectiveBg =
     chatBackgroundColor === palette.background ? chatTheme.pageBg : chatBackgroundColor;
   const headerTopOffset = isTabletMode ? Math.max(insets.top + 54, 68) : insets.top + 8;
@@ -1006,6 +1027,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         onCancelRecord={cancelRecord}
         onStopRecordForTranscribe={stopRecordForTranscribe}
         onSendRecordedAudio={handleSendRecordedAudio}
+        onMaxRecordReached={handleMaxRecordReached}
         onPickMedia={handlePickMediaPress}
         onPickLocation={handlePickLocationPress}
         onNudge={handleNudge}
@@ -1024,7 +1046,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
             }}
             accessibilityLabel="返回"
           >
-            <GlassSurface dark={isDark} radius={22} style={styles.headerCircleBtn}>
+            <GlassSurface dark={isDark} radius={22} style={[styles.headerCircleBtn, darkHeaderBorder]}>
               <SemanticIcon name="chevronBack" size={20} color={chatTheme.primaryText} />
             </GlassSurface>
           </SpringGlassPressable>
@@ -1037,7 +1059,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
           onPress={openChatSettings}
           accessibilityLabel={`${targetName || '好友'}，查看聊天设置`}
         >
-          <GlassSurface dark={isDark} radius={22} style={styles.headerTitlePill}>
+          <GlassSurface dark={isDark} radius={22} style={[styles.headerTitlePill, darkHeaderBorder]}>
             <Text numberOfLines={1} style={[styles.headerTitle, { color: chatTheme.primaryText }]}>
               {targetName || '好友'}
             </Text>
@@ -1053,7 +1075,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
           accessibilityLabel="更多菜单"
           accessibilityHint="打开单聊更多菜单"
         >
-          <GlassSurface dark={isDark} radius={22} style={styles.headerCircleBtn}>
+          <GlassSurface dark={isDark} radius={22} style={[styles.headerCircleBtn, darkHeaderBorder]}>
             <SemanticIcon name="ellipsis" size={20} color={chatTheme.primaryText} />
           </GlassSurface>
         </SpringGlassPressable>
@@ -1121,14 +1143,35 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         </Pressable>
       </Modal>
 
-      {/* Figma `304:1203` / `304:1259` 复制成功 / 收藏成功 胶囊轻提示 */}
-      {toastText ? (
-        <View pointerEvents="none" style={[styles.toastHost, { top: headerTopOffset + 60 }]}>
-          <GlassSurface dark={isDark} radius={22} style={styles.toastPill}>
-            <Ionicons name="checkmark" size={16} color={chatTheme.accent} />
-            <Text style={[styles.toastText, { color: chatTheme.primaryText }]}>{toastText}</Text>
-          </GlassSurface>
-        </View>
+      {/* 提示浮层：短按语音太短/告警居中展示，复制/收藏顶部轻量展示 */}
+      {toastState ? (
+        toastState.placement === 'center' ? (
+          <View pointerEvents="none" style={styles.centerToastHost}>
+            <View
+              style={[
+                styles.centerToastCard,
+                {
+                  backgroundColor: isDark ? 'rgba(42, 44, 52, 0.96)' : 'rgba(28, 28, 30, 0.88)',
+                  borderColor: isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.1)',
+                },
+              ]}
+            >
+              <Ionicons
+                name={toastState.kind === 'warning' ? 'alert-circle' : 'checkmark-circle'}
+                size={26}
+                color={toastState.kind === 'warning' ? '#FF9F0A' : '#30D158'}
+              />
+              <Text style={styles.centerToastText}>{toastState.text}</Text>
+            </View>
+          </View>
+        ) : (
+          <View pointerEvents="none" style={[styles.toastHost, { top: headerTopOffset + 60 }]}>
+            <GlassSurface dark={isDark} radius={22} style={[styles.toastPill, darkHeaderBorder]}>
+              <Ionicons name="checkmark" size={16} color={chatTheme.accent} />
+              <Text style={[styles.toastText, { color: chatTheme.primaryText }]}>{toastState.text}</Text>
+            </GlassSurface>
+          </View>
+        )
       ) : null}
 
       {/* Figma `304:1315` 撤回确认 & `304:1427` 删除确认 Liquid Glass 居中弹性确认卡片 */}
@@ -1309,6 +1352,34 @@ const styles = StyleSheet.create({
     right: 0,
     alignItems: 'center',
     zIndex: 90,
+  },
+  centerToastHost: {
+    ...StyleSheet.absoluteFill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 95,
+  },
+  centerToastCard: {
+    minWidth: 148,
+    maxWidth: 240,
+    paddingHorizontal: 22,
+    paddingVertical: 16,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.28,
+    shadowRadius: 20,
+    elevation: 10,
+  },
+  centerToastText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '600',
+    textAlign: 'center',
   },
   toastPill: {
     height: 40,

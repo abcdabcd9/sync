@@ -564,6 +564,14 @@ export async function ensureAgoraChatConnected(convexUserId: string): Promise<bo
   return connectPromise;
 }
 
+export async function reconnectAgoraChatIfNeeded(convexUserId: string | null | undefined): Promise<void> {
+  if (!convexUserId || !isConvexWsConnected()) return;
+  if (connectedConvexUserId === convexUserId && agoraNativeConnected) return;
+  try {
+    await ensureAgoraChatConnected(convexUserId);
+  } catch {}
+}
+
 export async function logoutAgoraChat(): Promise<void> {
   connectEpoch += 1;
   connectPromise = null;
@@ -864,26 +872,32 @@ export async function fetchAgoraConversationSummaries(
 
   const out: Record<string, AgoraConversationSummary> = {};
 
-  try {
-    const convexSummaries = await convexClient.query(api.chat.listSummaries, {});
-    for (const [peerId, s] of Object.entries(convexSummaries ?? {})) {
-      const aid = toAgoraUserId(peerId);
-      const preview = formatAgoraPreview({
-        id: s.latestId,
-        type: s.type as MessageType,
-        subtype: (s.subtype ?? null) as MessageSubtype,
-        text: s.text,
-        isMe: s.isMe,
-        timestamp: s.lastTimestamp,
-      });
-      out[aid] = {
-        peerAgoraId: aid,
-        preview,
-        lastTimestamp: s.lastTimestamp,
-        unreadCount: s.unreadCount,
-      };
-    }
-  } catch {}
+  if (isConvexWsConnected()) {
+    try {
+      const convexSummaries = await withTimeout(
+        convexClient.query(api.chat.listSummaries, {}),
+        6000,
+        'LIST_SUMMARIES',
+      );
+      for (const [peerId, s] of Object.entries(convexSummaries ?? {})) {
+        const aid = toAgoraUserId(peerId);
+        const preview = formatAgoraPreview({
+          id: s.latestId,
+          type: s.type as MessageType,
+          subtype: (s.subtype ?? null) as MessageSubtype,
+          text: s.text,
+          isMe: s.isMe,
+          timestamp: s.lastTimestamp,
+        });
+        out[aid] = {
+          peerAgoraId: aid,
+          preview,
+          lastTimestamp: s.lastTimestamp,
+          unreadCount: s.unreadCount,
+        };
+      }
+    } catch {}
+  }
 
   const mod = loadAgoraChatModule();
   if (!mod || !agoraNativeConnected || !connectedAgoraUserId) {

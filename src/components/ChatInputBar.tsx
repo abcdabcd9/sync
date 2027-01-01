@@ -246,6 +246,7 @@ interface ChatInputBarProps {
   onCancelRecord: () => void | Promise<void>;
   onStopRecordForTranscribe?: () => Promise<string | null>;
   onSendRecordedAudio?: (audioUri: string, durationSec: number) => void | Promise<void>;
+  onMaxRecordReached?: () => void;
   onPickMedia: () => void | Promise<void>;
   onNudge?: () => void;
   onStartCall?: (kind: 'audio' | 'video') => void;
@@ -273,6 +274,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   onCancelRecord,
   onStopRecordForTranscribe,
   onSendRecordedAudio,
+  onMaxRecordReached,
   onPickMedia,
   onStartCall,
   onPickLocation,
@@ -307,8 +309,9 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     return transcribeGenRef.current;
   };
 
-  // 🔒 T6.1/FIX-03：单次录音上限 115s（留 5s 容器封装余量，避免触碰服务端 120s 硬上限）
-  const MAX_RECORD_MS = 115 * 1000;
+  // ⏱️ 单次录音最长时间严格限制为 60 秒，最后 10 秒倒计时提示，到点自动发送/转文字
+  const MAX_RECORD_SEC = 60;
+  const MAX_RECORD_MS = MAX_RECORD_SEC * 1000;
   const maxRecordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearTimers = useCallback(() => {
@@ -349,9 +352,9 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     reportBottomInset(restingPadding);
   }, [restingPadding, reportBottomInset]);
 
-  const callbacksRef = useRef({ onStartRecord, onStopRecord, onCancelRecord, onStopRecordForTranscribe });
+  const callbacksRef = useRef({ onStartRecord, onStopRecord, onCancelRecord, onStopRecordForTranscribe, onMaxRecordReached });
   useEffect(() => {
-    callbacksRef.current = { onStartRecord, onStopRecord, onCancelRecord, onStopRecordForTranscribe };
+    callbacksRef.current = { onStartRecord, onStopRecord, onCancelRecord, onStopRecordForTranscribe, onMaxRecordReached };
   });
 
   const measureActionZones = useCallback(() => {
@@ -563,10 +566,11 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
 
     elapsedTimerRef.current = setInterval(() => {
       if (!recordStartedAtRef.current) return;
-      setElapsedSec(Math.floor((Date.now() - recordStartedAtRef.current) / 1000));
+      const secs = Math.min(MAX_RECORD_SEC, Math.floor((Date.now() - recordStartedAtRef.current) / 1000));
+      setElapsedSec(secs);
     }, 250);
 
-    // 达到 115s 时限自动发送（若用户滑到「转文字」则转文字，仅「取消」态才丢弃），不销毁长语音
+    // 达到 60s 时限自动发送（若用户滑到「转文字」则转文字，仅「取消」态才丢弃）
     maxRecordTimerRef.current = setTimeout(() => {
       const stageAtLimit = voiceStageRef.current;
       clearTimers();
@@ -584,13 +588,14 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
             : null;
           if (gen !== transcribeGenRef.current) return;
           if (audioUri) {
-            await runTranscription(audioUri, 115, gen);
+            await runTranscription(audioUri, MAX_RECORD_SEC, gen);
           } else {
             setStage('idle');
           }
         })();
       } else if (stageAtLimit === 'recording') {
         setStage('idle');
+        callbacksRef.current.onMaxRecordReached?.();
         callbacksRef.current.onStopRecord();
       }
     }, MAX_RECORD_MS);
@@ -629,7 +634,10 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   const handleVoiceRelease = () => {
     clearTimers();
     const finalStage = voiceStageRef.current;
-    const durationSec = Math.max(1, Math.round((Date.now() - recordStartedAtRef.current) / 1000));
+    const durationSec = Math.max(
+      1,
+      Math.min(MAX_RECORD_SEC, Math.round((Date.now() - recordStartedAtRef.current) / 1000)),
+    );
     recordStartedAtRef.current = 0;
 
     if (finalStage === 'cancelling') {
@@ -736,14 +744,19 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
 
   const isActiveRecording =
     voiceStage === 'recording' || voiceStage === 'cancelling' || voiceStage === 'toText';
+  const remainingRecordSec = Math.max(0, MAX_RECORD_SEC - elapsedSec);
+  const isNearRecordLimit = isActiveRecording && remainingRecordSec <= 10;
   const dangerColor = chatTheme.danger;
   const accentColor = chatTheme.accent;
+  const darkPillBorder = isDark
+    ? { borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.16)' }
+    : undefined;
 
   return (
     <>
       {activePanel === 'action' && (
         <View style={[styles.actionPopoverWrap, { bottom: restingPadding + 56 }]} pointerEvents="box-none">
-          <GlassSurface dark={isDark} radius={20} style={styles.actionPopoverCard}>
+          <GlassSurface dark={isDark} radius={20} style={[styles.actionPopoverCard, darkPillBorder]}>
             {visibleActionItems.map((item, idx) => (
               <Pressable
                 key={item.id}
@@ -790,6 +803,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                   interactive={false}
                   style={[
                     styles.voiceGlassPill,
+                    darkPillBorder,
                     voiceStage === 'cancelling' && {
                       borderWidth: 1.5,
                       borderColor: dangerColor,
@@ -814,6 +828,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                   interactive={false}
                   style={[
                     styles.voiceGlassPill,
+                    darkPillBorder,
                     voiceStage === 'toText' && {
                       borderWidth: 1.5,
                       borderColor: accentColor,
@@ -841,7 +856,9 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                       ? dangerColor
                       : voiceStage === 'toText'
                         ? accentColor
-                        : chatTheme.secondaryText,
+                        : isNearRecordLimit
+                          ? '#FF9F0A'
+                          : chatTheme.secondaryText,
                 },
               ]}
             >
@@ -849,7 +866,9 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                 ? '松开手指，取消发送'
                 : voiceStage === 'toText'
                   ? '松开转为文字'
-                  : '松开发送语音，上滑选择转文字或取消'}
+                  : isNearRecordLimit
+                    ? `还可录制 ${remainingRecordSec} 秒，最长 60 秒`
+                    : '松开发送语音，上滑选择转文字或取消'}
             </Text>
           </View>
         )}
@@ -937,7 +956,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
             accessibilityRole="button"
             accessibilityLabel="更多功能"
           >
-            <GlassSurface dark={isDark} radius={22} style={styles.plusCircleBtn}>
+            <GlassSurface dark={isDark} radius={22} style={[styles.plusCircleBtn, darkPillBorder]}>
               <SemanticIcon
                 name="add"
                 size={22}
@@ -952,6 +971,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
             interactive={inputMode !== 'voice' && voiceStage !== 'transcribing'}
             style={[
               styles.inputPill,
+              darkPillBorder,
               (inputMode === 'voice' || voiceStage === 'transcribing' || voiceStage === 'failed') &&
                 styles.inputPillCentered,
             ]}

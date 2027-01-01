@@ -31,7 +31,7 @@ export default React.memo(function ChatAvatar({
   const swatch = pickAvatarSwatch(seed || name || 'sync', dark);
   const resolvedRadius = radius ?? Math.round(size * 0.29);
   const initial = (name || '友').trim().slice(0, 1).toUpperCase();
-  const fontSize = Math.max(14, Math.round(size * 0.39));
+  const fontSize = size < 24 ? Math.max(8, Math.round(size * 0.52)) : Math.max(14, Math.round(size * 0.39));
 
   return (
     <View

@@ -22,6 +22,26 @@ const RECT_BUBBLE_RADIUS = 12;
 /** 聊天室内头像尺寸与弧度：与近期聊天列表（48×48 r14，比例 0.29）保持完全一致 */
 const CHAT_AVATAR_SIZE = 38;
 const CHAT_AVATAR_RADIUS = 11;
+const VOICE_MAX_DURATION_SEC = 60;
+const VOICE_MIN_WIDTH = 112;
+const VOICE_MAX_WIDTH = 236;
+const VOICE_BUBBLE_BARS = [
+  0.35, 0.55, 0.4, 0.78, 0.5, 0.95, 0.65, 0.42, 0.85, 0.52,
+  0.92, 0.6, 0.38, 0.75, 0.48, 0.88, 0.58, 0.44, 0.72, 0.46,
+  0.82, 0.54, 0.42, 0.7, 0.5, 0.64, 0.46, 0.34,
+] as const;
+
+function computeVoiceBubbleMetrics(durationSec: number | null | undefined): {
+  width: number;
+  barCount: number;
+} {
+  const clamped = Math.max(1, Math.min(VOICE_MAX_DURATION_SEC, Math.round(durationSec || 1)));
+  // 平方根曲线：短语音（1–15s）长度变化清晰可感，长语音（30–60s）平滑延展且绝不溢出小屏
+  const ratio = Math.sqrt((clamped - 1) / (VOICE_MAX_DURATION_SEC - 1));
+  const width = Math.round(VOICE_MIN_WIDTH + ratio * (VOICE_MAX_WIDTH - VOICE_MIN_WIDTH));
+  const barCount = Math.max(6, Math.min(VOICE_BUBBLE_BARS.length, Math.floor((width - 86) / 5)));
+  return { width, barCount };
+}
 
 export type BubbleMessage = LocalChatMessage & { uri?: string | null };
 interface MessageBubbleProps {
@@ -303,16 +323,16 @@ export default React.memo(function MessageBubble({
   };
 
   const formatAudioClock = (sec: number | null | undefined) => {
-    const safe = Math.max(0, Math.round(sec || 0));
+    const safe = Math.max(0, Math.min(VOICE_MAX_DURATION_SEC, Math.round(sec || 0)));
     const m = Math.floor(safe / 60);
     const s = safe % 60;
     return `${m}:${String(s).padStart(2, '0')}`;
   };
 
-  const VOICE_BUBBLE_BARS = [
-    0.35, 0.55, 0.4, 0.78, 0.5, 0.95, 0.65, 0.42, 0.85, 0.52,
-    0.92, 0.6, 0.38, 0.75, 0.48, 0.88, 0.58, 0.44, 0.72, 0.46, 0.54, 0.34,
-  ];
+  const voiceMetrics = msgType === 'audio' ? computeVoiceBubbleMetrics(item.duration) : null;
+  const darkSurfaceBorder = isDark
+    ? { borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.13)' }
+    : undefined;
 
   const triggerLongPressMenu = () => {
     if (!onLongPressMessage) return;
@@ -322,7 +342,6 @@ export default React.memo(function MessageBubble({
     });
   };
 
-  const hasLeftStatus = isMe && (isFailed || isSending || showReceipt);
   const rowSpacingStyle = isGroupedWithNext ? styles.messageRowGrouped : undefined;
 
   const renderAvatarSlot = () => {
@@ -359,118 +378,148 @@ export default React.memo(function MessageBubble({
     return <View style={[styles.avatarSlot, slotStyle]}>{avatarNode}</View>;
   };
 
-  const renderOutgoingStatus = () => {
-    if (!isMe) return null;
-    if (isFailed) {
-      return (
-        <TouchableOpacity
-          style={styles.failedBadge}
-          onPress={() => {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-            onResendMessage?.(item);
-          }}
-          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-          accessibilityRole="button"
-          accessibilityLabel="发送失败，点击重发"
-        >
-          <Ionicons name="alert-circle" size={20} color="#FF3B30" />
-        </TouchableOpacity>
-      );
-    }
-    if (!isSending && !showReceipt) return null;
+  const renderFailedBadge = () => {
+    if (!isMe || !isFailed) return null;
     return (
-      <Text
-        style={[
-          styles.receiptTag,
-          { color: item.isRead ? chatTheme.mutedText : chatTheme.secondaryText },
-        ]}
+      <TouchableOpacity
+        style={styles.failedBadge}
+        onPress={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+          onResendMessage?.(item);
+        }}
+        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+        accessibilityRole="button"
+        accessibilityLabel="发送失败，点击重发"
       >
-        {receiptLabel}
-      </Text>
+        <Ionicons name="alert-circle" size={20} color="#FF3B30" />
+      </TouchableOpacity>
     );
   };
 
+  const renderBottomReceipt = () => {
+    if (!isMe || isFailed || (!isSending && !showReceipt)) return null;
+    return (
+      <View style={styles.bottomReceiptRow}>
+        {!isSending && item.isRead && (
+          <ChatAvatar
+            seed={peerId || peerName || 'peer'}
+            name={peerName || '好友'}
+            avatarUrl={peerAvatarUrl}
+            size={14}
+            radius={7}
+            dark={isDark}
+          />
+        )}
+        <Text
+          style={[
+            styles.receiptTag,
+            { color: item.isRead ? chatTheme.mutedText : chatTheme.secondaryText },
+          ]}
+        >
+          {receiptLabel}
+        </Text>
+      </View>
+    );
+  };
+
+  const renderMessageRow = (contentNode: React.ReactNode, columnStyle?: object) => (
+    <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther, rowSpacingStyle]}>
+      {!isMe && renderAvatarSlot()}
+      <View
+        style={[
+          styles.contentColumn,
+          isMe ? styles.contentColumnMe : styles.contentColumnOther,
+          showAvatar && styles.contentColumnOffset,
+          columnStyle,
+        ]}
+      >
+        <View style={styles.bubbleInlineRow}>
+          {renderFailedBadge()}
+          {contentNode}
+        </View>
+        {renderBottomReceipt()}
+      </View>
+      {isMe && renderAvatarSlot()}
+    </View>
+  );
+
   const callRecord = (msgType === 'action' || msgType === 'text') ? parseCallRecordMessage(displayText) : null;
   if (callRecord) {
-    return (
-      <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther, rowSpacingStyle]}>
-        {!isMe && renderAvatarSlot()}
-        {renderOutgoingStatus()}
-        <View ref={bubbleRef} collapsable={false}>
-          <Pressable
-            onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              onRedialCall?.(callRecord.kind);
-            }}
-            delayLongPress={250}
-            onLongPress={triggerLongPressMenu}
-            accessibilityRole="button"
-            accessibilityLabel={`${callRecord.title}，${callRecord.subtitle}`}
-            style={({ pressed }) => [
-              styles.callRecordBubble,
+    return renderMessageRow(
+      <View ref={bubbleRef} collapsable={false}>
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            onRedialCall?.(callRecord.kind);
+          }}
+          delayLongPress={250}
+          onLongPress={triggerLongPressMenu}
+          accessibilityRole="button"
+          accessibilityLabel={`${callRecord.title}，${callRecord.subtitle}`}
+          style={({ pressed }) => [
+            styles.callRecordBubble,
+            !isMe && darkSurfaceBorder,
+            {
+              backgroundColor: isMe ? chatTheme.bubbleOutBg : chatTheme.bubbleInBg,
+              borderRadius: RECT_BUBBLE_RADIUS,
+              opacity: pressed && Platform.OS === 'ios' ? 0.8 : 1,
+            },
+          ]}
+        >
+          <View
+            style={[
+              styles.callRecordIconCircle,
               {
-                backgroundColor: isMe ? chatTheme.bubbleOutBg : chatTheme.bubbleInBg,
-                borderRadius: RECT_BUBBLE_RADIUS,
-                opacity: pressed && Platform.OS === 'ios' ? 0.8 : 1,
+                backgroundColor: isMe
+                  ? 'rgba(255,255,255,0.2)'
+                  : callRecord.missed
+                    ? 'rgba(255,59,48,0.14)'
+                    : chatTheme.accentSoft,
               },
             ]}
           >
-            <View
+            <Ionicons
+              name={callRecord.kind === 'video' ? 'videocam' : 'call'}
+              size={16}
+              color={
+                isMe
+                  ? '#ffffff'
+                  : callRecord.missed
+                    ? chatTheme.danger
+                    : chatTheme.accent
+              }
+            />
+          </View>
+          <View style={styles.callRecordTextCol}>
+            <Text
               style={[
-                styles.callRecordIconCircle,
+                styles.callRecordTitle,
                 {
-                  backgroundColor: isMe
-                    ? 'rgba(255,255,255,0.2)'
+                  color: isMe
+                    ? chatTheme.bubbleOutText
                     : callRecord.missed
-                      ? 'rgba(255,59,48,0.14)'
-                      : chatTheme.accentSoft,
+                      ? chatTheme.danger
+                      : chatTheme.bubbleInText,
                 },
               ]}
             >
-              <Ionicons
-                name={callRecord.kind === 'video' ? 'videocam' : 'call'}
-                size={16}
-                color={
-                  isMe
-                    ? '#ffffff'
-                    : callRecord.missed
-                      ? chatTheme.danger
-                      : chatTheme.accent
-                }
-              />
-            </View>
-            <View style={styles.callRecordTextCol}>
-              <Text
-                style={[
-                  styles.callRecordTitle,
-                  {
-                    color: isMe
-                      ? chatTheme.bubbleOutText
-                      : callRecord.missed
-                        ? chatTheme.danger
-                        : chatTheme.bubbleInText,
-                  },
-                ]}
-              >
-                {callRecord.title}
-              </Text>
-              <Text
-                style={[
-                  styles.callRecordSub,
-                  {
-                    color: isMe
-                      ? 'rgba(255,255,255,0.82)'
-                      : chatTheme.secondaryText,
-                  },
-                ]}
-              >
-                {callRecord.subtitle}
-              </Text>
-            </View>
-          </Pressable>
-        </View>
-        {isMe && renderAvatarSlot()}
-      </View>
+              {callRecord.title}
+            </Text>
+            <Text
+              style={[
+                styles.callRecordSub,
+                {
+                  color: isMe
+                    ? 'rgba(255,255,255,0.82)'
+                    : chatTheme.secondaryText,
+                },
+              ]}
+            >
+              {callRecord.subtitle}
+            </Text>
+          </View>
+        </Pressable>
+      </View>,
     );
   }
 
@@ -524,66 +573,62 @@ export default React.memo(function MessageBubble({
       });
       if (url) Linking.openURL(url).catch(() => {});
     };
-    return (
-      <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther, rowSpacingStyle]}>
-        {!isMe && renderAvatarSlot()}
-        {renderOutgoingStatus()}
-        <View ref={bubbleRef} collapsable={false} style={styles.cardWrapper}>
-          <Pressable
-            onPress={openInMaps}
-            delayLongPress={250}
-            onLongPress={triggerLongPressMenu}
-            style={({ pressed }) => [
-              styles.locationCard,
-              {
-                backgroundColor: chatTheme.cardBg,
-                borderColor: chatTheme.divider,
-                opacity: pressed && Platform.OS === 'ios' ? 0.84 : 1,
-              },
+    return renderMessageRow(
+      <View ref={bubbleRef} collapsable={false}>
+        <Pressable
+          onPress={openInMaps}
+          delayLongPress={250}
+          onLongPress={triggerLongPressMenu}
+          style={({ pressed }) => [
+            styles.locationCard,
+            {
+              backgroundColor: chatTheme.cardBg,
+              borderColor: chatTheme.divider,
+              opacity: pressed && Platform.OS === 'ios' ? 0.84 : 1,
+            },
+          ]}
+        >
+          <View
+            style={[
+              styles.locationMapPreview,
+              { backgroundColor: isDark ? '#253142' : '#DCE8F7' },
             ]}
           >
             <View
               style={[
-                styles.locationMapPreview,
-                { backgroundColor: isDark ? '#253142' : '#DCE8F7' },
+                styles.locationMapRoadH,
+                { backgroundColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(255,255,255,0.75)' },
               ]}
-            >
-              <View
-                style={[
-                  styles.locationMapRoadH,
-                  { backgroundColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(255,255,255,0.75)' },
-                ]}
-              />
-              <View
-                style={[
-                  styles.locationMapRoadV,
-                  { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.6)' },
-                ]}
-              />
-              <View style={[styles.locationPinRing, { backgroundColor: 'rgba(0,122,255,0.18)' }]}>
-                <View style={styles.locationPinBadge}>
-                  <Ionicons name="location" size={16} color="#FFFFFF" />
-                </View>
+            />
+            <View
+              style={[
+                styles.locationMapRoadV,
+                { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.6)' },
+              ]}
+            />
+            <View style={[styles.locationPinRing, { backgroundColor: 'rgba(0,122,255,0.18)' }]}>
+              <View style={styles.locationPinBadge}>
+                <Ionicons name="location" size={16} color="#FFFFFF" />
               </View>
             </View>
-            <View style={styles.locationMeta}>
-              <Text
-                numberOfLines={1}
-                style={[styles.locationTitle, { color: chatTheme.primaryText }]}
-              >
-                {locationData.label}
-              </Text>
-              <Text
-                numberOfLines={1}
-                style={[styles.locationCoords, { color: chatTheme.secondaryText }]}
-              >
-                {locationData.lat}, {locationData.lng}
-              </Text>
-            </View>
-          </Pressable>
-        </View>
-        {isMe && renderAvatarSlot()}
-      </View>
+          </View>
+          <View style={styles.locationMeta}>
+            <Text
+              numberOfLines={1}
+              style={[styles.locationTitle, { color: chatTheme.primaryText }]}
+            >
+              {locationData.label}
+            </Text>
+            <Text
+              numberOfLines={1}
+              style={[styles.locationCoords, { color: chatTheme.secondaryText }]}
+            >
+              {locationData.lat}, {locationData.lng}
+            </Text>
+          </View>
+        </Pressable>
+      </View>,
+      styles.cardWrapper,
     );
   }
 
@@ -610,156 +655,142 @@ export default React.memo(function MessageBubble({
         ? `${inviteEpisode} 邀请你同步观影`
         : '邀请你同步观影';
 
-    return (
-      <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther, rowSpacingStyle]}>
-        {!isMe && renderAvatarSlot()}
-        {renderOutgoingStatus()}
-        <View ref={bubbleRef} collapsable={false}>
-          <Pressable delayLongPress={250} onLongPress={triggerLongPressMenu}>
-            <View style={[styles.inviteCard, { backgroundColor: chatTheme.cardBg }]}>
-              <View style={styles.inviteHeader}>
-                <View
-                  style={[
-                    styles.inviteIconBox,
-                    invitePosterUri && styles.invitePosterBox,
-                    { backgroundColor: isCinemaEnded ? chatTheme.divider : chatTheme.accentSoft },
-                  ]}
-                >
-                  {invitePosterUri ? (
-                    <>
-                      <Image
-                        source={{ uri: invitePosterUri }}
-                        style={StyleSheet.absoluteFill}
-                        contentFit="cover"
-                        cachePolicy="memory-disk"
-                        transition={0}
-                        onError={() => setInvitePosterFailed(true)}
-                      />
-                      {isCinemaEnded ? (
-                        <View
-                          style={[
-                            StyleSheet.absoluteFill,
-                            { backgroundColor: 'rgba(0,0,0,0.45)' },
-                          ]}
-                        />
-                      ) : null}
-                    </>
-                  ) : (
-                    <SemanticIcon name="cinema" size={24} color={isCinemaEnded ? chatTheme.mutedText : chatTheme.accent} />
-                  )}
-                </View>
-                <View style={styles.inviteMeta}>
-                  <Text
-                    numberOfLines={2}
-                    style={[styles.inviteTitle, { color: isCinemaEnded ? chatTheme.mutedText : chatTheme.primaryText }]}
-                  >
-                    {inviteCardTitle}
-                  </Text>
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.inviteSub, { color: chatTheme.secondaryText }]}
-                  >
-                    {inviteCardSubtitle}
-                  </Text>
-                </View>
-              </View>
-              <TouchableOpacity
+    return renderMessageRow(
+      <View ref={bubbleRef} collapsable={false}>
+        <Pressable delayLongPress={250} onLongPress={triggerLongPressMenu}>
+          <View style={[styles.inviteCard, darkSurfaceBorder, { backgroundColor: chatTheme.cardBg }]}>
+            <View style={styles.inviteHeader}>
+              <View
                 style={[
-                  styles.invitePrimaryBtn,
-                  { backgroundColor: isCinemaEnded ? chatTheme.divider : chatTheme.bubbleOutBg },
+                  styles.inviteIconBox,
+                  invitePosterUri && styles.invitePosterBox,
+                  { backgroundColor: isCinemaEnded ? chatTheme.divider : chatTheme.accentSoft },
                 ]}
-                onPress={() => onJoinCinema(displayText)}
-                activeOpacity={isCinemaEnded || Platform.OS === 'android' ? 1 : 0.8}
-                disabled={isCinemaEnded}
               >
-                <Text style={[styles.invitePrimaryText, { color: isCinemaEnded ? chatTheme.mutedText : '#FFFFFF' }]}>
-                  {isCinemaEnded ? '已失效' : '加入影院'}
+                {invitePosterUri ? (
+                  <>
+                    <Image
+                      source={{ uri: invitePosterUri }}
+                      style={StyleSheet.absoluteFill}
+                      contentFit="cover"
+                      cachePolicy="memory-disk"
+                      transition={0}
+                      onError={() => setInvitePosterFailed(true)}
+                    />
+                    {isCinemaEnded ? (
+                      <View
+                        style={[
+                          StyleSheet.absoluteFill,
+                          { backgroundColor: 'rgba(0,0,0,0.45)' },
+                        ]}
+                      />
+                    ) : null}
+                  </>
+                ) : (
+                  <SemanticIcon name="cinema" size={24} color={isCinemaEnded ? chatTheme.mutedText : chatTheme.accent} />
+                )}
+              </View>
+              <View style={styles.inviteMeta}>
+                <Text
+                  numberOfLines={2}
+                  style={[styles.inviteTitle, { color: isCinemaEnded ? chatTheme.mutedText : chatTheme.primaryText }]}
+                >
+                  {inviteCardTitle}
                 </Text>
-              </TouchableOpacity>
+                <Text
+                  numberOfLines={1}
+                  style={[styles.inviteSub, { color: chatTheme.secondaryText }]}
+                >
+                  {inviteCardSubtitle}
+                </Text>
+              </View>
             </View>
-          </Pressable>
-        </View>
-        {isMe && renderAvatarSlot()}
-      </View>
+            <TouchableOpacity
+              style={[
+                styles.invitePrimaryBtn,
+                { backgroundColor: isCinemaEnded ? chatTheme.divider : chatTheme.bubbleOutBg },
+              ]}
+              onPress={() => onJoinCinema(displayText)}
+              activeOpacity={isCinemaEnded || Platform.OS === 'android' ? 1 : 0.8}
+              disabled={isCinemaEnded}
+            >
+              <Text style={[styles.invitePrimaryText, { color: isCinemaEnded ? chatTheme.mutedText : '#FFFFFF' }]}>
+                {isCinemaEnded ? '已失效' : '加入影院'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </Pressable>
+      </View>,
+      styles.cardWrapper,
     );
   }
 
   if (msgType === 'partner_invite') {
-    return (
-      <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther, rowSpacingStyle]}>
-        {!isMe && renderAvatarSlot()}
-        {renderOutgoingStatus()}
-        <View ref={bubbleRef} collapsable={false}>
-          <Pressable delayLongPress={250} onLongPress={triggerLongPressMenu}>
-            <View style={[styles.inviteCard, { backgroundColor: chatTheme.cardBg }]}>
-              <View style={styles.inviteHeader}>
-                <View style={[styles.inviteIconBox, { backgroundColor: chatTheme.accentSoft }]}>
-                  <SemanticIcon name="personCircle" size={24} color={chatTheme.accent} />
-                </View>
-                <View style={styles.inviteMeta}>
-                  <Text style={[styles.inviteTitle, { color: chatTheme.primaryText }]}>搭子邀请</Text>
-                  <Text style={[styles.inviteSub, { color: chatTheme.secondaryText }]}>
-                    {isMe ? '已发送搭子邀请，等待对方回应' : '邀请你成为搭子，健康数据默认不共享'}
-                  </Text>
-                </View>
+    return renderMessageRow(
+      <View ref={bubbleRef} collapsable={false}>
+        <Pressable delayLongPress={250} onLongPress={triggerLongPressMenu}>
+          <View style={[styles.inviteCard, darkSurfaceBorder, { backgroundColor: chatTheme.cardBg }]}>
+            <View style={styles.inviteHeader}>
+              <View style={[styles.inviteIconBox, { backgroundColor: chatTheme.accentSoft }]}>
+                <SemanticIcon name="personCircle" size={24} color={chatTheme.accent} />
               </View>
-              {!isMe && (
-                <View style={styles.inviteActionsRow}>
-                  <TouchableOpacity
-                    style={styles.inviteSecondaryBtn}
-                    onPress={() => onRejectPartner(item)}
-                    activeOpacity={Platform.OS === 'android' ? 1 : 0.7}
-                  >
-                    <Text style={[styles.inviteSecondaryText, { color: chatTheme.secondaryText }]}>拒绝</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[styles.invitePrimaryBtn, styles.inviteAcceptBtn, { backgroundColor: chatTheme.bubbleOutBg }]}
-                    onPress={() => onAcceptPartner(item)}
-                    activeOpacity={Platform.OS === 'android' ? 1 : 0.8}
-                  >
-                    <Text style={[styles.invitePrimaryText, { color: '#FFFFFF' }]}>接受邀请</Text>
-                  </TouchableOpacity>
-                </View>
-              )}
+              <View style={styles.inviteMeta}>
+                <Text style={[styles.inviteTitle, { color: chatTheme.primaryText }]}>搭子邀请</Text>
+                <Text style={[styles.inviteSub, { color: chatTheme.secondaryText }]}>
+                  {isMe ? '已发送搭子邀请，等待对方回应' : '邀请你成为搭子，健康数据默认不共享'}
+                </Text>
+              </View>
             </View>
-          </Pressable>
-        </View>
-        {isMe && renderAvatarSlot()}
-      </View>
+            {!isMe && (
+              <View style={styles.inviteActionsRow}>
+                <TouchableOpacity
+                  style={styles.inviteSecondaryBtn}
+                  onPress={() => onRejectPartner(item)}
+                  activeOpacity={Platform.OS === 'android' ? 1 : 0.7}
+                >
+                  <Text style={[styles.inviteSecondaryText, { color: chatTheme.secondaryText }]}>拒绝</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.invitePrimaryBtn, styles.inviteAcceptBtn, { backgroundColor: chatTheme.bubbleOutBg }]}
+                  onPress={() => onAcceptPartner(item)}
+                  activeOpacity={Platform.OS === 'android' ? 1 : 0.8}
+                >
+                  <Text style={[styles.invitePrimaryText, { color: '#FFFFFF' }]}>接受邀请</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+        </Pressable>
+      </View>,
+      styles.cardWrapper,
     );
   }
 
-  return (
-    <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther, rowSpacingStyle]}>
-      {!isMe && renderAvatarSlot()}
-      {/* ❗ 红色感叹号或轻量化「已读 / 未读 / 发送中」回执标签，紧贴己方气泡左下侧 */}
-      {renderOutgoingStatus()}
-
-      <View ref={bubbleRef} collapsable={false} style={styles.bubbleWrapper}>
-        <Pressable
-          style={({ pressed }) => {
-            const isMedia = msgType === 'image' || msgType === 'video';
-            const isAudio = msgType === 'audio';
-            return [
-              styles.bubble,
-              // 己方左侧有失败图标或回执标签时，收紧多余左边距让标签自然贴近气泡外壁
-              hasLeftStatus && { marginLeft: 2 },
-              {
-                backgroundColor: isMedia ? 'transparent' : (isMe ? chatTheme.bubbleOutBg : chatTheme.bubbleInBg),
-                borderRadius: isMedia ? 16 : RECT_BUBBLE_RADIUS,
-                paddingHorizontal: isMedia ? 0 : isAudio ? 12 : 14,
-                paddingVertical: isMedia ? 0 : isAudio ? 9 : 10,
-                opacity: (pressed && Platform.OS === 'ios') ? 0.8 : 1,
-              },
-            ];
-          }}
+  return renderMessageRow(
+    <View ref={bubbleRef} collapsable={false} style={styles.bubbleWrapper}>
+      <Pressable
+        style={({ pressed }) => {
+          const isMedia = msgType === 'image' || msgType === 'video';
+          const isAudio = msgType === 'audio';
+          return [
+            styles.bubble,
+            !isMedia && !isMe && darkSurfaceBorder,
+            {
+              backgroundColor: isMedia ? 'transparent' : (isMe ? chatTheme.bubbleOutBg : chatTheme.bubbleInBg),
+              borderRadius: isMedia ? 16 : RECT_BUBBLE_RADIUS,
+              paddingHorizontal: isMedia ? 0 : isAudio ? 11 : 14,
+              paddingVertical: isMedia ? 0 : isAudio ? 9 : 10,
+              opacity: (pressed && Platform.OS === 'ios') ? 0.8 : 1,
+            },
+          ];
+        }}
           delayLongPress={250}
           onLongPress={triggerLongPressMenu}
           onPress={() => { if (msgType === 'audio') handlePlayAudio(); if (msgType === 'image' || msgType === 'video') onPreviewMedia(item); }}
         >
           {msgType === 'text' && <Text style={[styles.messageText, { color: isMe ? chatTheme.bubbleOutText : chatTheme.bubbleInText }]}>{displayText}</Text>}
-          {msgType === 'audio' && (
-            <View style={styles.audioBubble}>
+          {msgType === 'audio' && voiceMetrics && (
+            <View style={[styles.audioBubble, { width: voiceMetrics.width }]}>
               <View
                 style={[
                   styles.audioPlayBtn,
@@ -773,27 +804,27 @@ export default React.memo(function MessageBubble({
                 />
               </View>
               <View style={styles.audioWaveRow}>
-                {VOICE_BUBBLE_BARS.map((ratio, idx) => {
+                {VOICE_BUBBLE_BARS.slice(0, voiceMetrics.barCount).map((ratio, idx) => {
                   const clampedProgress = isPlaying ? Math.max(0, Math.min(1, audioProgress)) : 0;
                   const activeCutoff = isPlaying
-                    ? Math.round(clampedProgress * VOICE_BUBBLE_BARS.length)
+                    ? Math.round(clampedProgress * voiceMetrics.barCount)
                     : 0;
                   const played = Boolean(isPlaying) && idx < activeCutoff;
                   const barColor = isMe
                     ? isPlaying
                       ? played
                         ? '#FFFFFF'
-                        : 'rgba(255,255,255,0.38)'
-                      : 'rgba(255,255,255,0.85)'
+                        : 'rgba(255,255,255,0.44)'
+                      : 'rgba(255,255,255,0.92)'
                     : isPlaying
                       ? played
                         ? chatTheme.accent
                         : isDark
-                          ? 'rgba(255,255,255,0.26)'
+                          ? 'rgba(255,255,255,0.32)'
                           : 'rgba(0,0,0,0.18)'
                       : isDark
-                        ? 'rgba(64,156,255,0.65)'
-                        : 'rgba(0,122,255,0.55)';
+                        ? 'rgba(255,255,255,0.68)'
+                        : 'rgba(0,122,255,0.58)';
                   return (
                     <View
                       key={idx}
@@ -808,7 +839,7 @@ export default React.memo(function MessageBubble({
               <Text
                 style={[
                   styles.audioDurationText,
-                  { color: isMe ? '#FFFFFF' : chatTheme.secondaryText },
+                  { color: isMe ? '#FFFFFF' : isDark ? '#E5E5EA' : chatTheme.secondaryText },
                 ]}
               >
                 {isPlaying && audioCurrentTime > 0
@@ -862,10 +893,8 @@ export default React.memo(function MessageBubble({
               )}
             </View>
           )}
-        </Pressable>
-      </View>
-      {isMe && renderAvatarSlot()}
-    </View>
+      </Pressable>
+    </View>,
   );
 });
 
@@ -886,17 +915,30 @@ const styles = StyleSheet.create({
   },
   avatarSlotMe: { marginLeft: 8 },
   avatarSlotOther: { marginRight: 8 },
-  bubbleWrapper: { maxWidth: '72%' },
-  cardWrapper: { maxWidth: '76%' },
+  contentColumn: { maxWidth: '75%' },
+  contentColumnMe: { alignItems: 'flex-end' },
+  contentColumnOther: { alignItems: 'flex-start' },
+  /** 有头像的行将气泡整体微下移 5px，让头像自然高出气泡上沿一点且绝不被列表裁剪 */
+  contentColumnOffset: { marginTop: 5 },
+  bubbleInlineRow: { flexDirection: 'row', alignItems: 'center' },
+  bubbleWrapper: { maxWidth: '100%' },
+  cardWrapper: { maxWidth: '78%' },
   bubble: { borderRadius: RECT_BUBBLE_RADIUS, borderCurve: 'continuous' },
   failedBadge: { marginRight: 6, alignSelf: 'center', justifyContent: 'center', alignItems: 'center' },
-  receiptTag: { fontSize: 11, fontWeight: '500', alignSelf: 'flex-end', marginBottom: 4, marginRight: 6 },
+  bottomReceiptRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 4,
+    marginTop: 5,
+  },
+  receiptTag: { fontSize: 11, fontWeight: '500', lineHeight: 14 },
   mediaFallback: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 6 },
   mediaFallbackText: { color: 'rgba(255,255,255,0.6)', fontSize: 12, fontWeight: '500' },
   messageText: { fontSize: 16, lineHeight: 22 },
-  audioBubble: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingRight: 4, minWidth: 184 },
-  audioPlayBtn: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
-  audioWaveRow: { flexDirection: 'row', alignItems: 'center', gap: 2.5, height: 24 },
+  audioBubble: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingRight: 2 },
+  audioPlayBtn: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  audioWaveRow: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', height: 24, overflow: 'hidden' },
   audioWaveBar: { width: 2.5, borderRadius: 1.5 },
   audioDurationText: { fontSize: 13, fontWeight: '500', fontVariant: ['tabular-nums'], minWidth: 32, textAlign: 'right' }, 
   bubbleMedia: { width: '100%', height: '100%' }, playIconOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.25)' },

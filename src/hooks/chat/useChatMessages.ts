@@ -1,9 +1,11 @@
 // --- START OF FILE src/hooks/chat/useChatMessages.ts ---
 import { useState, useRef, useCallback, useEffect } from 'react';
 import type { MutableRefObject } from 'react';
+import { DeviceEventEmitter } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
 
+import { convexClient } from '../../services/convex';
 import {
   deleteAgoraSingleMessage,
   fetchAgoraHistoryMessages,
@@ -209,9 +211,13 @@ export function useChatMessages(
       }
     };
 
-    const fetchMessages = async (): Promise<void> => {
-      await loadCachedMessages();
+    const syncRemoteMessages = async (): Promise<void> => {
       if (isStale()) return;
+      const isOnline = Boolean(convexClient?.connectionState().isWebSocketConnected);
+      if (!isOnline) {
+        if (!isStale()) setLoading(false);
+        return;
+      }
 
       try {
         const remoteList = await fetchAgoraHistoryMessages(user.id, targetId, FETCH_LIMIT);
@@ -274,7 +280,17 @@ export function useChatMessages(
       }
     };
 
+    const fetchMessages = async (): Promise<void> => {
+      await loadCachedMessages();
+      await syncRemoteMessages();
+    };
+
     void fetchMessages();
+
+    // 断网恢复时静默拉取离线期间对方发来的新消息与已读回执（绝不自动重发本地失败消息）
+    const reconnectSub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      void syncRemoteMessages();
+    });
 
     const unsub = subscribeAgoraChatEvents({
       onMessagesReceived(incoming, peerAgoraId) {
@@ -370,6 +386,7 @@ export function useChatMessages(
     return () => {
       cancelled = true;
       setActiveChatPeer(null);
+      reconnectSub.remove();
       unsub();
     };
   }, [user, targetId, CACHE_MSG_KEY, CACHE_DEL_KEY, ownerKey, isOwnerKeyCurrent]);
