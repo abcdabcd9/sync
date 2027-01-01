@@ -60,12 +60,22 @@ function parseBackgroundValue(raw: string): {
 
 function persistChatBgPhoto(uri: string, uid: string, targetId: string): string {
   try {
+    if (uri.includes(`/chatbg_${uid}_${targetId}_`)) return uri;
     const dest = new File(Paths.document, `chatbg_${uid}_${targetId}_${Date.now()}.jpg`);
     new File(uri).copy(dest);
     return dest.uri;
   } catch {
     return uri;
   }
+}
+
+function removeOldChatBgPhoto(oldUri: string | null, keepUri: string | null): void {
+  if (!oldUri || oldUri === keepUri) return;
+  if (!oldUri.includes('/chatbg_')) return;
+  try {
+    const f = new File(oldUri);
+    if (f.exists) f.delete();
+  } catch {}
 }
 
 /**
@@ -109,25 +119,34 @@ export default function ChatBackgroundScreen() {
   const handlePickedAssets = (assets: PickedMediaAsset[]) => {
     const first = assets[0];
     if (!first?.uri) return;
-    const saved = persistChatBgPhoto(first.uri, user?.id || 'guest', targetId || 'room');
-    setPhotoUri(saved);
+    // 预览阶段不立即写盘，仅在用户点击「应用到当前会话」时持久化并清理旧背景文件
+    setPhotoUri(first.uri);
     setMode('photo');
     haptic.selection();
   };
 
   const handleApply = () => {
-    const nextValue = mode === 'photo' && photoUri ? `photo:${dimPercent}:${photoUri}` : preset;
+    const prevSavedUri = parseBackgroundValue(savedRaw).photoUri;
+    let finalPhotoUri: string | null = null;
+    if (mode === 'photo' && photoUri) {
+      finalPhotoUri = persistChatBgPhoto(photoUri, user?.id || 'guest', targetId || 'room');
+    }
+    const nextValue =
+      mode === 'photo' && finalPhotoUri ? `photo:${dimPercent}:${finalPhotoUri}` : preset;
     prefs.setBackground(targetId, nextValue);
+    removeOldChatBgPhoto(prevSavedUri, finalPhotoUri);
     haptic.success();
     if (router.canGoBack()) router.back();
   };
 
   const handleReset = () => {
+    const prevSavedUri = parseBackgroundValue(savedRaw).photoUri;
     setMode('preset');
     setPreset('default');
     setPhotoUri(null);
     setDimPercent(35);
     prefs.setBackground(targetId, 'default');
+    removeOldChatBgPhoto(prevSavedUri, null);
     haptic.light();
   };
 

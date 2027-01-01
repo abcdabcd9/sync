@@ -80,6 +80,28 @@ let listenerRegistered = false;
 let activeChatPeerAgoraId: string | null = null;
 let activeChatPeerConvexId: string | null = null;
 
+function isConvexWsConnected(): boolean {
+  try {
+    return Boolean(convexClient?.connectionState().isWebSocketConnected);
+  } catch {
+    return false;
+  }
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label}_TIMEOUT`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 const MAX_SEEN_IDS = 2000;
 function trackSeenId(set: Set<string>, id: string): boolean {
   if (!id || set.has(id)) return false;
@@ -300,11 +322,17 @@ function attachConvexActivityWatcher(convexUserId: string): void {
 
     const groupedIncoming = new Map<string, LocalChatMessage[]>();
     const newlyRecalled: string[] = [];
+    let needMarkActivePeerRead = false;
 
     for (const m of data.incoming) {
       const peerAgoraId = toAgoraUserId(m.peerId);
       if (m.isRecalled && !seenRecalledIds.has(m.id)) {
         newlyRecalled.push(m.id);
+      }
+      // 修复双通道已读竞态：原生 Agora 先到达并标记已读时 Convex 镜像尚未入库，
+      // 待 Convex 入库推送过来时即使已在 seenIncomingIds 中，若用户仍在该聊天室且未读则补打一次已读
+      if (activeChatPeerConvexId && m.peerId === activeChatPeerConvexId && !m.isRead && !m.isRecalled) {
+        needMarkActivePeerRead = true;
       }
       if (!seenIncomingIds.has(m.id)) {
         const list = groupedIncoming.get(peerAgoraId) ?? [];
@@ -326,6 +354,10 @@ function attachConvexActivityWatcher(convexUserId: string): void {
 
     for (const [peerAgoraId, list] of groupedIncoming.entries()) {
       dispatchIncomingMessages(peerAgoraId, list, true);
+    }
+
+    if (needMarkActivePeerRead && activeChatPeerConvexId && isConvexWsConnected()) {
+      void markAgoraConversationRead(activeChatPeerConvexId, convexUserId);
     }
 
     const groupedRead = new Map<string, string[]>();
@@ -452,13 +484,24 @@ export async function ensureAgoraChatConnected(convexUserId: string): Promise<bo
   if (connectedConvexUserId === convexUserId && connectedAgoraUserId && agoraNativeConnected) {
     return true;
   }
+  // 断网时立即降级到本地就绪态，绝不挂起在 getChatToken action 上
+  if (!isConvexWsConnected()) {
+    connectedConvexUserId = convexUserId;
+    connectedAgoraUserId = toAgoraUserId(convexUserId);
+    agoraNativeConnected = false;
+    return true;
+  }
   if (connectPromise && connectPromiseUserId === convexUserId) return connectPromise;
 
   const epochAtStart = connectEpoch;
   connectPromiseUserId = convexUserId;
   connectPromise = (async () => {
     try {
-      const creds = await convexClient.action(api.agora.getChatToken, {});
+      const creds = await withTimeout(
+        convexClient.action(api.agora.getChatToken, {}),
+        6000,
+        'AGORA_TOKEN',
+      );
       if (epochAtStart !== connectEpoch) return false;
       const client = mod.ChatClient.getInstance();
 
@@ -525,6 +568,7 @@ export async function logoutAgoraChat(): Promise<void> {
   connectedAgoraUserId = null;
   agoraNativeConnected = false;
   activeChatPeerAgoraId = null;
+  activeChatPeerConvexId = null;
   peerNameLookup.clear();
   peerConvexIdLookup.clear();
   convexWatchUnsub?.();
@@ -546,6 +590,8 @@ export async function logoutAgoraChat(): Promise<void> {
 }
 
 export interface SendAgoraPayload {
+  /** 稳定的客户端消息 ID，供手动重发与超时兜底走服务端幂等去重 */
+  clientMsgId?: string;
   type: MessageType;
   subtype?: MessageSubtype;
   text?: string | null;
@@ -627,10 +673,11 @@ export async function sendAgoraChatMessage(
     }
   };
 
-  // Expo Go 或原生 SDK 暂未连上时，直接走 Convex 实时消息通道
+  const stableClientId = payload.clientMsgId?.trim() || Crypto.randomUUID();
+
+  // Expo Go 或原生 SDK 暂未连上时，直接走 Convex 实时消息通道（复用稳定 clientMsgId 防止重发重复）
   if (!mod || !agoraNativeConnected) {
-    const clientMsgId = Crypto.randomUUID();
-    const res = await mirrorToConvex(clientMsgId);
+    const res = await mirrorToConvex(stableClientId);
     if (res.ok && res.msgId) {
       notifySentLocally(targetConvexUserId, res.msgId, payload);
     }
@@ -703,9 +750,8 @@ export async function sendAgoraChatMessage(
     return agoraRes;
   }
 
-  // Agora 瞬态失败时自动降级到 Convex 通道尝试补发
-  const fallbackId = Crypto.randomUUID();
-  const fallbackRes = await mirrorToConvex(fallbackId);
+  // Agora 瞬态失败时自动降级到 Convex 通道尝试补发（复用 stableClientId 保持服务端幂等）
+  const fallbackRes = await mirrorToConvex(stableClientId);
   if (fallbackRes.ok && fallbackRes.msgId) {
     notifySentLocally(targetConvexUserId, fallbackRes.msgId, payload);
     return fallbackRes;
@@ -717,35 +763,42 @@ export async function fetchAgoraHistoryMessages(
   selfConvexUserId: string,
   targetConvexUserId: string,
   limit: number = 50,
+  beforeTimestamp?: number,
 ): Promise<LocalChatMessage[]> {
   const ready = await ensureAgoraChatConnected(selfConvexUserId);
   if (!ready || !convexClient) return [];
 
   const mod = loadAgoraChatModule();
-  const convexPromise = convexClient
-    .query(api.chat.listConversation, {
-      targetUserId: targetConvexUserId as Id<'users'>,
-      limit,
-    })
-    .then((rows) =>
-      rows.map(
-        (r): LocalChatMessage => ({
-          id: r.id,
-          type: r.type as MessageType,
-          subtype: (r.subtype ?? null) as MessageSubtype,
-          text: r.text,
-          mediaUrl: r.mediaUrl,
-          thumbnailUrl: r.thumbnailUrl,
-          duration: r.duration || 0,
-          isMe: r.isMe,
-          isRead: r.isRead,
-          timestamp: r.timestamp,
+  const convexPromise = !isConvexWsConnected()
+    ? Promise.resolve([] as LocalChatMessage[])
+    : withTimeout(
+        convexClient.query(api.chat.listConversation, {
+          targetUserId: targetConvexUserId as Id<'users'>,
+          limit,
+          ...(typeof beforeTimestamp === 'number' ? { beforeTimestamp } : {}),
         }),
-      ),
-    )
-    .catch(() => [] as LocalChatMessage[]);
+        6000,
+        'LIST_CONVERSATION',
+      )
+        .then((rows) =>
+          rows.map(
+            (r): LocalChatMessage => ({
+              id: r.id,
+              type: r.type as MessageType,
+              subtype: (r.subtype ?? null) as MessageSubtype,
+              text: r.text,
+              mediaUrl: r.mediaUrl,
+              thumbnailUrl: r.thumbnailUrl,
+              duration: r.duration || 0,
+              isMe: r.isMe,
+              isRead: r.isRead,
+              timestamp: r.timestamp,
+            }),
+          ),
+        )
+        .catch(() => [] as LocalChatMessage[]);
 
-  if (!mod || !agoraNativeConnected || !connectedAgoraUserId) {
+  if (!mod || !agoraNativeConnected || !connectedAgoraUserId || typeof beforeTimestamp === 'number') {
     return await convexPromise;
   }
 
@@ -861,7 +914,10 @@ export async function fetchAgoraConversationSummaries(
   return out;
 }
 
-export async function markAgoraConversationRead(targetConvexUserId: string): Promise<void> {
+export async function markAgoraConversationRead(
+  targetConvexUserId: string,
+  selfConvexUserId?: string | null,
+): Promise<void> {
   // 先立刻通知本地会话列表清零未读（0 延迟体验）
   for (const sub of subscribers) {
     try {
@@ -869,22 +925,34 @@ export async function markAgoraConversationRead(targetConvexUserId: string): Pro
     } catch {}
   }
 
+  const outboxUid = selfConvexUserId || connectedConvexUserId;
   if (convexClient) {
-    try {
-      await convexClient.mutation(api.chat.markConversationRead, {
-        targetUserId: targetConvexUserId as Id<'users'>,
-      });
-      // 云端落库后再确认广播一次，确保底栏红点读到最新已清零的云端总数
-      for (const sub of subscribers) {
-        try {
-          sub.onSelfReadConversation?.(targetConvexUserId);
-        } catch {}
-      }
-    } catch {
-      enqueueOutboxOp(connectedConvexUserId, {
+    if (!isConvexWsConnected()) {
+      enqueueOutboxOp(outboxUid, {
         kind: 'chat.markRead',
         payload: { peerId: targetConvexUserId },
       });
+    } else {
+      try {
+        await withTimeout(
+          convexClient.mutation(api.chat.markConversationRead, {
+            targetUserId: targetConvexUserId as Id<'users'>,
+          }),
+          6000,
+          'MARK_READ',
+        );
+        // 云端落库后再确认广播一次，确保底栏红点读到最新已清零的云端总数
+        for (const sub of subscribers) {
+          try {
+            sub.onSelfReadConversation?.(targetConvexUserId);
+          } catch {}
+        }
+      } catch {
+        enqueueOutboxOp(outboxUid, {
+          kind: 'chat.markRead',
+          payload: { peerId: targetConvexUserId },
+        });
+      }
     }
   }
 
@@ -906,13 +974,21 @@ export async function recallAgoraMessage(
   msgId: string,
   targetConvexUserId?: string,
 ): Promise<{ ok: boolean; error?: string }> {
+  if (!isConvexWsConnected() && !agoraNativeConnected) {
+    return { ok: false, error: '当前处于离线状态，无法撤回' };
+  }
+
   const mod = loadAgoraChatModule();
   let agoraOk = false;
   let lastError: string | undefined;
 
   if (mod && agoraNativeConnected && connectedAgoraUserId) {
     try {
-      await mod.ChatClient.getInstance().chatManager.recallMessage(msgId);
+      await withTimeout(
+        mod.ChatClient.getInstance().chatManager.recallMessage(msgId),
+        6000,
+        'AGORA_RECALL',
+      );
       agoraOk = true;
     } catch (e) {
       lastError =
@@ -922,12 +998,16 @@ export async function recallAgoraMessage(
     }
   }
 
-  if (convexClient) {
+  if (convexClient && isConvexWsConnected()) {
     try {
-      const res = await convexClient.mutation(api.chat.recallMessage, {
-        clientMsgId: msgId,
-        ...(targetConvexUserId ? { targetUserId: targetConvexUserId as Id<'users'> } : {}),
-      });
+      const res = await withTimeout(
+        convexClient.mutation(api.chat.recallMessage, {
+          clientMsgId: msgId,
+          ...(targetConvexUserId ? { targetUserId: targetConvexUserId as Id<'users'> } : {}),
+        }),
+        6000,
+        'CONVEX_RECALL',
+      );
       if (res?.ok) return { ok: true };
       if (!agoraOk && res?.error) lastError = res.error;
     } catch (e) {
@@ -940,23 +1020,38 @@ export async function recallAgoraMessage(
   return agoraOk ? { ok: true } : { ok: false, error: lastError || '撤回失败' };
 }
 
-export async function deleteAgoraConversation(targetConvexUserId: string): Promise<void> {
+export async function deleteAgoraConversation(
+  targetConvexUserId: string,
+  selfConvexUserId?: string | null,
+): Promise<void> {
   for (const sub of subscribers) {
     try {
       sub.onConversationCleared?.(targetConvexUserId);
     } catch {}
   }
 
+  const outboxUid = selfConvexUserId || connectedConvexUserId;
   if (convexClient) {
-    try {
-      await convexClient.mutation(api.chat.clearConversation, {
-        targetUserId: targetConvexUserId as Id<'users'>,
-      });
-    } catch {
-      enqueueOutboxOp(connectedConvexUserId, {
+    if (!isConvexWsConnected()) {
+      enqueueOutboxOp(outboxUid, {
         kind: 'chat.clearConversation',
         payload: { peerId: targetConvexUserId },
       });
+    } else {
+      try {
+        await withTimeout(
+          convexClient.mutation(api.chat.clearConversation, {
+            targetUserId: targetConvexUserId as Id<'users'>,
+          }),
+          6000,
+          'CLEAR_CONV',
+        );
+      } catch {
+        enqueueOutboxOp(outboxUid, {
+          kind: 'chat.clearConversation',
+          payload: { peerId: targetConvexUserId },
+        });
+      }
     }
   }
 
@@ -971,40 +1066,65 @@ export async function deleteAgoraConversation(targetConvexUserId: string): Promi
 export async function deleteAgoraSingleMessage(
   targetConvexUserId: string,
   msgId: string,
+  selfConvexUserId?: string | null,
 ): Promise<void> {
+  const outboxUid = selfConvexUserId || connectedConvexUserId;
+  const tasks: Promise<unknown>[] = [];
+
+  if (convexClient) {
+    if (!isConvexWsConnected()) {
+      enqueueOutboxOp(outboxUid, {
+        kind: 'chat.deleteMessage',
+        payload: { peerId: targetConvexUserId, clientMsgId: msgId },
+      });
+    } else {
+      tasks.push(
+        withTimeout(
+          convexClient.mutation(api.chat.deleteSingleMessage, {
+            clientMsgId: msgId,
+            targetUserId: targetConvexUserId as Id<'users'>,
+          }),
+          6000,
+          'DELETE_MSG',
+        ).catch(() => {
+          enqueueOutboxOp(outboxUid, {
+            kind: 'chat.deleteMessage',
+            payload: { peerId: targetConvexUserId, clientMsgId: msgId },
+          });
+        }),
+      );
+    }
+  }
+
+  const mod = loadAgoraChatModule();
+  if (mod && agoraNativeConnected) {
+    tasks.push(
+      (async () => {
+        try {
+          const targetAgoraId = toAgoraUserId(targetConvexUserId);
+          const conv = await mod.ChatClient.getInstance().chatManager.getConversation(
+            targetAgoraId,
+            mod.ChatConversationType.PeerChat,
+            false,
+          );
+          if (conv) {
+            await conv.deleteMessage(msgId);
+          }
+        } catch {}
+      })(),
+    );
+  }
+
+  // 等待后端与本地 SDK 落库后再广播 onMessageDeleted，避免列表回查拿到已删除的旧末条消息
+  if (tasks.length > 0) {
+    await Promise.allSettled(tasks);
+  }
+
   for (const sub of subscribers) {
     try {
       sub.onMessageDeleted?.(targetConvexUserId, msgId);
     } catch {}
   }
-
-  if (convexClient) {
-    convexClient
-      .mutation(api.chat.deleteSingleMessage, {
-        clientMsgId: msgId,
-        targetUserId: targetConvexUserId as Id<'users'>,
-      })
-      .catch(() => {
-        enqueueOutboxOp(connectedConvexUserId, {
-          kind: 'chat.deleteMessage',
-          payload: { peerId: targetConvexUserId, clientMsgId: msgId },
-        });
-      });
-  }
-
-  const mod = loadAgoraChatModule();
-  if (!mod || !agoraNativeConnected) return;
-  try {
-    const targetAgoraId = toAgoraUserId(targetConvexUserId);
-    const conv = await mod.ChatClient.getInstance().chatManager.getConversation(
-      targetAgoraId,
-      mod.ChatConversationType.PeerChat,
-      false,
-    );
-    if (conv) {
-      await conv.deleteMessage(msgId);
-    }
-  } catch {}
 }
 
 export async function searchAgoraMessages(
@@ -1016,26 +1136,32 @@ export async function searchAgoraMessages(
   if (!ready || !convexClient) return [];
 
   const merged = new Map<string, LocalChatMessage>();
-  try {
-    const convexHits = await convexClient.query(api.chat.searchMessages, {
-      targetUserId: targetConvexUserId as Id<'users'>,
-      keyword,
-    });
-    for (const r of convexHits) {
-      merged.set(r.id, {
-        id: r.id,
-        type: r.type as MessageType,
-        subtype: (r.subtype ?? null) as MessageSubtype,
-        text: r.text,
-        mediaUrl: r.mediaUrl,
-        thumbnailUrl: r.thumbnailUrl,
-        duration: r.duration || 0,
-        isMe: r.isMe,
-        isRead: r.isRead,
-        timestamp: r.timestamp,
-      });
-    }
-  } catch {}
+  if (isConvexWsConnected()) {
+    try {
+      const convexHits = await withTimeout(
+        convexClient.query(api.chat.searchMessages, {
+          targetUserId: targetConvexUserId as Id<'users'>,
+          keyword,
+        }),
+        5000,
+        'SEARCH_MSGS',
+      );
+      for (const r of convexHits) {
+        merged.set(r.id, {
+          id: r.id,
+          type: r.type as MessageType,
+          subtype: (r.subtype ?? null) as MessageSubtype,
+          text: r.text,
+          mediaUrl: r.mediaUrl,
+          thumbnailUrl: r.thumbnailUrl,
+          duration: r.duration || 0,
+          isMe: r.isMe,
+          isRead: r.isRead,
+          timestamp: r.timestamp,
+        });
+      }
+    } catch {}
+  }
 
   const mod = loadAgoraChatModule();
   if (mod && agoraNativeConnected && connectedAgoraUserId) {
@@ -1064,8 +1190,12 @@ export async function getTotalAgoraUnreadCount(selfConvexUserId: string): Promis
   if (!ready) return 0;
 
   let convexCount = 0;
-  if (convexClient) {
-    convexCount = await convexClient.query(api.chat.getTotalUnread, {}).catch(() => 0);
+  if (convexClient && isConvexWsConnected()) {
+    convexCount = await withTimeout(
+      convexClient.query(api.chat.getTotalUnread, {}),
+      5000,
+      'TOTAL_UNREAD',
+    ).catch(() => 0);
   }
 
   const mod = loadAgoraChatModule();

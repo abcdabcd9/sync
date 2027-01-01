@@ -108,6 +108,25 @@ export const updateCallStatus = mutation({
   },
 });
 
+export const upgradeCallToVideo = mutation({
+  args: { callId: v.id("callSignals") },
+  handler: async (ctx, { callId }) => {
+    const me = await requireUserId(ctx);
+    const call = await ctx.db.get(callId);
+    if (!call) return { ok: false };
+    if (call.callerId !== me && call.calleeId !== me) {
+      throw new ConvexError({ code: "FORBIDDEN", message: "无权操作该通话" });
+    }
+    if (call.status !== "accepted" && call.status !== "ringing") {
+      return { ok: false };
+    }
+    if (call.kind !== "video") {
+      await ctx.db.patch(callId, { kind: "video", updatedAt: Date.now() });
+    }
+    return { ok: true };
+  },
+});
+
 export const getCallById = query({
   args: { callId: v.id("callSignals") },
   handler: async (ctx, { callId }) => {

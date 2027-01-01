@@ -1,6 +1,6 @@
 // --- START OF FILE src/app/chat_room.tsx ---
 import type { ChatRoomParams } from '../types/navigation';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useSyncExternalStore } from 'react';
 import { View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery } from 'convex/react';
@@ -9,6 +9,11 @@ import { StatusBar } from 'expo-status-bar';
 import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
 import { convexClient } from '../services/convex';
+import {
+  clearPendingChatLocation,
+  getPendingChatLocation,
+  subscribePendingChatLocation,
+} from '../utils/location';
 import ChatRoomInner from '../components/ChatRoomInner';
 import { chatColors } from '../components/chat/chatDesign';
 
@@ -45,8 +50,22 @@ export default function ChatRoomScreen() {
   // 实时订阅好友列表，修改备注/对方改昵称后聊天室顶部标题无需返回立即生效
   const liveFriends = useQuery(api.friends.listFriends, targetId ? {} : 'skip');
   const liveFriend = liveFriends?.find((f) => f.id === targetId) ?? null;
+  const liveFriendUsername = liveFriend?.username?.trim() || '';
+  const cleanLiveUsername = liveFriendUsername.includes('@')
+    ? liveFriendUsername.split('@')[0]!
+    : liveFriendUsername;
   const liveFriendTitle =
-    liveFriend?.remark?.trim() || liveFriend?.nickname?.trim() || liveFriend?.username?.trim() || '';
+    liveFriend?.remark?.trim() || liveFriend?.nickname?.trim() || cleanLiveUsername || '';
+
+  // 订阅来自 /chat/location 的一次性内存位置回传（router.back() 零压栈重复）
+  const slotLocation = useSyncExternalStore(
+    subscribePendingChatLocation,
+    () => getPendingChatLocation(targetId),
+    () => null,
+  );
+  const handleLocationConsumed = useCallback(() => {
+    if (targetId) clearPendingChatLocation(targetId);
+  }, [targetId]);
 
   // 标题自我修复：路由参数无效时，按 targetId 反查 profiles 拿真实昵称
   const [fetchedTitle, setFetchedTitle] = useState<{ id: string; name: string } | null>(null);
@@ -100,10 +119,18 @@ export default function ChatRoomScreen() {
         targetName={displayName}
         isTabletMode={false}
         pendingLocation={
-          locLat && locLng
-            ? { lat: locLat, lng: locLng, label: locLabel || `${locLat}, ${locLng}` }
-            : null
+          slotLocation
+            ? {
+                lat: slotLocation.lat,
+                lng: slotLocation.lng,
+                label: slotLocation.label,
+                nonce: slotLocation.nonce,
+              }
+            : locLat && locLng
+              ? { lat: locLat, lng: locLng, label: locLabel || `${locLat}, ${locLng}` }
+              : null
         }
+        onLocationConsumed={handleLocationConsumed}
         onBack={() => router.back()}
       />
     </View>

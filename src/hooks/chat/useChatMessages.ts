@@ -53,6 +53,9 @@ export interface ChatMutationResult {
 export interface ChatMessagesApi {
   messages: LocalChatMessage[];
   loading: boolean;
+  loadingMore: boolean;
+  hasMore: boolean;
+  loadMoreMessages: () => Promise<void>;
   messagesRef: MutableRefObject<LocalChatMessage[]>;
   saveAndSend: (newMsg: LocalChatMessage) => void;
   patchMessage: (id: string, patch: Partial<LocalChatMessage>) => void;
@@ -134,6 +137,9 @@ export function useChatMessages(
 ): ChatMessagesApi {
   const [messages, setMessages] = useState<LocalChatMessage[]>([]);
   const [loading, setLoading] = useState(Boolean(user && targetId));
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const loadingMoreRef = useRef(false);
 
   const { ownerKey, isOwnerKeyCurrent } = useOwnerKey();
   const [dataOwnerKey, setDataOwnerKey] = useState(ownerKey);
@@ -143,6 +149,7 @@ export function useChatMessages(
     if (prevOwnerKeyRef.current === ownerKey) return;
     prevOwnerKeyRef.current = ownerKey;
     setMessages([]);
+    setHasMore(false);
     setDataOwnerKey(ownerKey);
   }, [ownerKey]);
 
@@ -171,12 +178,13 @@ export function useChatMessages(
         const cachedStr = await AsyncStorage.getItem(CACHE_MSG_KEY);
         if (isStale()) return;
         if (!cachedStr) {
-          setMessages([]);
+          // 首次进入无缓存会话时不清空首帧乐观消息，且立即解除阻塞态避免骨架/白屏卡死
+          setLoading(false);
           return;
         }
         const cachedMsgs = JSON.parse(cachedStr);
         if (!Array.isArray(cachedMsgs) || cachedMsgs.length === 0) {
-          setMessages([]);
+          setLoading(false);
           return;
         }
 
@@ -185,9 +193,20 @@ export function useChatMessages(
         const visible = (cachedMsgs as LocalChatMessage[]).filter((m) => !deletedSet.has(m.id));
 
         if (isStale()) return;
-        setMessages(visible);
+        // 函数式合并而非直接覆盖，保护首帧写入的乐观消息（如位置分享回调）
+        setMessages((prev) => {
+          if (!isOwnerKeyCurrent(ownerKeySnapshot)) return prev;
+          if (prev.length === 0) return visible;
+          const prevIds = new Set(prev.map((m) => m.id));
+          const merged = [...prev, ...visible.filter((m) => !prevIds.has(m.id))].sort(
+            (a, b) => (b.timestamp || 0) - (a.timestamp || 0),
+          );
+          return merged;
+        });
         setLoading(false);
-      } catch {}
+      } catch {
+        if (!isStale()) setLoading(false);
+      }
     };
 
     const fetchMessages = async (): Promise<void> => {
@@ -197,6 +216,8 @@ export function useChatMessages(
       try {
         const remoteList = await fetchAgoraHistoryMessages(user.id, targetId, FETCH_LIMIT);
         if (isStale()) return;
+
+        setHasMore(remoteList.length >= FETCH_LIMIT);
 
         const deletedStr = await AsyncStorage.getItem(CACHE_DEL_KEY);
         const deletedIds = deletedStr ? JSON.parse(deletedStr) : [];
@@ -215,10 +236,21 @@ export function useChatMessages(
             if (!localMatch?.localUri) {
               void autoDownloadMediaInBackground(remoteMsg);
             }
+            // 本地已处于终态的搭子邀请不被未同步前的远端邀请态覆盖回退
+            const resolvedSubtype =
+              remoteMsg.subtype === 'SYNC_PARTNER_INVITE' &&
+              (localMatch?.subtype === 'SYNC_PARTNER_ACCEPTED' ||
+                localMatch?.subtype === 'SYNC_PARTNER_REJECTED')
+                ? localMatch.subtype
+                : remoteMsg.subtype;
             return {
               ...remoteMsg,
+              subtype: resolvedSubtype,
+              clientKey: localMatch?.clientKey || remoteMsg.id,
               localUri: localMatch?.localUri || null,
               localThumbUri: localMatch?.localThumbUri || null,
+              remotePath: localMatch?.remotePath ?? null,
+              remoteThumbPath: localMatch?.remoteThumbPath ?? null,
               isRead: Boolean(remoteMsg.isRead || localMatch?.isRead),
               ...(localMatch?.status === 'failed' ? { status: 'failed' } : {}),
               ...(localMatch?.resendBlocked ? { resendBlocked: localMatch.resendBlocked } : {}),
@@ -234,7 +266,7 @@ export function useChatMessages(
           return merged;
         });
 
-        await markAgoraConversationRead(targetId);
+        await markAgoraConversationRead(targetId, user.id);
       } catch {
         console.warn('离线状态，使用本地缓存消息');
       } finally {
@@ -253,7 +285,9 @@ export function useChatMessages(
         setMessages((prev) => {
           if (!isOwnerKeyCurrent(ownerKeySnapshot)) return prev;
           const existingIds = new Set(prev.map((x) => x.id));
-          const fresh = incoming.filter((m) => !existingIds.has(m.id));
+          const fresh = incoming
+            .filter((m) => !existingIds.has(m.id))
+            .map((m) => ({ ...m, clientKey: m.clientKey || m.id }));
           if (fresh.length === 0) return prev;
           const next = [...fresh, ...prev].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
           AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(next.slice(0, CACHE_LIMIT))).catch(
@@ -262,7 +296,7 @@ export function useChatMessages(
           return next;
         });
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        void markAgoraConversationRead(targetId);
+        void markAgoraConversationRead(targetId, user.id);
       },
       onMessagesRecalled(recalledIds) {
         if (isStale()) return;
@@ -436,15 +470,64 @@ export function useChatMessages(
       } catch {}
 
       if (targetId) {
-        await deleteAgoraSingleMessage(targetId, id);
+        await deleteAgoraSingleMessage(targetId, id, user?.id);
       }
     },
-    [CACHE_MSG_KEY, CACHE_DEL_KEY, targetId],
+    [CACHE_MSG_KEY, CACHE_DEL_KEY, targetId, user?.id],
   );
+
+  const loadMoreMessages = useCallback(async (): Promise<void> => {
+    if (!user?.id || !targetId || !hasMore || loadingMoreRef.current) return;
+    const current = messagesRef.current;
+    if (current.length === 0) return;
+    const oldestTs = current.reduce(
+      (min, m) => (typeof m.timestamp === 'number' && m.timestamp < min ? m.timestamp : min),
+      Number.MAX_SAFE_INTEGER,
+    );
+    if (!Number.isFinite(oldestTs) || oldestTs === Number.MAX_SAFE_INTEGER) return;
+
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    const ownerKeySnapshot = ownerKey;
+    try {
+      const older = await fetchAgoraHistoryMessages(user.id, targetId, FETCH_LIMIT, oldestTs);
+      if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
+      if (older.length < FETCH_LIMIT) {
+        setHasMore(false);
+      }
+      if (older.length === 0) return;
+
+      const deletedStr = await AsyncStorage.getItem(CACHE_DEL_KEY);
+      const deletedSet = new Set<string>(deletedStr ? JSON.parse(deletedStr) : []);
+      if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
+
+      const filtered = older.filter((m) => !deletedSet.has(m.id));
+      for (const m of filtered) {
+        void autoDownloadMediaInBackground(m);
+      }
+      setMessages((prev) => {
+        if (!isOwnerKeyCurrent(ownerKeySnapshot)) return prev;
+        const existingIds = new Set(prev.map((m) => m.id));
+        const toAdd = filtered
+          .filter((m) => !existingIds.has(m.id))
+          .map((m) => ({ ...m, clientKey: m.clientKey || m.id }));
+        if (toAdd.length === 0) return prev;
+        return [...prev, ...toAdd].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+      });
+    } catch {
+      // 离线静默保留现有消息
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
+  }, [user, targetId, hasMore, ownerKey, isOwnerKeyCurrent, CACHE_DEL_KEY]);
 
   return {
     messages,
     loading,
+    loadingMore,
+    hasMore,
+    loadMoreMessages,
     messagesRef,
     saveAndSend,
     patchMessage,

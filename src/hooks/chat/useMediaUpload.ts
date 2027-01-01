@@ -1,8 +1,9 @@
 import type { LocalChatMessage } from './useChatMessages';
 // --- START OF FILE src/hooks/chat/useMediaUpload.ts ---
 import { useState, useCallback, useRef } from 'react';
-import { Alert, Platform } from 'react-native';
+import { Alert, Linking, Platform } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
+import * as ImageManipulator from 'expo-image-manipulator';
 import * as VideoThumbnails from 'expo-video-thumbnails';
 import { File } from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
@@ -146,6 +147,42 @@ function getLocalFileSize(uri: string): number | null {
   }
 }
 
+const MAX_COMPRESSED_EDGE = 1920;
+
+async function prepareImageForUpload(
+  asset: LocalPickedAsset,
+): Promise<{ uri: string; width: number; height: number }> {
+  const origW = Number(asset.width) || 0;
+  const origH = Number(asset.height) || 0;
+  if (asset.original) {
+    return { uri: asset.uri, width: origW, height: origH };
+  }
+  try {
+    const actions: ImageManipulator.Action[] = [];
+    if (origW > 0 && origH > 0) {
+      const longEdge = Math.max(origW, origH);
+      if (longEdge > MAX_COMPRESSED_EDGE) {
+        actions.push(
+          origW >= origH
+            ? { resize: { width: MAX_COMPRESSED_EDGE } }
+            : { resize: { height: MAX_COMPRESSED_EDGE } },
+        );
+      }
+    }
+    const manipulated = await ImageManipulator.manipulateAsync(asset.uri, actions, {
+      compress: 0.72,
+      format: ImageManipulator.SaveFormat.JPEG,
+    });
+    return {
+      uri: manipulated.uri,
+      width: manipulated.width || origW,
+      height: manipulated.height || origH,
+    };
+  } catch {
+    return { uri: asset.uri, width: origW, height: origH };
+  }
+}
+
 export function useMediaUpload({
   targetId,
   user,
@@ -155,12 +192,13 @@ export function useMediaUpload({
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const uploadingRef = useRef(false);
+  const pendingQueueRef = useRef<LocalPickedAsset[]>([]);
 
   const sendSingleAsset = useCallback(
     async (asset: LocalPickedAsset): Promise<void> => {
       if (!user || !targetId) return;
-      const size = getLocalFileSize(asset.uri);
-      if (size && size > MAX_MEDIA_BYTES) {
+      const preSize = getLocalFileSize(asset.uri);
+      if (preSize && preSize > MAX_MEDIA_BYTES) {
         Alert.alert('文件过大', '单个照片或视频不能超过 50MB。');
         return;
       }
@@ -173,22 +211,36 @@ export function useMediaUpload({
       let optimisticInserted = false;
 
       try {
+        // 非原图图片先按长边 ≤ 1920px / JPEG 0.72 压缩（同时统一 HEIC→JPEG 跨端兼容）
+        const prepared = isVideo
+          ? { uri: asset.uri, width: Number(asset.width) || 0, height: Number(asset.height) || 0 }
+          : await prepareImageForUpload(asset);
+
+        const sandboxMediaUri = await persistMedia(
+          prepared.uri,
+          msgId,
+          isVideo ? 'video' : 'image',
+        );
+        const localMediaUri = sandboxMediaUri || prepared.uri;
+
+        // 落盘后再次校验体积（覆盖 Android content:// 此前无法读取大小的场景）
+        const localSize = getLocalFileSize(localMediaUri);
+        if (localSize && localSize > MAX_MEDIA_BYTES) {
+          Alert.alert('文件过大', '单个照片或视频不能超过 50MB。');
+          return;
+        }
+
         let localThumbUri: string | null = null;
         if (isVideo) {
           try {
-            const { uri } = await VideoThumbnails.getThumbnailAsync(asset.uri, { time: 500 });
+            const { uri } = await VideoThumbnails.getThumbnailAsync(localMediaUri, { time: 500 });
             localThumbUri = uri;
           } catch {}
         }
 
-        const sandboxMediaUri = await persistMedia(asset.uri, msgId, isVideo ? 'video' : 'image');
         const sandboxThumbUri = localThumbUri
           ? await persistMedia(localThumbUri, msgId, 'thumb')
           : null;
-
-        const assetW = Number(asset.width) || 0;
-        const assetH = Number(asset.height) || 0;
-        const localMediaUri = sandboxMediaUri || asset.uri;
         const localThumbFinal = sandboxThumbUri || localThumbUri;
 
         saveAndSend({
@@ -198,8 +250,8 @@ export function useMediaUpload({
           localUri: localMediaUri,
           thumbnailUrl: localThumbFinal,
           localThumbUri: localThumbFinal,
-          mediaWidth: assetW,
-          mediaHeight: assetH,
+          mediaWidth: prepared.width,
+          mediaHeight: prepared.height,
           isMe: true,
           status: 'sending',
           timestamp: Date.now(),
@@ -207,18 +259,26 @@ export function useMediaUpload({
         optimisticInserted = true;
 
         setUploadProgress(0.3);
-        const mediaResult = await uploadMediaFile(asset.uri, prefix, user.id);
+        // 始终读取已持久化的沙盒副本上传，避免 Android content:// 临时授权过期
+        const mediaResult = await uploadMediaFile(localMediaUri, prefix, user.id);
         setUploadProgress(0.6);
 
         let thumbResult: UploadResult | null = null;
-        if (localThumbUri) {
-          thumbResult = await uploadMediaFile(localThumbUri, 'thumb', user.id);
+        if (localThumbFinal) {
+          thumbResult = await uploadMediaFile(localThumbFinal, 'thumb', user.id);
         }
         setUploadProgress(0.9);
 
         if (!mediaResult?.path) throw new Error('media upload failed');
 
+        // 上传成功后立刻落盘 remotePath/remoteThumbPath，若发送环节失败，后续重发直接复用云端对象
+        patchMessage?.(msgId, {
+          remotePath: mediaResult.path,
+          ...(thumbResult?.path ? { remoteThumbPath: thumbResult.path } : {}),
+        });
+
         const sent = await sendAgoraChatMessage(user.id, targetId, {
+          clientMsgId: msgId,
           type: msgType,
           mediaUrl: mediaResult.path,
           thumbnailUrl: thumbResult?.path ?? null,
@@ -274,12 +334,14 @@ export function useMediaUpload({
   const sendMediaAssets = useCallback(
     async (assets: LocalPickedAsset[]): Promise<void> => {
       if (!user || !targetId || !assets.length) return;
+      pendingQueueRef.current.push(...assets);
       if (uploadingRef.current) return;
       uploadingRef.current = true;
       setUploading(true);
       setUploadProgress(0);
       try {
-        for (const item of assets) {
+        while (pendingQueueRef.current.length > 0) {
+          const item = pendingQueueRef.current.shift()!;
           await sendSingleAsset(item);
         }
       } finally {
@@ -293,21 +355,20 @@ export function useMediaUpload({
 
   const pickAndSendMedia = useCallback(async (): Promise<void> => {
     if (!user || !targetId) return;
-    if (uploadingRef.current) return;
-
-    try {
-      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) return;
-    } catch {}
 
     let result: ImagePicker.ImagePickerResult;
     try {
+      // iOS 14+ PHPicker 与 Android 13+ Photo Picker 无需完整相册读权限即可直接拉起系统选择器
       result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images', 'videos'],
-        quality: 0.6,
+        quality: 0.72,
         videoMaxDuration: 120,
       });
     } catch {
+      Alert.alert('无法打开相册', '请在系统设置中允许 Sync 访问相册后再试。', [
+        { text: '取消', style: 'cancel' },
+        { text: '前往设置', onPress: () => void Linking.openSettings() },
+      ]);
       return;
     }
 
@@ -320,6 +381,7 @@ export function useMediaUpload({
         type: asset.type === 'video' ? 'video' : 'image',
         width: asset.width,
         height: asset.height,
+        original: true,
       },
     ]);
   }, [user, targetId, sendMediaAssets]);

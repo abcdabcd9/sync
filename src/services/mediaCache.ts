@@ -606,8 +606,9 @@ export async function clearMediaCacheForOwner(ownerId: string | null | undefined
       nextIndex[k] = v;
     }
     mediaIndex = nextIndex;
+    const ownerDirKeyPrefix = `${ownerId}::`;
     for (const dirKey of Array.from(ensuredDirs)) {
-      if (dirKey.startsWith(ownerDir)) ensuredDirs.delete(dirKey);
+      if (dirKey.startsWith(ownerDirKeyPrefix)) ensuredDirs.delete(dirKey);
     }
     await AsyncStorage.setItem(INDEX_KEY, JSON.stringify(mediaIndex));
     if (currentOwnerId === ownerId) {

@@ -17,6 +17,7 @@ import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
 import { convexClient } from '../../services/convex';
 import {
+  enableRtcRemoteVideoSubscription,
   getAgoraRtcSurfaceView,
   isAgoraRtcAvailable,
   joinAgoraRtcCall,
@@ -35,7 +36,7 @@ import { chatColors } from './chatDesign';
 
 export type CallKind = 'audio' | 'video';
 export type CallDirection = 'outgoing' | 'incoming';
-export type CallOutcome = 'completed' | 'cancelled' | 'missed' | 'declined';
+export type CallOutcome = 'completed' | 'cancelled' | 'missed' | 'declined' | 'no_answer';
 
 export interface ChatCallOverlayProps {
   visible: boolean;
@@ -144,18 +145,22 @@ export default function ChatCallOverlay({
     return ok;
   }, []);
 
-  // 打开通话界面时初始化状态 & 呼出建房（关闭或新一通外呼前必须重置 activeCallId，防止残留上次已结束信令导致秒挂）
+  // 打开通话界面时初始化状态 & 呼出建房（关闭时提前复位 phase，防止二次呼出闪现上次 'ended' 画面）
   useEffect(() => {
     if (!visible) {
       activeCallIdRef.current = null;
       userEndedBeforeStartRef.current = false;
+      phaseRef.current = direction === 'incoming' ? 'incoming' : 'calling';
       const clearTimer = setTimeout(() => {
         setActiveCallId(null);
+        setPhase(direction === 'incoming' ? 'incoming' : 'calling');
+        setFrontCamera(true);
       }, 0);
       return () => clearTimeout(clearTimer);
     }
     let cancelled = false;
     userEndedBeforeStartRef.current = false;
+    phaseRef.current = direction === 'incoming' ? 'incoming' : 'calling';
 
     const initTimer = setTimeout(() => {
       if (cancelled) return;
@@ -166,6 +171,7 @@ export default function ChatCallOverlay({
       setMuted(false);
       setSpeakerOn(initialKind === 'video');
       setCameraOn(true);
+      setFrontCamera(true);
       setMinimized(false);
       setReconnecting(false);
       setRemoteUid(null);
@@ -188,12 +194,30 @@ export default function ChatCallOverlay({
           clearTimeout(initTimer);
         };
       }
+      if (!convexClient.connectionState().isWebSocketConnected) {
+        const offlineTimer = setTimeout(() => {
+          if (cancelled) return;
+          setOutcome('cancelled');
+          setPhase('ended');
+          Alert.alert('无法发起通话', '当前处于离线状态，请检查网络连接后重试。');
+        }, 0);
+        return () => {
+          cancelled = true;
+          clearTimeout(initTimer);
+          clearTimeout(offlineTimer);
+        };
+      }
       void (async () => {
         try {
-          const { callId, channelName } = await convexClient.mutation(api.calls.startCall, {
-            calleeId: peerId as Id<'users'>,
-            kind: initialKind,
-          });
+          const { callId, channelName } = await Promise.race([
+            convexClient.mutation(api.calls.startCall, {
+              calleeId: peerId as Id<'users'>,
+              kind: initialKind,
+            }),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('START_CALL_TIMEOUT')), 8000),
+            ),
+          ]);
           // 若主叫在 startCall 返回前已挂断/退出，立刻撤回服务端振铃信令，避免幽灵来电
           if (cancelled || userEndedBeforeStartRef.current || phaseRef.current === 'ended') {
             convexClient
@@ -216,13 +240,14 @@ export default function ChatCallOverlay({
               .catch(() => {});
             setOutcome('cancelled');
             setPhase('ended');
-            Alert.alert('无法发起通话', '请检查麦克风/摄像头权限后重试。');
+            Alert.alert('无法发起通话', '请检查麦克风/摄像头权限或网络状态后重试。');
           }
         } catch (err) {
           console.warn('发起通话失败:', (err as { message?: string } | null)?.message ?? err);
           if (!cancelled && phaseRef.current !== 'ended') {
             setOutcome('cancelled');
             setPhase('ended');
+            Alert.alert('无法发起通话', '网络连接超时，请稍后重试。');
           }
         }
       })();
@@ -244,9 +269,20 @@ export default function ChatCallOverlay({
     };
   }, [visible, initialKind, direction, peerId, incomingCallId, enterRtcChannel]);
 
-  // 响应 Convex 信令变更（对方拒绝/取消/挂断、他端已接听、未接来电取消自动收起）
+  // 响应 Convex 信令变更（对方拒绝/取消/挂断、他端已接听、未接来电取消自动收起、通话中语音升视频）
   useEffect(() => {
     if (!visible || !callSignal) return;
+    // 通话中对方开启视频：本端自动启用远端视频流订阅并切换视频画布（本端摄像头默认关闭由用户自选开启）
+    if (callSignal.kind === 'video' && kind === 'audio' && phase === 'connected') {
+      const t = setTimeout(() => {
+        enableRtcRemoteVideoSubscription();
+        setRtcSpeakerEnabled(true);
+        setSpeakerOn(true);
+        setCameraOn(false);
+        setKind('video');
+      }, 0);
+      return () => clearTimeout(t);
+    }
     // 被叫多端在线时，另一台设备已接听：本端立刻静默收起来电页，避免双端同时入房
     if (direction === 'incoming' && phase === 'incoming' && callSignal.status === 'accepted') {
       const t = setTimeout(() => {
@@ -271,7 +307,8 @@ export default function ChatCallOverlay({
           onHangup({ kind, durationSec: 0, outcome: 'missed' });
           return;
         }
-        setOutcome(phase === 'connected' ? 'completed' : 'missed');
+        // 主叫 45s 无人接听超时标记为 no_answer（己方气泡显示「对方未接听」而非左侧「未接来电」）
+        setOutcome(phase === 'connected' ? 'completed' : direction === 'outgoing' ? 'no_answer' : 'missed');
         setPhase('ended');
       }, 0);
       return () => clearTimeout(t);
@@ -322,7 +359,9 @@ export default function ChatCallOverlay({
               ? '通话已结束'
               : outcome === 'declined'
                 ? '已拒绝通话'
-                : '未接通'
+                : outcome === 'no_answer'
+                  ? '对方未接听'
+                  : '未接通'
             : formatCallClock(elapsedSec);
 
   const handleTransitionToEnded = (nextOutcome: CallOutcome) => {
@@ -347,6 +386,11 @@ export default function ChatCallOverlay({
   };
 
   const handleAcceptIncoming = async () => {
+    if (!RTC_SUPPORTED) {
+      Alert.alert('当前环境不支持通话', 'Expo Go 预览模式不包含原生音视频引擎，请使用开发版或正式版接听。');
+      handleTransitionToEnded('declined');
+      return;
+    }
     haptic.success();
     const cid = activeCallIdRef.current ?? incomingCallId ?? null;
     if (cid && convexClient) {
@@ -380,12 +424,12 @@ export default function ChatCallOverlay({
     onHangup({ kind, durationSec: elapsedSec, outcome });
   };
 
-  // Figma P6.3 最小化悬浮胶囊
+  // Figma P6.3 最小化悬浮胶囊（置于导航栏下方，避免遮挡聊天室右上角「更多」按钮）
   if (minimized && phase !== 'ended') {
     return (
       <View
         pointerEvents="box-none"
-        style={[styles.miniHost, { top: Math.max(insets.top + 12, 24) }]}
+        style={[styles.miniHost, { top: Math.max(insets.top + 64, 72) }]}
       >
         <Pressable
           onPress={() => {
@@ -624,10 +668,13 @@ export default function ChatCallOverlay({
                     <Pressable
                       onPress={() => {
                         haptic.selection();
-                        setCameraOn((v) => {
-                          const next = !v;
-                          setRtcCameraEnabled(next);
-                          return next;
+                        const next = !cameraOn;
+                        void setRtcCameraEnabled(next).then((ok) => {
+                          if (ok) {
+                            setCameraOn(next);
+                          } else if (next) {
+                            Alert.alert('需要摄像头权限', '请在系统设置中允许 Sync 访问摄像头。');
+                          }
                         });
                       }}
                       accessibilityRole="button"
@@ -718,10 +765,22 @@ export default function ChatCallOverlay({
                     <Pressable
                       onPress={() => {
                         haptic.light();
-                        setKind('video');
-                        setSpeakerOn(true);
-                        setRtcSpeakerEnabled(true);
-                        setRtcCameraEnabled(true);
+                        void setRtcCameraEnabled(true).then((ok) => {
+                          if (!ok) {
+                            Alert.alert('需要摄像头权限', '请在系统设置中允许 Sync 访问摄像头后再切换视频通话。');
+                            return;
+                          }
+                          setKind('video');
+                          setCameraOn(true);
+                          setSpeakerOn(true);
+                          setRtcSpeakerEnabled(true);
+                          const cid = activeCallIdRef.current;
+                          if (cid && convexClient) {
+                            convexClient
+                              .mutation(api.calls.upgradeCallToVideo, { callId: cid })
+                              .catch(() => {});
+                          }
+                        });
                       }}
                       accessibilityRole="button"
                       accessibilityLabel="切换视频通话"

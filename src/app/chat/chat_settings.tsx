@@ -9,6 +9,7 @@ import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
 import { convexClient } from '../../services/convex';
 import { deleteAgoraConversation } from '../../services/agoraChat';
+import { enqueueOutboxOp, useOutboxFriendMetaOverlay } from '../../services/offlineOutbox';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { useHealthData } from '../../hooks/useHealthData';
@@ -40,6 +41,7 @@ export default function ChatSettingsScreen() {
   const prefs = useChatPrefs(user);
   const liveFriends = useQuery(api.friends.listFriends, user && targetId ? {} : 'skip');
   const liveFriend = liveFriends?.find((f) => f.id === targetId) ?? null;
+  const metaOverlay = useOutboxFriendMetaOverlay(user?.id, targetId);
 
   const [profile, setProfile] = useState<{
     id: string;
@@ -78,10 +80,15 @@ export default function ChatSettingsScreen() {
     return () => { cancelled = true; };
   }, [targetId]);
 
-  const liveRemark = liveFriend?.remark || '';
+  const liveRemark = metaOverlay?.remark !== undefined ? metaOverlay.remark : (liveFriend?.remark || '');
   const displayName = liveRemark || profile?.nickname || liveFriend?.nickname || profile?.username || targetName || '好友';
   const displayId = profile?.sync_id || liveFriend?.syncId || profile?.username || '';
-  const isMutedEffective = liveFriend ? Boolean(liveFriend.isMuted) : prefs.isMuted(targetId);
+  const isMutedEffective =
+    metaOverlay?.isMuted !== undefined
+      ? Boolean(metaOverlay.isMuted)
+      : liveFriend
+        ? Boolean(liveFriend.isMuted)
+        : prefs.isMuted(targetId);
   const currentBgKey = prefs.getBackground(targetId);
   const currentBg = currentBgKey.startsWith('photo:')
     ? '自定义照片'
@@ -135,7 +142,7 @@ export default function ChatSettingsScreen() {
           onPress: async () => {
             if (!user || !targetId) return;
             try {
-              await deleteAgoraConversation(targetId);
+              await deleteAgoraConversation(targetId, user.id);
 
               await AsyncStorage.multiRemove([
                 `@chatMessages_${user.id}_${targetId}`,
@@ -218,14 +225,25 @@ export default function ChatSettingsScreen() {
               haptic.light();
               const nextMuted = !isMutedEffective;
               if (prefs.isMuted(targetId) !== nextMuted) prefs.toggleMute(targetId);
-              if (convexClient && targetId) {
-                convexClient
-                  .mutation(api.friends.updateFriendMeta, {
-                    friendId: targetId as Id<'users'>,
-                    isMuted: nextMuted,
-                  })
-                  .catch(() => {});
+              if (!targetId) return;
+              if (!convexClient || !convexClient.connectionState().isWebSocketConnected) {
+                enqueueOutboxOp(user?.id, {
+                  kind: 'friend.updateMeta',
+                  payload: { friendId: targetId, isMuted: nextMuted },
+                });
+                return;
               }
+              convexClient
+                .mutation(api.friends.updateFriendMeta, {
+                  friendId: targetId as Id<'users'>,
+                  isMuted: nextMuted,
+                })
+                .catch(() => {
+                  enqueueOutboxOp(user?.id, {
+                    kind: 'friend.updateMeta',
+                    payload: { friendId: targetId, isMuted: nextMuted },
+                  });
+                });
             }}
             activeColor={palette.success}
             inactiveColor={isDark ? '#3a3b40' : '#e4e4e9'}

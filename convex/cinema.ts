@@ -209,7 +209,19 @@ export const endRoom = mutation({
       .withIndex("by_roomId", (q) => q.eq("roomId", roomId))
       .unique();
     if (room && room.hostUserId === me) {
-      await ctx.db.patch(room._id, { endedAt: Date.now(), isPlaying: false, updatedAt: Date.now() });
+      const now = Date.now();
+      await ctx.db.patch(room._id, { endedAt: now, isPlaying: false, updatedAt: now });
+      // 将房主发出的对应影院邀请卡片标记为已失效，好友端即时置灰
+      const recentSent = await ctx.db
+        .query("chatMessages")
+        .withIndex("by_sender_created", (q) => q.eq("senderId", me))
+        .order("desc")
+        .take(30);
+      for (const msg of recentSent) {
+        if (msg.type === "cinema_invite" && msg.text === roomId && msg.subtype !== "SYNC_CINEMA_ENDED") {
+          await ctx.db.patch(msg._id, { subtype: "SYNC_CINEMA_ENDED", updatedAt: now });
+        }
+      }
     }
     const existingMembers = await ctx.db
       .query("cinemaMembers")

@@ -266,10 +266,10 @@ export function useChatPrefs(user: ChatPrefsUser | null | undefined): ChatPrefsA
       unhide: (id) => removeFrom('hidden', id),
       clearChat: (id) => {
         if (!id) return;
+        // 清空聊天记录仅重置隐藏状态，保留用户设置的置顶偏好
         update((prev) => ({
           ...prev,
           hidden: prev.hidden.filter((x) => x !== id),
-          pinned: prev.pinned.filter((x) => x !== id),
         }));
       },
       resetAll: () => persist(EMPTY),

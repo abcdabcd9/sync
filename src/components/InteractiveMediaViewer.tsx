@@ -34,7 +34,12 @@ const inferFileExt = (url: string, fallback = 'jpg') => {
   return fallback;
 };
 
-const handleDownloadMedia = async (url: string | null, onSuccess: ToastCallback, onError: ToastCallback) => {
+const handleDownloadMedia = async (
+  url: string | null,
+  mediaType: 'image' | 'video',
+  onSuccess: (msg: string) => void,
+  onError: (msg: string) => void,
+) => {
   try {
     if (!url) { onError('媒体地址无效'); return; }
 
@@ -50,18 +55,15 @@ const handleDownloadMedia = async (url: string | null, onSuccess: ToastCallback,
 
     let localUri = url;
     let tempFile: File | null = null;
-    // 🔒 安全审计 #14：签名 URL 同样是 http(s) 远程地址，走下载分支即可正常保存；
-    //    扩展名需从「剥离 token 后的路径」推断，避免生成 xxx.jpg?token=... 的非法文件名。
+    // Convex Storage 下载链接不含扩展名，按 mediaType 精确回退 mp4/jpg 避免系统相册导入失败
     if (url.startsWith('http')) {
-      const fileExt = inferFileExt(url, 'jpg');
+      const fileExt = inferFileExt(url, mediaType === 'video' ? 'mp4' : 'jpg');
       const target = new File(Paths.cache, `temp_dl_${Date.now()}.${fileExt}`);
 
-      // SDK 58 标准 API：File.downloadFileAsync 替代已废弃的 FileSystem.downloadAsync
       tempFile = await File.downloadFileAsync(url, target, { idempotent: true });
       localUri = tempFile.uri;
     }
 
-    // SDK 58 标准 API：Asset.create 替代已废弃的 saveToLibraryAsync
     await Asset.create(localUri);
 
     if (tempFile) {
@@ -77,7 +79,7 @@ const handleDownloadMedia = async (url: string | null, onSuccess: ToastCallback,
   }
 };
 
-type ToastCallback = (message: string) => void;
+type ToastCallback = (message: string, isError?: boolean) => void;
 type ZoomSetter = Dispatch<SetStateAction<boolean>>;
 
 interface VideoMediaProps {
@@ -116,8 +118,17 @@ const VideoPlayerCore = ({ url, posterUrl, isActive, showToast, onSeekingChange 
   
   const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const trackWidthRef = useRef(1);
+  const trackPageXRef = useRef(0);
+  const trackContainerRef = useRef<ComponentRef<typeof View> | null>(null);
   const isSeeking = useRef(false);
   const seekStartProgress = useRef(0);
+
+  useEffect(() => () => {
+    if (controlsTimeoutRef.current) {
+      clearTimeout(controlsTimeoutRef.current);
+      controlsTimeoutRef.current = null;
+    }
+  }, []);
   // 🚨 P3-27 修复（拖动进度条闭包陷阱）：
   //   seekPanResponder 由 useMemo 创建且依赖仅 [player]，回调闭包捕获的是创建时的
   //   progress / isPlaying 值（恒为初始值 0 / 初始播放态），松手时会把播放器 seek 回 0。
@@ -228,7 +239,11 @@ const VideoPlayerCore = ({ url, posterUrl, isActive, showToast, onSeekingChange 
         player.pause();
         if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
 
-        const touchX = e.nativeEvent.locationX;
+        // 使用 pageX - trackPageXRef（配合子轨道 pointerEvents="none"），杜绝点在圆点上 locationX 归零跳回 00:00
+        const touchX =
+          trackPageXRef.current > 0
+            ? e.nativeEvent.pageX - trackPageXRef.current
+            : e.nativeEvent.locationX;
         let p = touchX / trackWidthRef.current;
         p = Math.max(0, Math.min(1, p));
         seekStartProgress.current = p;
@@ -303,11 +318,21 @@ const VideoPlayerCore = ({ url, posterUrl, isActive, showToast, onSeekingChange 
             <Text style={styles.timeText}>{timeStr.current}</Text>
             
             <View 
+              ref={trackContainerRef}
+              collapsable={false}
               style={styles.progressBarContainer} 
-              onLayout={(e) => { trackWidthRef.current = e.nativeEvent.layout.width || 1; }} 
+              onLayout={(e) => {
+                trackWidthRef.current = e.nativeEvent.layout.width || 1;
+                trackContainerRef.current?.measureInWindow((px, _py, w) => {
+                  if (w > 0) {
+                    trackPageXRef.current = px;
+                    trackWidthRef.current = w;
+                  }
+                });
+              }} 
               {...seekPanResponder.panHandlers}
             >
-              <View style={styles.progressBarTrack}>
+              <View style={styles.progressBarTrack} pointerEvents="none">
                 <View style={[styles.progressBarFill, { width: `${progress * 100}%` }]} />
                 <View style={[styles.progressThumb, { left: `${progress * 100}%` }]} />
               </View>
@@ -315,7 +340,7 @@ const VideoPlayerCore = ({ url, posterUrl, isActive, showToast, onSeekingChange 
             
             <Text style={styles.timeText}>{timeStr.duration}</Text>
 
-            <TouchableOpacity onPress={() => handleDownloadMedia(url, showToast, showToast)} style={styles.downloadBtnInside} activeOpacity={0.7}>
+            <TouchableOpacity onPress={() => handleDownloadMedia(safeVideoUrl, 'video', (m) => showToast(m, false), (m) => showToast(m, true))} style={styles.downloadBtnInside} activeOpacity={0.7}>
               <Ionicons name="download-outline" size={20} color="#FFFFFF" />
             </TouchableOpacity>
           </Pressable>
@@ -337,6 +362,51 @@ const CustomImagePlayer = ({ url, placeholderUrl, isZoomed, setIsZoomed, showToa
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const lastTap = useRef(0);
   const tapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [androidPan] = useState(() => new Animated.ValueXY({ x: 0, y: 0 }));
+  const androidOffset = useRef({ x: 0, y: 0 });
+  const isZoomedLocalRef = useRef(isZoomed);
+  const dimRef = useRef({ width: screenWidth, height: screenHeight });
+  useEffect(() => {
+    dimRef.current = { width: screenWidth, height: screenHeight };
+  }, [screenWidth, screenHeight]);
+  useEffect(() => {
+    isZoomedLocalRef.current = isZoomed;
+    if (!isZoomed && Platform.OS === 'android') {
+      androidOffset.current = { x: 0, y: 0 };
+      Animated.spring(androidPan, { toValue: { x: 0, y: 0 }, useNativeDriver: true }).start();
+    }
+  }, [isZoomed, androidPan]);
+  useEffect(() => () => {
+    if (tapTimer.current) {
+      clearTimeout(tapTimer.current);
+      tapTimer.current = null;
+    }
+  }, []);
+
+  // eslint-disable-next-line react-hooks/refs
+  const [androidPanResponder] = useState(() =>
+    Platform.OS === 'android'
+      ? PanResponder.create({
+          onMoveShouldSetPanResponder: (_evt, gs) =>
+            isZoomedLocalRef.current && (Math.abs(gs.dx) > 4 || Math.abs(gs.dy) > 4),
+          onPanResponderMove: (_evt, gs) => {
+            const maxX = dimRef.current.width * 0.5;
+            const maxY = dimRef.current.height * 0.5;
+            const nextX = Math.max(-maxX, Math.min(maxX, androidOffset.current.x + gs.dx));
+            const nextY = Math.max(-maxY, Math.min(maxY, androidOffset.current.y + gs.dy));
+            androidPan.setValue({ x: nextX, y: nextY });
+          },
+          onPanResponderRelease: (_evt, gs) => {
+            const maxX = dimRef.current.width * 0.5;
+            const maxY = dimRef.current.height * 0.5;
+            androidOffset.current = {
+              x: Math.max(-maxX, Math.min(maxX, androidOffset.current.x + gs.dx)),
+              y: Math.max(-maxY, Math.min(maxY, androidOffset.current.y + gs.dy)),
+            };
+          },
+        })
+      : null,
+  );
   // ⚡ 性能优化：高清原图加载完成前，先用聊天框现成缩略图占位，
   //    保证 Modal 打开的第 0 毫秒就有图，绝不留纯黑屏等待。
   const [highResLoaded, setHighResLoaded] = useState(false);
@@ -414,7 +484,20 @@ const CustomImagePlayer = ({ url, placeholderUrl, isZoomed, setIsZoomed, showToa
         scrollEventThrottle={16}
       >
         <TouchableWithoutFeedback onPress={handleImagePress}>
-          <View style={styles.imageFull}>
+          <Animated.View
+            style={[
+              styles.imageFull,
+              Platform.OS === 'android' &&
+                isZoomed && {
+                  transform: [
+                    { translateX: androidPan.x },
+                    { translateY: androidPan.y },
+                    { scale: 2 },
+                  ],
+                },
+            ]}
+            {...(Platform.OS === 'android' && androidPanResponder ? androidPanResponder.panHandlers : {})}
+          >
             {/* 底层小图秒开层：第 0 毫秒无条件呈现（高清未就绪时），onLoad 后卸载 */}
             {showThumbLayer && (
               <Image
@@ -426,21 +509,18 @@ const CustomImagePlayer = ({ url, placeholderUrl, isZoomed, setIsZoomed, showToa
             )}
             <Image
               source={{ uri: safeUrl! }}
-              style={[
-                styles.imageFull,
-                Platform.OS === 'android' && isZoomed && { transform: [{ scale: 2 }] },
-              ]}
+              style={styles.imageFull}
               // 🚨 双保险：expo-image 认 contentFit，RN 原生 Image 认 resizeMode。
               //    两个都显式传入，杜绝某些平台/版本忽略 contentFit 后降级为 cover 顶满裁剪。
               resizeMode="contain"
               {...{ contentFit: 'contain', transition: 0, cachePolicy: 'memory-disk' }}
               onLoad={() => setHighResLoaded(true)}
             />
-          </View>
+          </Animated.View>
         </TouchableWithoutFeedback>
       </ScrollView>
 
-      <TouchableOpacity style={styles.imageFloatingDownload} onPress={() => handleDownloadMedia(safeUrl, showToast, showToast)} activeOpacity={0.7}>
+      <TouchableOpacity style={styles.imageFloatingDownload} onPress={() => handleDownloadMedia(safeUrl, 'image', (m) => showToast(m, false), (m) => showToast(m, true))} activeOpacity={0.7}>
         <Ionicons name="download-outline" size={22} color="#FFFFFF" />
       </TouchableOpacity>
     </View>
@@ -659,7 +739,10 @@ export default function InteractiveMediaViewer({ mediaList, initialIndex, onClos
 
   const handleSeekingChange = (seeking: boolean) => { setIsScrubbing(seeking); isScrubbingRef.current = seeking; };
   
-  const [toastMsg, setToastMsg] = useState('');
+  const [toastState, setToastState] = useState<{ msg: string; isError: boolean }>({
+    msg: '',
+    isError: false,
+  });
   const [toastAnim] = useState(() => new Animated.Value(0));
 
   // 关闭去重：避免动画期间重复触发（双击 / 手势连击）
@@ -714,6 +797,9 @@ export default function InteractiveMediaViewer({ mediaList, initialIndex, onClos
           Animated.spring(pan, { toValue: { x: 0, y: 0 }, useNativeDriver: true }).start();
         }
       },
+      onPanResponderTerminate: () => {
+        Animated.spring(pan, { toValue: { x: 0, y: 0 }, useNativeDriver: true }).start();
+      },
     })
   );
 
@@ -724,8 +810,8 @@ export default function InteractiveMediaViewer({ mediaList, initialIndex, onClos
   );
   const [viewabilityConfig] = useState(() => ({ itemVisiblePercentThreshold: 50 }));
 
-  const showToast = (msg: string) => {
-    setToastMsg(msg);
+  const showToast = (msg: string, isError = false) => {
+    setToastState({ msg, isError });
     toastAnim.setValue(0);
     Animated.sequence([
       Animated.timing(toastAnim, { toValue: 1, duration: 250, useNativeDriver: true }),
@@ -783,8 +869,13 @@ export default function InteractiveMediaViewer({ mediaList, initialIndex, onClos
       </Animated.View>
 
       <Animated.View style={[styles.toastContainer, { opacity: toastAnim, transform: [{ translateY: toastTranslateY }] }]} pointerEvents="none">
-        <Ionicons name="checkmark-circle" size={20} color="#34C759" style={{ marginRight: 8 }} />
-        <Text style={styles.toastText}>{toastMsg}</Text>
+        <Ionicons
+          name={toastState.isError ? 'alert-circle' : 'checkmark-circle'}
+          size={20}
+          color={toastState.isError ? '#FF3B30' : '#34C759'}
+          style={{ marginRight: 8 }}
+        />
+        <Text style={styles.toastText}>{toastState.msg}</Text>
       </Animated.View>
     </View>
   );

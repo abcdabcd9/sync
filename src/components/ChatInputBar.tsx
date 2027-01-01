@@ -57,6 +57,9 @@ const transcribeAudioToText = async (audioUri: string): Promise<TranscribeOutcom
   try {
     if (!audioUri) return { ok: false, message: '未获取到录音文件' };
     if (!convexClient) return { ok: false, message: '转写服务未连接' };
+    if (!convexClient.connectionState().isWebSocketConnected) {
+      return { ok: false, message: '当前离线，无法转文字，录音仍保留' };
+    }
 
     let safeUri = String(audioUri).trim();
     if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(safeUri)) {
@@ -69,10 +72,15 @@ const transcribeAudioToText = async (audioUri: string): Promise<TranscribeOutcom
     }
 
     const uploaded = await uploadLocalUriToConvex(safeUri, 'chat', inferAudioMime(safeUri));
-    const data = await convexClient.action(api.transcribe.transcribeAudio, {
-      storageId: uploaded.storageId,
-      language: 'zh',
-    });
+    const data = await Promise.race([
+      convexClient.action(api.transcribe.transcribeAudio, {
+        storageId: uploaded.storageId,
+        language: 'zh',
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject({ data: { code: 'UPSTREAM_TIMEOUT' } }), 28_000),
+      ),
+    ]);
 
     const text = data && typeof data.text === 'string' ? data.text.trim() : '';
     if (!text) {
@@ -224,6 +232,7 @@ const ACTION_POPOVER_ITEMS = [
   { id: 'photo', label: '照片与视频' },
   { id: 'audioCall', label: '语音通话' },
   { id: 'videoCall', label: '视频通话' },
+  { id: 'location', label: '发送位置' },
 ] as const;
 
 export interface ChatInputHandle { closePanels: () => void }
@@ -232,7 +241,7 @@ interface ChatInputBarProps {
   palette: ThemeColors;
   isChatLoaded: boolean;
   onSendText: (text: string) => void;
-  onStartRecord: () => void;
+  onStartRecord: () => Promise<boolean> | boolean | void;
   onStopRecord: () => void | Promise<void>;
   onCancelRecord: () => void | Promise<void>;
   onStopRecordForTranscribe?: () => Promise<string | null>;
@@ -266,6 +275,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   onSendRecordedAudio,
   onPickMedia,
   onStartCall,
+  onPickLocation,
   audioRecorder,
   onPanelVisibilityChange,
   onBottomInsetChange,
@@ -401,7 +411,15 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     activePanelRef.current = activePanel;
   }, [activePanel]);
 
-  useEffect(() => () => clearTimers(), [clearTimers]);
+  const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    clearTimers();
+    transcribeGenRef.current += 1;
+    if (focusTimerRef.current) {
+      clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = null;
+    }
+  }, [clearTimers]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextAppState) => {
@@ -498,7 +516,11 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
       setInputMode('text');
       setInputText((prev) => (prev ? `${prev}${outcome.text}` : outcome.text));
       haptic.success();
-      setTimeout(() => textInputRef.current?.focus(), 80);
+      if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = setTimeout(() => {
+        focusTimerRef.current = null;
+        textInputRef.current?.focus();
+      }, 80);
     } else {
       // Figma `292:994`：识别失败，保留原录音，展示「取消 / 发送原语音 / 重试识别」
       setFailedHint(outcome.message || '识别失败，录音仍保留');
@@ -508,6 +530,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   }, [setStage]);
 
   const voiceStartYRef = useRef(0);
+  const voiceGrantGenRef = useRef(0);
 
   const handleVoiceGrant = (evt: GestureResponderEvent) => {
     voiceStartYRef.current = evt.nativeEvent.pageY;
@@ -519,7 +542,22 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     recordStartedAtRef.current = Date.now();
     setElapsedSec(0);
     setStage('recording');
-    callbacksRef.current.onStartRecord();
+    const grantGen = ++voiceGrantGenRef.current;
+    const startResult = callbacksRef.current.onStartRecord();
+    if (startResult && typeof (startResult as Promise<boolean>).then === 'function') {
+      void (startResult as Promise<boolean>).then((ok) => {
+        if (ok === false && grantGen === voiceGrantGenRef.current && isActiveVoiceStage(voiceStageRef.current)) {
+          clearTimers();
+          recordStartedAtRef.current = 0;
+          setStage('idle');
+        }
+      });
+    } else if (startResult === false) {
+      clearTimers();
+      recordStartedAtRef.current = 0;
+      setStage('idle');
+      return;
+    }
     bumpTranscribeGen();
     clearTimers();
 
@@ -528,11 +566,33 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
       setElapsedSec(Math.floor((Date.now() - recordStartedAtRef.current) / 1000));
     }, 250);
 
+    // 达到 115s 时限自动发送（若用户滑到「转文字」则转文字，仅「取消」态才丢弃），不销毁长语音
     maxRecordTimerRef.current = setTimeout(() => {
+      const stageAtLimit = voiceStageRef.current;
       clearTimers();
-      setStage('idle');
-      callbacksRef.current.onCancelRecord();
-      Alert.alert('录音时间过长', '单次语音最长约 2 分钟，请分段录制。');
+      recordStartedAtRef.current = 0;
+      if (stageAtLimit === 'cancelling') {
+        setStage('idle');
+        callbacksRef.current.onCancelRecord();
+      } else if (stageAtLimit === 'toText') {
+        haptic.success();
+        const gen = bumpTranscribeGen();
+        setStage('transcribing');
+        void (async () => {
+          const audioUri = callbacksRef.current.onStopRecordForTranscribe
+            ? await callbacksRef.current.onStopRecordForTranscribe()
+            : null;
+          if (gen !== transcribeGenRef.current) return;
+          if (audioUri) {
+            await runTranscription(audioUri, 115, gen);
+          } else {
+            setStage('idle');
+          }
+        })();
+      } else if (stageAtLimit === 'recording') {
+        setStage('idle');
+        callbacksRef.current.onStopRecord();
+      }
     }, MAX_RECORD_MS);
   };
 
@@ -594,8 +654,9 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
         if (audioUri) {
           await runTranscription(audioUri, durationSec, gen);
         } else {
-          setFailedHint('识别失败，未获取到录音文件');
-          setStage('failed');
+          preservedAudioRef.current = null;
+          setStage('idle');
+          haptic.error();
         }
       })();
     } else if (finalStage === 'recording') {
@@ -606,6 +667,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   };
 
   const handleVoiceTerminate = () => {
+    if (!isActiveVoiceStage(voiceStageRef.current)) return;
     clearTimers();
     bumpTranscribeGen();
     recordStartedAtRef.current = 0;
@@ -661,8 +723,13 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     if (id === 'photo') onPickMedia();
     else if (id === 'audioCall' && onStartCall) onStartCall('audio');
     else if (id === 'videoCall' && onStartCall) onStartCall('video');
+    else if (id === 'location' && onPickLocation) onPickLocation();
     closeAll();
   };
+
+  const visibleActionItems = ACTION_POPOVER_ITEMS.filter(
+    (item) => item.id !== 'location' || Boolean(onPickLocation),
+  );
 
   const emojiCols = 8;
   const emojiCellWidth = Math.floor((winWidth - 32) / emojiCols);
@@ -677,7 +744,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
       {activePanel === 'action' && (
         <View style={[styles.actionPopoverWrap, { bottom: restingPadding + 56 }]} pointerEvents="box-none">
           <GlassSurface dark={isDark} radius={20} style={styles.actionPopoverCard}>
-            {ACTION_POPOVER_ITEMS.map((item, idx) => (
+            {visibleActionItems.map((item, idx) => (
               <Pressable
                 key={item.id}
                 onPress={() => handleActionPopoverPress(item.id)}
@@ -685,7 +752,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                 accessibilityLabel={item.label}
                 style={({ pressed }) => [
                   styles.actionPopoverRow,
-                  idx < ACTION_POPOVER_ITEMS.length - 1 && {
+                  idx < visibleActionItems.length - 1 && {
                     borderBottomWidth: 1,
                     borderBottomColor: chatTheme.divider,
                   },
@@ -787,12 +854,24 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
           </View>
         )}
 
-        {/* 3. 语音识别中 (`292:912`)：上方居中灰字「识别完成后可编辑，不会自动发送」 */}
+        {/* 3. 语音识别中 (`292:912`)：上方提示 + 随时可点「取消」中断 */}
         {voiceStage === 'transcribing' && (
-          <View style={styles.voiceHintOnly} pointerEvents="none">
+          <View style={styles.voiceFailedSection}>
             <Text style={[styles.voiceHintText, { color: chatTheme.secondaryText }]}>
               识别完成后可编辑，不会自动发送
             </Text>
+            <View style={styles.voiceFailedActions}>
+              <Pressable
+                onPress={handleDiscardFailedAudio}
+                accessibilityRole="button"
+                accessibilityLabel="取消语音转文字"
+                style={({ pressed }) => [styles.voiceTextActionBtn, pressed && styles.pressed]}
+              >
+                <Text style={[styles.voiceTextActionLabel, { color: chatTheme.secondaryText }]}>
+                  取消识别
+                </Text>
+              </Pressable>
+            </View>
           </View>
         )}
 
@@ -850,6 +929,9 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                 setActivePanel('action');
                 Keyboard.dismiss();
                 if (onPanelVisibilityChange) onPanelVisibilityChange(true);
+                // 同步复位底部内边距与动画值，防止键盘/表情切 `+` 菜单时列表留白卡死或关闭时输入栏上跳
+                reportBottomInset(restingPadding);
+                bottomPaddingAnim.setValue(restingPadding);
               }
             }}
             accessibilityRole="button"
@@ -1044,7 +1126,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   );
 });
 ChatInputBar.displayName = 'ChatInputBar';
-export default ChatInputBar;
+export default React.memo(ChatInputBar);
 
 const styles = StyleSheet.create({
   inputContainer: {

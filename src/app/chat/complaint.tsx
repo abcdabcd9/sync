@@ -42,23 +42,37 @@ export default function ComplaintScreen() {
       Alert.alert('请选择原因', '请先选择一条投诉原因。');
       return;
     }
-    if (!user || !targetId || !convexClient) return;
+    if (!user || !targetId || !convexClient) {
+      haptic.error();
+      Alert.alert('无法提交', '缺少投诉对象或登录信息，请返回重试。');
+      return;
+    }
+    if (!convexClient.connectionState().isWebSocketConnected) {
+      haptic.error();
+      Alert.alert('当前离线', '请恢复网络连接后再提交投诉。');
+      return;
+    }
     haptic.medium();
     setSubmitting(true);
     try {
       const reasonLabel = REASONS.find((r) => r.key === selected)?.label || selected;
-      await convexClient.mutation(api.social.submitComplaint, {
-        targetUserId: targetId as Id<'users'>,
-        reason: `${scope || 'chat'}:${reasonLabel}`,
-        detail: detail.trim() || undefined,
-      });
+      await Promise.race([
+        convexClient.mutation(api.social.submitComplaint, {
+          targetUserId: targetId as Id<'users'>,
+          reason: `${scope || 'chat'}:${reasonLabel}`,
+          detail: detail.trim() || undefined,
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('COMPLAINT_TIMEOUT')), 10_000),
+        ),
+      ]);
       haptic.success();
       Alert.alert('已提交', '感谢你的反馈，我们会在 24 小时内核实处理。', [
         { text: '好的', onPress: () => router.back() },
       ]);
     } catch {
       haptic.error();
-      Alert.alert('提交失败', '请稍后重试。');
+      Alert.alert('提交失败', '网络连接异常，请稍后重试。');
     } finally {
       setSubmitting(false);
     }

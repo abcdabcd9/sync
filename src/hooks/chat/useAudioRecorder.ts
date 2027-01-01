@@ -1,7 +1,7 @@
 import type { LocalChatMessage } from './useChatMessages';
 // --- START OF FILE src/hooks/chat/useAudioRecorder.ts ---
 import { useState, useCallback, useRef, useEffect } from 'react';
-import { Platform } from 'react-native';
+import { Alert, Linking, Platform } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import * as Crypto from 'expo-crypto';
 import {
@@ -52,12 +52,13 @@ export interface AudioRecorderOptions {
   user: AudioRecorderUser | null | undefined;
   saveAndSend: (msg: LocalChatMessage) => void;
   patchMessage?: (id: string, patch: Record<string, unknown>) => void;
+  onShortRecord?: () => void;
 }
 
 export interface AudioRecorderApi {
   isRecording: boolean;
   recordingDuration: number;
-  startRecord: () => Promise<void>;
+  startRecord: () => Promise<boolean>;
   stopAndSendRecord: () => void;
   cancelRecord: () => void;
   stopRecordForTranscribe: () => Promise<string | null>;
@@ -69,6 +70,7 @@ export function useAudioRecorder({
   user,
   saveAndSend,
   patchMessage,
+  onShortRecord,
 }: AudioRecorderOptions): AudioRecorderApi {
   const [isRecording, setIsRecording] = useState(false);
   const [recordingDuration, setRecordingDuration] = useState(0);
@@ -94,17 +96,28 @@ export function useAudioRecorder({
     }, 200);
   }, [clearDurationTimer]);
 
-  // 卸载时仅当没有活跃的 Agora RTC 通话才复位 allowsRecording，避免退出聊天室掐断最小化通话麦克风
+  const resetAudioSession = useCallback(() => {
+    if (!isRtcCallActive() && typeof setAudioModeAsync === 'function') {
+      setAudioModeAsync(buildAudioMode(false)).catch(() => {});
+    }
+  }, []);
+
+  // 卸载时中止可能挂起的录音会话，仅当没有活跃的 Agora RTC 通话才复位 allowsRecording
   useEffect(() => {
     return () => {
+      recordSessionIdRef.current += 1;
       clearDurationTimer();
-      if (!isRtcCallActive() && typeof setAudioModeAsync === 'function') {
-        setAudioModeAsync(buildAudioMode(false)).catch(() => {});
-      }
+      try {
+        if (recordStartTimeRef.current) {
+          void recorder.stop();
+        }
+      } catch {}
+      recordStartTimeRef.current = 0;
+      resetAudioSession();
     };
-  }, [clearDurationTimer]);
+  }, [clearDurationTimer, recorder, resetAudioSession]);
 
-  const startRecord = useCallback(async () => {
+  const startRecord = useCallback(async (): Promise<boolean> => {
     const sessionId = ++recordSessionIdRef.current;
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
@@ -112,10 +125,14 @@ export function useAudioRecorder({
 
       // 延迟到用户真正按住说话时再申请麦克风权限并开启录音会话，避免刚进聊天室就弹权限弹窗
       const perm = await requestRecordingPermissionsAsync();
-      if (sessionId !== recordSessionIdRef.current) return;
+      if (sessionId !== recordSessionIdRef.current) return false;
       if (!perm?.granted) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-        return;
+        Alert.alert('需要麦克风权限', '请在系统设置中允许 Sync 访问麦克风后再发送语音消息。', [
+          { text: '取消', style: 'cancel' },
+          { text: '前往设置', onPress: () => void Linking.openSettings() },
+        ]);
+        return false;
       }
 
       if (typeof setAudioModeAsync === 'function') {
@@ -125,25 +142,34 @@ export function useAudioRecorder({
         }
       }
 
-      if (sessionId !== recordSessionIdRef.current) return;
+      if (sessionId !== recordSessionIdRef.current) {
+        resetAudioSession();
+        return false;
+      }
 
       await recorder.prepareToRecordAsync();
-      if (sessionId !== recordSessionIdRef.current) return;
+      if (sessionId !== recordSessionIdRef.current) {
+        resetAudioSession();
+        return false;
+      }
 
       recordStartTimeRef.current = Date.now();
       recorder.record();
 
       setIsRecording(true);
       startDurationTimer();
+      return true;
     } catch (e) {
-      if (sessionId !== recordSessionIdRef.current) return;
+      if (sessionId !== recordSessionIdRef.current) return false;
       console.warn('录音引擎启动失败:', e);
       recordStartTimeRef.current = 0;
       setIsRecording(false);
       clearDurationTimer();
+      resetAudioSession();
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      return false;
     }
-  }, [recorder, startDurationTimer, clearDurationTimer]);
+  }, [recorder, startDurationTimer, clearDurationTimer, resetAudioSession]);
 
   const stopAndSendRecord = useCallback(() => {
     recordSessionIdRef.current += 1;
@@ -151,6 +177,7 @@ export function useAudioRecorder({
     const tid = targetId;
     if (!uid || !tid || !recordStartTimeRef.current) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      resetAudioSession();
       return;
     }
 
@@ -166,21 +193,25 @@ export function useAudioRecorder({
         try {
           await recorder.stop();
         } catch {}
+        // 录音完成后立即复位 AVAudioSession，避免后续全屏视频/影院音量偏小或走错通道
+        resetAudioSession();
 
         const tempUri = recorder.uri;
         if (durationSec < 1 || !tempUri) {
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+          onShortRecord?.();
           return;
         }
 
         const msgId = Crypto.randomUUID();
         const localUri = await persistMedia(tempUri, msgId, 'audio');
+        const stableUploadUri = localUri || tempUri;
 
         saveAndSend({
           id: msgId,
           type: 'audio',
-          mediaUrl: localUri || tempUri,
-          localUri: localUri || tempUri,
+          mediaUrl: stableUploadUri,
+          localUri: stableUploadUri,
           duration: durationSec,
           isMe: true,
           status: 'sending',
@@ -188,14 +219,18 @@ export function useAudioRecorder({
         });
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
-        const audioResult = await uploadMediaFile(tempUri, 'audio', uid);
+        const audioResult = await uploadMediaFile(stableUploadUri, 'audio', uid);
         if (!audioResult?.path) {
           console.warn('离线/语音上传失败，已标记为待重发');
           patchMessage?.(msgId, { status: 'failed' });
           return;
         }
 
+        // 先落盘远端路径，若发送阶段断网，手动重发时无需重复上传音频文件
+        patchMessage?.(msgId, { remotePath: audioResult.path });
+
         const sent = await sendAgoraChatMessage(uid, tid, {
+          clientMsgId: msgId,
           type: 'audio',
           mediaUrl: audioResult.path,
           duration: durationSec,
@@ -209,8 +244,8 @@ export function useAudioRecorder({
 
         const finalId = sent.msgId || msgId;
         const sandboxUri =
-          (finalId !== msgId && (localUri || tempUri)
-            ? await persistMedia(localUri || tempUri, finalId, 'audio')
+          (finalId !== msgId && stableUploadUri
+            ? await persistMedia(stableUploadUri, finalId, 'audio')
             : null) ||
           localUri ||
           (await resolveLocalMedia(finalId, 'audio'));
@@ -218,7 +253,7 @@ export function useAudioRecorder({
           id: finalId,
           mediaUrl: audioResult.path,
           remotePath: audioResult.path,
-          localUri: sandboxUri || localUri || tempUri,
+          localUri: sandboxUri || stableUploadUri,
           status: 'sent',
         });
 
@@ -228,24 +263,29 @@ export function useAudioRecorder({
         });
       } catch (e) {
         console.error('停止录音异常:', e);
+        resetAudioSession();
       }
     })();
-  }, [recorder, user?.id, targetId, saveAndSend, patchMessage, clearDurationTimer]);
+  }, [recorder, user?.id, targetId, saveAndSend, patchMessage, clearDurationTimer, resetAudioSession, onShortRecord]);
 
   const cancelRecord = useCallback(() => {
     recordSessionIdRef.current += 1;
-    try {
-      recorder.stop();
-    } catch {}
     recordStartTimeRef.current = 0;
     setIsRecording(false);
     setRecordingDuration(0);
     clearDurationTimer();
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-  }, [recorder, clearDurationTimer]);
+    void (async () => {
+      try {
+        await recorder.stop();
+      } catch {}
+      resetAudioSession();
+    })();
+  }, [recorder, clearDurationTimer, resetAudioSession]);
 
   const stopRecordForTranscribe = useCallback(async (): Promise<string | null> => {
     recordSessionIdRef.current += 1;
+    const hadStarted = recordStartTimeRef.current > 0;
     recordStartTimeRef.current = 0;
     setIsRecording(false);
     setRecordingDuration(0);
@@ -253,8 +293,9 @@ export function useAudioRecorder({
     try {
       await recorder.stop();
     } catch {}
-    return recorder.uri ?? null;
-  }, [recorder, clearDurationTimer]);
+    resetAudioSession();
+    return hadStarted ? (recorder.uri ?? null) : null;
+  }, [recorder, clearDurationTimer, resetAudioSession]);
 
   return {
     isRecording,

@@ -1,16 +1,21 @@
 import type { FavoriteItem } from '../../hooks/chat/useChatFavorites';
+import type { LocalChatMessage } from '../../hooks/chat/useChatMessages';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Platform,
   Alert,
   Animated,
+  Linking,
+  Modal,
   PanResponder,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
+import { useAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -18,6 +23,9 @@ import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
 import { useChatFavorites } from '../../hooks/chat/useChatFavorites';
+import { useSignedMediaUrl, getSignedUrl } from '../../hooks/chat/useSignedMediaUrl';
+import { getMemoryLocalMedia, isLocalUri, normalizeFileUri, resolveLocalMedia } from '../../services/mediaCache';
+import InteractiveMediaViewer from '../../components/InteractiveMediaViewer';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors, chatType } from '../../components/chat/chatDesign';
 import GlassSurface from '../../components/ui/GlassSurface';
@@ -55,11 +63,48 @@ interface SwipeableFavRowProps {
   selectMode: boolean;
   selected: boolean;
   isSwipedOpen: boolean;
+  isPlayingAudio: boolean;
   onSwipeOpen: (id: string | null) => void;
   onPress: () => void;
+  onOpenChat?: () => void;
   onLongPress: () => void;
   onRemoveSingle: () => void;
   previewText: string;
+}
+
+function FavoriteThumbnail({ item, dark }: { item: FavoriteItem; dark: boolean }) {
+  const palette = dark ? chatColors.dark : chatColors.light;
+  const isMedia = item.type === 'image' || item.type === 'video';
+  const rawThumb = item.type === 'video' ? (item.thumbnailUrl || item.mediaUrl) : item.mediaUrl;
+  const localMem = isMedia ? getMemoryLocalMedia(item.id, item.type === 'video' ? 'thumb' : 'image') : null;
+  const { url: signedUrl } = useSignedMediaUrl(isMedia && !localMem ? rawThumb : null);
+  const thumbUri =
+    (localMem ? normalizeFileUri(localMem) : null) ||
+    (isLocalUri(rawThumb) ? normalizeFileUri(rawThumb) : null) ||
+    signedUrl ||
+    (typeof rawThumb === 'string' && /^https?:\/\//i.test(rawThumb) ? rawThumb : null);
+
+  if (isMedia && thumbUri) {
+    return (
+      <View style={[styles.iconBox, { overflow: 'hidden', backgroundColor: '#1a1a1a' }]}>
+        <Image source={{ uri: thumbUri }} style={StyleSheet.absoluteFill} contentFit="cover" cachePolicy="memory-disk" />
+        {item.type === 'video' ? (
+          <View style={styles.videoMiniPlay}>
+            <Ionicons name="play" size={14} color="#FFFFFF" />
+          </View>
+        ) : null}
+      </View>
+    );
+  }
+  return (
+    <View style={[styles.iconBox, { backgroundColor: palette.accentSoft }]}>
+      <SemanticIcon
+        name={TYPE_ICON[item.type] || 'messages'}
+        size={18}
+        color={palette.accent}
+      />
+    </View>
+  );
 }
 
 interface SwipeBridge {
@@ -116,8 +161,10 @@ function SwipeableFavoriteRow({
   selectMode,
   selected,
   isSwipedOpen,
+  isPlayingAudio,
   onSwipeOpen,
   onPress,
+  onOpenChat,
   onLongPress,
   onRemoveSingle,
   previewText,
@@ -204,13 +251,17 @@ function SwipeableFavoriteRow({
               />
             </View>
           )}
-          <View style={[styles.iconBox, { backgroundColor: palette.accentSoft }]}>
-            <SemanticIcon
-              name={TYPE_ICON[item.type] || 'messages'}
-              size={18}
-              color={palette.accent}
-            />
-          </View>
+          {item.type === 'audio' ? (
+            <View style={[styles.iconBox, { backgroundColor: isPlayingAudio ? palette.accent : palette.accentSoft }]}>
+              <Ionicons
+                name={isPlayingAudio ? 'pause' : 'play'}
+                size={18}
+                color={isPlayingAudio ? '#FFFFFF' : palette.accent}
+              />
+            </View>
+          ) : (
+            <FavoriteThumbnail item={item} dark={dark} />
+          )}
           <View style={styles.textCol}>
             <Text
               numberOfLines={2}
@@ -233,6 +284,20 @@ function SwipeableFavoriteRow({
               </Text>
             </View>
           </View>
+          {!selectMode && onOpenChat && item.peerId ? (
+            <Pressable
+              onPress={(e) => {
+                e.stopPropagation();
+                onOpenChat();
+              }}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="前往原会话"
+              style={({ pressed }) => [styles.jumpBtn, pressed && styles.pressed]}
+            >
+              <Ionicons name="chatbubble-outline" size={16} color={palette.mutedText} />
+            </Pressable>
+          ) : null}
         </Pressable>
       </Animated.View>
     </View>
@@ -256,14 +321,34 @@ export default function ChatFavoritesScreen() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [swipedId, setSwipedId] = useState<string | null>(null);
   const [undoStack, setUndoStack] = useState<FavoriteItem[] | null>(null);
+  const [previewMedia, setPreviewMedia] = useState<LocalChatMessage | null>(null);
+  const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
+  const audioPlayer = useAudioPlayer(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(
     () => () => {
       if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+      try {
+        audioPlayer.pause();
+        audioPlayer.replace(null);
+      } catch {}
     },
-    [],
+    [audioPlayer],
   );
+
+  useEffect(() => {
+    if (!playingAudioId) return undefined;
+    const sub = audioPlayer.addListener('playbackStatusUpdate', (status) => {
+      if (status.didJustFinish) {
+        try { audioPlayer.pause(); } catch {}
+        setPlayingAudioId(null);
+      }
+    });
+    return () => {
+      try { sub.remove(); } catch {}
+    };
+  }, [audioPlayer, playingAudioId]);
 
   const triggerUndoBanner = useCallback((removed: FavoriteItem[]) => {
     if (!removed.length) return;
@@ -296,6 +381,80 @@ export default function ChatFavoritesScreen() {
       });
     },
     [router],
+  );
+
+  const handleToggleFavAudio = useCallback(
+    async (item: FavoriteItem) => {
+      if (playingAudioId === item.id) {
+        try { audioPlayer.pause(); } catch {}
+        setPlayingAudioId(null);
+        return;
+      }
+      haptic.light();
+      let uri = await resolveLocalMedia(item.id, 'audio').catch(() => null);
+      if (!uri && isLocalUri(item.mediaUrl)) uri = normalizeFileUri(item.mediaUrl);
+      if (!uri && item.mediaUrl) {
+        uri = /^https?:\/\//i.test(item.mediaUrl)
+          ? item.mediaUrl
+          : await getSignedUrl(item.mediaUrl).catch(() => null);
+      }
+      if (!uri) {
+        Alert.alert('无法播放', '语音文件不可用，请检查网络或回到原会话查看。');
+        return;
+      }
+      try {
+        await setAudioModeAsync({
+          allowsRecording: false,
+          playsInSilentMode: true,
+          shouldPlayInBackground: true,
+          interruptionMode: 'mixWithOthers',
+          shouldRouteThroughEarpiece: false,
+        }).catch(() => {});
+        setPlayingAudioId(item.id);
+        audioPlayer.replace(uri);
+        await audioPlayer.seekTo(0).catch(() => {});
+        audioPlayer.play();
+      } catch {
+        setPlayingAudioId(null);
+      }
+    },
+    [audioPlayer, playingAudioId],
+  );
+
+  const handlePreviewFavorite = useCallback(
+    (item: FavoriteItem) => {
+      if (item.type === 'image' || item.type === 'video') {
+        haptic.light();
+        setPreviewMedia({
+          id: item.id,
+          type: item.type,
+          mediaUrl: item.mediaUrl,
+          thumbnailUrl: item.thumbnailUrl,
+          isMe: false,
+          timestamp: item.savedAt,
+        });
+        return;
+      }
+      if (item.type === 'audio') {
+        void handleToggleFavAudio(item);
+        return;
+      }
+      const locMatch = (item.text || '')
+        .trim()
+        .match(/^\[位置\]\s*(.+?)\s*\((-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\)$/);
+      if (locMatch) {
+        haptic.light();
+        const q = encodeURIComponent(locMatch[1]!.trim());
+        const url = Platform.select({
+          ios: `http://maps.apple.com/?ll=${locMatch[2]},${locMatch[3]}&q=${q}`,
+          default: `https://maps.google.com/?q=${locMatch[2]},${locMatch[3]}(${q})`,
+        });
+        if (url) Linking.openURL(url).catch(() => {});
+        return;
+      }
+      handleOpenSource(item);
+    },
+    [handleOpenSource, handleToggleFavAudio],
   );
 
   const toggleSelectId = useCallback((id: string) => {
@@ -342,6 +501,11 @@ export default function ChatFavoritesScreen() {
         text: '清空',
         style: 'destructive',
         onPress: () => {
+          if (undoTimerRef.current) {
+            clearTimeout(undoTimerRef.current);
+            undoTimerRef.current = null;
+          }
+          setUndoStack(null);
           favorites.clearFavorites();
           setSelectMode(false);
           setSelectedIds([]);
@@ -429,6 +593,7 @@ export default function ChatFavoritesScreen() {
                 selectMode={selectMode}
                 selected={selectedIds.includes(item.id)}
                 isSwipedOpen={swipedId === item.id}
+                isPlayingAudio={playingAudioId === item.id}
                 onSwipeOpen={setSwipedId}
                 onPress={() => {
                   if (selectMode) {
@@ -439,8 +604,9 @@ export default function ChatFavoritesScreen() {
                     setSwipedId(null);
                     return;
                   }
-                  handleOpenSource(item);
+                  handlePreviewFavorite(item);
                 }}
+                onOpenChat={() => handleOpenSource(item)}
                 onLongPress={() => {
                   haptic.medium();
                   setSwipedId(null);
@@ -472,7 +638,23 @@ export default function ChatFavoritesScreen() {
             <Text style={[styles.clearText, font('500'), { color: palette.danger }]}>清空收藏</Text>
           </Pressable>
         )}
+        {selectMode ? <View style={{ height: 96 }} /> : null}
       </ChatSubPageFrame>
+
+      <Modal
+        visible={previewMedia !== null}
+        transparent
+        animationType="none"
+        onRequestClose={() => setPreviewMedia(null)}
+      >
+        {previewMedia ? (
+          <InteractiveMediaViewer
+            mediaList={[previewMedia]}
+            initialIndex={0}
+            onClose={() => setPreviewMedia(null)}
+          />
+        ) : null}
+      </Modal>
 
       {/* Figma `320:1760` 底部多选批量操作玻璃条（全选 / 取消收藏 (N)） */}
       {selectMode && (
@@ -599,6 +781,21 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  videoMiniPlay: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: 'rgba(0,0,0,0.48)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  jumpBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
   },

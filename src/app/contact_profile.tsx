@@ -266,15 +266,17 @@ export default function ContactProfileScreen() {
         onHangup={(summary) => {
           setCallState((prev) => ({ ...prev, visible: false }));
           if (!user?.id || !id) return;
+          const kindLabel = summary.kind === 'video' ? '视频通话' : '语音通话';
           const label =
-            summary.outcome === 'completed'
-              ? `${summary.kind === 'video' ? '视频通话' : '语音通话'} ${String(Math.floor(summary.durationSec / 60)).padStart(2, '0')}:${String(summary.durationSec % 60).padStart(2, '0')}`
-              : summary.outcome === 'declined'
-                ? '对方已拒绝通话'
-                : '已取消通话';
+            summary.outcome === 'completed' && summary.durationSec > 0
+              ? `${kindLabel} ${String(Math.floor(summary.durationSec / 60)).padStart(2, '0')}:${String(summary.durationSec % 60).padStart(2, '0')}`
+              : summary.outcome === 'no_answer'
+                ? `${kindLabel} 对方未接听`
+                : summary.outcome === 'declined'
+                  ? `已拒绝${kindLabel}`
+                  : `${kindLabel}已取消`;
           void sendAgoraChatMessage(user.id, String(id), {
-            type: 'text',
-            subtype: summary.kind === 'video' ? 'SYNC_CALL_VIDEO' : 'SYNC_CALL_AUDIO',
+            type: 'action',
             text: label,
             duration: summary.durationSec,
           });

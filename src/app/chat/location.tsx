@@ -1,11 +1,11 @@
 // --- START OF FILE src/app/chat/location.tsx ---
 import type { ChatLocationParams } from '../../types/navigation';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Linking, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Location from 'expo-location';
-import { resolveAddress, withTimeout } from '../../utils/location';
+import { resolveAddress, setPendingChatLocation, withTimeout } from '../../utils/location';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
@@ -155,16 +155,30 @@ export default function ChatLocationScreen() {
     if (!coords) return;
     haptic.medium();
     const label = address || `${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`;
-    router.replace({
-      pathname: '/chat_room',
-      params: {
-        targetId,
-        targetName: targetName || '',
-        locLat: String(coords.lat),
-        locLng: String(coords.lng),
-        locLabel: label,
-      },
-    });
+    const nonce = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    if (targetId) {
+      setPendingChatLocation({
+        targetId: String(targetId),
+        lat: String(coords.lat),
+        lng: String(coords.lng),
+        label,
+        nonce,
+      });
+    }
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace({
+        pathname: '/chat_room',
+        params: {
+          targetId,
+          targetName: targetName || '',
+          locLat: String(coords.lat),
+          locLng: String(coords.lng),
+          locLabel: label,
+        },
+      });
+    }
   };
 
   const handleBack = () => {
@@ -203,6 +217,18 @@ export default function ChatLocationScreen() {
               <Text style={[styles.hint, { color: palette.textSecondary }]}>
                 未获得定位权限，请在系统设置中允许 Sync 访问位置。
               </Text>
+              <TouchableOpacity
+                style={[styles.settingsBtn, { backgroundColor: palette.iconBackground }]}
+                onPress={() => {
+                  haptic.light();
+                  void Linking.openSettings();
+                }}
+                activeOpacity={Platform.OS === 'android' ? 1 : 0.75}
+                accessibilityRole="button"
+                accessibilityLabel="前往系统设置"
+              >
+                <Text style={[styles.settingsBtnText, { color: palette.primary }]}>前往系统设置</Text>
+              </TouchableOpacity>
             </View>
           )}
 
@@ -285,6 +311,8 @@ const styles = StyleSheet.create({
   },
   btnGhost: { borderWidth: StyleSheet.hairlineWidth },
   btnText: { fontSize: 16, fontWeight: '600' },
+  settingsBtn: { marginTop: 14, paddingHorizontal: 18, paddingVertical: 10, borderRadius: 18 },
+  settingsBtnText: { fontSize: 14, fontWeight: '600' },
   footer: { alignItems: 'center', paddingTop: 20 },
   cancelText: { fontSize: 15 },
 });

@@ -84,19 +84,27 @@ export const listConversation = query({
   args: {
     targetUserId: v.id("users"),
     limit: v.optional(v.number()),
+    beforeTimestamp: v.optional(v.number()),
   },
-  handler: async (ctx, { targetUserId, limit }) => {
+  handler: async (ctx, { targetUserId, limit, beforeTimestamp }) => {
     const me = await requireUserId(ctx);
     const pairKey = buildPairKey(me, targetUserId);
     const takeCount = Math.min(Math.max(limit ?? 60, 1), 200);
+    // 多取一倍缓冲，防止大量单边 deletedFor 过滤后返回条数远小于 takeCount
+    const scanCount = Math.min(takeCount * 2, 300);
     const rows = await ctx.db
       .query("chatMessages")
-      .withIndex("by_pair_created", (q) => q.eq("pairKey", pairKey))
+      .withIndex("by_pair_created", (q) =>
+        typeof beforeTimestamp === "number"
+          ? q.eq("pairKey", pairKey).lt("createdAt", beforeTimestamp)
+          : q.eq("pairKey", pairKey),
+      )
       .order("desc")
-      .take(takeCount);
+      .take(scanCount);
 
     return rows
       .filter((r) => !(r.deletedFor ?? []).includes(me))
+      .slice(0, takeCount)
       .map((r) => {
         const isMe = r.senderId === me;
         const recalled = Boolean(r.isRecalled);
@@ -257,6 +265,8 @@ export const markConversationRead = mutation({
   },
 });
 
+const RECALL_WINDOW_MS = 2 * 60 * 1000;
+
 export const recallMessage = mutation({
   args: { clientMsgId: v.string(), targetUserId: v.optional(v.id("users")) },
   handler: async (ctx, { clientMsgId, targetUserId }) => {
@@ -281,12 +291,46 @@ export const recallMessage = mutation({
     if (row.senderId !== me) {
       throw new ConvexError({ code: "FORBIDDEN", message: "只能撤回自己发送的消息" });
     }
+    if (row.isRecalled) return { ok: true };
+    if (Date.now() - row.createdAt > RECALL_WINDOW_MS) {
+      return { ok: false, error: "超过 2 分钟无法撤回" };
+    }
     await ctx.db.patch(row._id, {
       isRecalled: true,
       isRead: true,
       text: undefined,
       mediaUrl: undefined,
       thumbnailUrl: undefined,
+      updatedAt: Date.now(),
+    });
+    return { ok: true };
+  },
+});
+
+export const updatePartnerInviteSubtype = mutation({
+  args: {
+    clientMsgId: v.string(),
+    targetUserId: v.id("users"),
+    subtype: v.union(v.literal("SYNC_PARTNER_ACCEPTED"), v.literal("SYNC_PARTNER_REJECTED")),
+  },
+  handler: async (ctx, { clientMsgId, targetUserId, subtype }) => {
+    const me = await requireUserId(ctx);
+    const pairKey = buildPairKey(me, targetUserId);
+    const row = await ctx.db
+      .query("chatMessages")
+      .withIndex("by_pair_clientMsgId", (q) =>
+        q.eq("pairKey", pairKey).eq("clientMsgId", clientMsgId),
+      )
+      .first();
+    if (!row) return { ok: false };
+    if (row.senderId !== me && row.receiverId !== me) {
+      throw new ConvexError({ code: "FORBIDDEN", message: "无权更新该邀请卡片" });
+    }
+    if (row.subtype !== "SYNC_PARTNER_INVITE") {
+      return { ok: true };
+    }
+    await ctx.db.patch(row._id, {
+      subtype,
       updatedAt: Date.now(),
     });
     return { ok: true };
@@ -333,14 +377,24 @@ export const clearConversation = mutation({
   handler: async (ctx, { targetUserId }) => {
     const me = await requireUserId(ctx);
     const pairKey = buildPairKey(me, targetUserId);
-    const rows = await ctx.db
-      .query("chatMessages")
-      .withIndex("by_pair_created", (q) => q.eq("pairKey", pairKey))
-      .order("desc")
-      .take(500);
+    const [rows, remainingUnread] = await Promise.all([
+      ctx.db
+        .query("chatMessages")
+        .withIndex("by_pair_created", (q) => q.eq("pairKey", pairKey))
+        .order("desc")
+        .take(500),
+      ctx.db
+        .query("chatMessages")
+        .withIndex("by_pair_receiver_read", (q) =>
+          q.eq("pairKey", pairKey).eq("receiverId", me).eq("isRead", false),
+        )
+        .take(500),
+    ]);
 
     const now = Date.now();
+    const touchedIds = new Set<string>();
     for (const r of rows) {
+      touchedIds.add(String(r._id));
       const prev = r.deletedFor ?? [];
       const needMarkRead = r.receiverId === me && !r.isRead;
       if (!prev.includes(me) || needMarkRead) {
@@ -350,6 +404,16 @@ export const clearConversation = mutation({
           updatedAt: now,
         });
       }
+    }
+    // 兜底清零超过 500 条历史窗口之外的旧未读消息，防止出现无法消除的幽灵红点
+    for (const r of remainingUnread) {
+      if (touchedIds.has(String(r._id))) continue;
+      const prev = r.deletedFor ?? [];
+      await ctx.db.patch(r._id, {
+        ...(prev.includes(me) ? {} : { deletedFor: [...prev, me] }),
+        isRead: true,
+        updatedAt: now,
+      });
     }
     return { ok: true };
   },

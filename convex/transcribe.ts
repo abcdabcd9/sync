@@ -79,11 +79,24 @@ export const transcribeAudio = action({
       form.append("language", language || "zh");
       form.append("response_format", "json");
 
-      const resp = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${apiKey}` },
-        body: form,
-      });
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 25_000);
+      let resp: Response;
+      try {
+        resp = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${apiKey}` },
+          body: form,
+          signal: controller.signal,
+        });
+      } catch (err) {
+        if ((err as { name?: string } | null)?.name === "AbortError") {
+          throw new ConvexError({ code: "TIMEOUT", message: "语音识别超时，请重试" });
+        }
+        throw err;
+      } finally {
+        clearTimeout(timeoutId);
+      }
       if (!resp.ok) {
         throw new ConvexError({ code: "UPSTREAM_ERROR", message: `语音转写上游错误 (${resp.status})` });
       }

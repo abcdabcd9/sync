@@ -21,6 +21,7 @@ export type BubbleMessage = LocalChatMessage & { uri?: string | null };
 interface MessageBubbleProps {
   item: BubbleMessage;
   palette: ThemeColors;
+  peerName?: string | null;
   onPreviewMedia: (item: BubbleMessage) => void;
   isPlaying?: boolean;
   audioProgress?: number;
@@ -49,10 +50,17 @@ function parseLocationMessage(text: string): {
   };
 }
 
-function parseNudgeMessage(text: string): string | null {
+function parseNudgeMessage(text: string, isMe: boolean, peerName?: string | null): string | null {
   const t = text.trim();
-  if (t.startsWith('[拍一拍]')) return t.replace(/^\[拍一拍\]\s*/, '').trim();
-  if (t.startsWith('[震一下]')) return t.replace(/^\[震一下\]\s*/, '').trim();
+  const safePeer = peerName?.trim() || '好友';
+  if (t === '[拍一拍]' || t.startsWith('[拍一拍]')) {
+    const body = t.replace(/^\[拍一拍\]\s*/, '').trim();
+    if (!body || /^你\s*拍了拍/.test(body)) {
+      return isMe ? `你 拍了拍 ${safePeer}` : `${safePeer} 拍了拍 你`;
+    }
+    return body;
+  }
+  if (t.startsWith('[震一下]')) return t.replace(/^\[震一下\]\s*/, '').trim() || '震了一下';
   return null;
 }
 
@@ -72,10 +80,25 @@ function parseCallRecordMessage(text: string): {
       missed: false,
     };
   }
-  if (t === '未接语音来电' || t === '语音通话已取消' || t === '已拒绝语音通话') {
+  const noAnswerMatch = t.match(/^(语音通话|视频通话)\s+对方未接听$/);
+  if (noAnswerMatch) {
+    return {
+      kind: noAnswerMatch[1] === '视频通话' ? 'video' : 'audio',
+      title: '对方未接听',
+      subtitle: '点击回拨',
+      missed: true,
+    };
+  }
+  if (
+    t === '未接语音来电' ||
+    t === '语音通话已取消' ||
+    t === '已拒绝语音通话' ||
+    t === '对方已拒绝通话' ||
+    t === '已取消通话'
+  ) {
     return {
       kind: 'audio',
-      title: t === '未接语音来电' ? '未接语音来电' : t,
+      title: t,
       subtitle: '点击回拨',
       missed: true,
     };
@@ -83,7 +106,7 @@ function parseCallRecordMessage(text: string): {
   if (t === '未接视频来电' || t === '视频通话已取消' || t === '已拒绝视频通话') {
     return {
       kind: 'video',
-      title: t === '未接视频来电' ? '未接视频来电' : t,
+      title: t,
       subtitle: '点击回拨',
       missed: true,
     };
@@ -92,7 +115,7 @@ function parseCallRecordMessage(text: string): {
 }
 
 export default React.memo(function MessageBubble({
-  item, palette, onPreviewMedia, isPlaying, audioProgress = 0, audioCurrentTime = 0, onToggleAudio, onLongPressMessage, onJoinCinema, onAcceptPartner, onRejectPartner, onResendMessage, onRedialCall
+  item, palette, peerName, onPreviewMedia, isPlaying, audioProgress = 0, audioCurrentTime = 0, onToggleAudio, onLongPressMessage, onJoinCinema, onAcceptPartner, onRejectPartner, onResendMessage, onRedialCall
 }: MessageBubbleProps) {
   const { isDark } = useAppTheme();
   const chatTheme = isDark ? chatColors.dark : chatColors.light;
@@ -250,101 +273,130 @@ export default React.memo(function MessageBubble({
     0.92, 0.6, 0.38, 0.75, 0.48, 0.88, 0.58, 0.44, 0.72, 0.46, 0.54, 0.34,
   ];
 
+  const triggerLongPressMenu = () => {
+    if (!onLongPressMessage) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+    bubbleRef.current?.measure((_x, _y, width, height, pageX, pageY) => {
+      onLongPressMessage({ ...item, layout: { pageX, pageY, width, height } });
+    });
+  };
+
+  const renderOutgoingStatus = () => {
+    if (!isMe) return null;
+    if (isFailed) {
+      return (
+        <TouchableOpacity
+          style={styles.failedBadge}
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+            onResendMessage?.(item);
+          }}
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          accessibilityRole="button"
+          accessibilityLabel="发送失败，点击重发"
+        >
+          <Ionicons name="alert-circle" size={20} color="#FF3B30" />
+        </TouchableOpacity>
+      );
+    }
+    return (
+      <Text
+        style={[
+          styles.receiptTag,
+          { color: item.isRead ? chatTheme.mutedText : chatTheme.secondaryText },
+        ]}
+      >
+        {receiptLabel}
+      </Text>
+    );
+  };
+
   const callRecord = (msgType === 'action' || msgType === 'text') ? parseCallRecordMessage(displayText) : null;
   if (callRecord) {
     return (
       <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther]}>
-        {isMe && isFailed && (
-          <TouchableOpacity
-            style={styles.failedBadge}
+        {renderOutgoingStatus()}
+        <View ref={bubbleRef} collapsable={false}>
+          <Pressable
             onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-              onResendMessage?.(item);
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              onRedialCall?.(callRecord.kind);
             }}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            delayLongPress={250}
+            onLongPress={triggerLongPressMenu}
             accessibilityRole="button"
-            accessibilityLabel="发送失败，点击重发"
-          >
-            <Ionicons name="alert-circle" size={20} color="#FF3B30" />
-          </TouchableOpacity>
-        )}
-        <Pressable
-          onPress={() => {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            onRedialCall?.(callRecord.kind);
-          }}
-          accessibilityRole="button"
-          accessibilityLabel={`${callRecord.title}，${callRecord.subtitle}`}
-          style={({ pressed }) => [
-            styles.callRecordBubble,
-            {
-              backgroundColor: isMe ? chatTheme.bubbleOutBg : chatTheme.bubbleInBg,
-              borderBottomRightRadius: isMe ? 6 : 20,
-              borderBottomLeftRadius: isMe ? 20 : 6,
-              opacity: pressed && Platform.OS === 'ios' ? 0.8 : 1,
-            },
-          ]}
-        >
-          <View
-            style={[
-              styles.callRecordIconCircle,
+            accessibilityLabel={`${callRecord.title}，${callRecord.subtitle}`}
+            style={({ pressed }) => [
+              styles.callRecordBubble,
               {
-                backgroundColor: isMe
-                  ? 'rgba(255,255,255,0.2)'
-                  : callRecord.missed
-                    ? 'rgba(255,59,48,0.14)'
-                    : chatTheme.accentSoft,
+                backgroundColor: isMe ? chatTheme.bubbleOutBg : chatTheme.bubbleInBg,
+                borderBottomRightRadius: isMe ? 6 : 20,
+                borderBottomLeftRadius: isMe ? 20 : 6,
+                opacity: pressed && Platform.OS === 'ios' ? 0.8 : 1,
               },
             ]}
           >
-            <Ionicons
-              name={callRecord.kind === 'video' ? 'videocam' : 'call'}
-              size={16}
-              color={
-                isMe
-                  ? '#ffffff'
-                  : callRecord.missed
-                    ? chatTheme.danger
-                    : chatTheme.accent
-              }
-            />
-          </View>
-          <View style={styles.callRecordTextCol}>
-            <Text
+            <View
               style={[
-                styles.callRecordTitle,
+                styles.callRecordIconCircle,
                 {
-                  color: isMe
-                    ? chatTheme.bubbleOutText
+                  backgroundColor: isMe
+                    ? 'rgba(255,255,255,0.2)'
+                    : callRecord.missed
+                      ? 'rgba(255,59,48,0.14)'
+                      : chatTheme.accentSoft,
+                },
+              ]}
+            >
+              <Ionicons
+                name={callRecord.kind === 'video' ? 'videocam' : 'call'}
+                size={16}
+                color={
+                  isMe
+                    ? '#ffffff'
                     : callRecord.missed
                       ? chatTheme.danger
-                      : chatTheme.bubbleInText,
-                },
-              ]}
-            >
-              {callRecord.title}
-            </Text>
-            <Text
-              style={[
-                styles.callRecordSub,
-                {
-                  color: isMe
-                    ? 'rgba(255,255,255,0.82)'
-                    : chatTheme.secondaryText,
-                },
-              ]}
-            >
-              {callRecord.subtitle}
-            </Text>
-          </View>
-        </Pressable>
+                      : chatTheme.accent
+                }
+              />
+            </View>
+            <View style={styles.callRecordTextCol}>
+              <Text
+                style={[
+                  styles.callRecordTitle,
+                  {
+                    color: isMe
+                      ? chatTheme.bubbleOutText
+                      : callRecord.missed
+                        ? chatTheme.danger
+                        : chatTheme.bubbleInText,
+                  },
+                ]}
+              >
+                {callRecord.title}
+              </Text>
+              <Text
+                style={[
+                  styles.callRecordSub,
+                  {
+                    color: isMe
+                      ? 'rgba(255,255,255,0.82)'
+                      : chatTheme.secondaryText,
+                  },
+                ]}
+              >
+                {callRecord.subtitle}
+              </Text>
+            </View>
+          </Pressable>
+        </View>
       </View>
     );
   }
 
   if (msgType === 'action' || msgType === 'system') return <View style={styles.actionMessageContainer}><Text style={styles.actionMessageText}>{displayText}</Text></View>;
 
-  const nudgeText = msgType === 'text' ? parseNudgeMessage(displayText) : null;
+  const nudgeText = msgType === 'text' ? parseNudgeMessage(displayText, isMe, peerName) : null;
   if (nudgeText) {
     return (
       <View style={[styles.actionMessageContainer, { flexDirection: 'row', justifyContent: 'center', gap: 6 }]}>
@@ -362,17 +414,21 @@ export default React.memo(function MessageBubble({
             <Ionicons name="alert-circle" size={20} color="#FF3B30" />
           </TouchableOpacity>
         )}
-        <Text
-          style={[
-            styles.actionMessageText,
-            {
-              color: chatTheme.secondaryText,
-              backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(60,60,67,0.08)',
-            },
-          ]}
-        >
-          {nudgeText}
-        </Text>
+        <View ref={bubbleRef} collapsable={false}>
+          <Pressable delayLongPress={250} onLongPress={triggerLongPressMenu}>
+            <Text
+              style={[
+                styles.actionMessageText,
+                {
+                  color: chatTheme.secondaryText,
+                  backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(60,60,67,0.08)',
+                },
+              ]}
+            >
+              {nudgeText}
+            </Text>
+          </Pressable>
+        </View>
       </View>
     );
   }
@@ -390,32 +446,12 @@ export default React.memo(function MessageBubble({
     };
     return (
       <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther]}>
-        {isMe && isFailed && (
-          <TouchableOpacity
-            style={styles.failedBadge}
-            onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-              onResendMessage?.(item);
-            }}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-            accessibilityRole="button"
-            accessibilityLabel="发送失败，点击重发"
-          >
-            <Ionicons name="alert-circle" size={20} color="#FF3B30" />
-          </TouchableOpacity>
-        )}
+        {renderOutgoingStatus()}
         <View ref={bubbleRef} collapsable={false} style={styles.bubbleWrapper}>
           <Pressable
             onPress={openInMaps}
             delayLongPress={250}
-            onLongPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-              bubbleRef.current?.measure((_x, _y, width, height, pageX, pageY) => {
-                if (onLongPressMessage) {
-                  onLongPressMessage({ ...item, layout: { pageX, pageY, width, height } });
-                }
-              });
-            }}
+            onLongPress={triggerLongPressMenu}
             style={({ pressed }) => [
               styles.locationCard,
               {
@@ -494,80 +530,71 @@ export default React.memo(function MessageBubble({
 
     return (
       <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther]}>
-        {isMe && isFailed && (
-          <TouchableOpacity
-            style={styles.failedBadge}
-            onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-              onResendMessage?.(item);
-            }}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-            accessibilityRole="button"
-            accessibilityLabel="发送失败，点击重发"
-          >
-            <Ionicons name="alert-circle" size={20} color="#FF3B30" />
-          </TouchableOpacity>
-        )}
-        <View style={[styles.inviteCard, { backgroundColor: chatTheme.cardBg }]}>
-          <View style={styles.inviteHeader}>
-            <View
-              style={[
-                styles.inviteIconBox,
-                invitePosterUri && styles.invitePosterBox,
-                { backgroundColor: isCinemaEnded ? chatTheme.divider : chatTheme.accentSoft },
-              ]}
-            >
-              {invitePosterUri ? (
-                <>
-                  <Image
-                    source={{ uri: invitePosterUri }}
-                    style={StyleSheet.absoluteFill}
-                    contentFit="cover"
-                    cachePolicy="memory-disk"
-                    transition={0}
-                    onError={() => setInvitePosterFailed(true)}
-                  />
-                  {isCinemaEnded ? (
-                    <View
-                      style={[
-                        StyleSheet.absoluteFill,
-                        { backgroundColor: 'rgba(0,0,0,0.45)' },
-                      ]}
-                    />
-                  ) : null}
-                </>
-              ) : (
-                <SemanticIcon name="cinema" size={24} color={isCinemaEnded ? chatTheme.mutedText : chatTheme.accent} />
-              )}
-            </View>
-            <View style={styles.inviteMeta}>
-              <Text
-                numberOfLines={2}
-                style={[styles.inviteTitle, { color: isCinemaEnded ? chatTheme.mutedText : chatTheme.primaryText }]}
+        {renderOutgoingStatus()}
+        <View ref={bubbleRef} collapsable={false}>
+          <Pressable delayLongPress={250} onLongPress={triggerLongPressMenu}>
+            <View style={[styles.inviteCard, { backgroundColor: chatTheme.cardBg }]}>
+              <View style={styles.inviteHeader}>
+                <View
+                  style={[
+                    styles.inviteIconBox,
+                    invitePosterUri && styles.invitePosterBox,
+                    { backgroundColor: isCinemaEnded ? chatTheme.divider : chatTheme.accentSoft },
+                  ]}
+                >
+                  {invitePosterUri ? (
+                    <>
+                      <Image
+                        source={{ uri: invitePosterUri }}
+                        style={StyleSheet.absoluteFill}
+                        contentFit="cover"
+                        cachePolicy="memory-disk"
+                        transition={0}
+                        onError={() => setInvitePosterFailed(true)}
+                      />
+                      {isCinemaEnded ? (
+                        <View
+                          style={[
+                            StyleSheet.absoluteFill,
+                            { backgroundColor: 'rgba(0,0,0,0.45)' },
+                          ]}
+                        />
+                      ) : null}
+                    </>
+                  ) : (
+                    <SemanticIcon name="cinema" size={24} color={isCinemaEnded ? chatTheme.mutedText : chatTheme.accent} />
+                  )}
+                </View>
+                <View style={styles.inviteMeta}>
+                  <Text
+                    numberOfLines={2}
+                    style={[styles.inviteTitle, { color: isCinemaEnded ? chatTheme.mutedText : chatTheme.primaryText }]}
+                  >
+                    {inviteCardTitle}
+                  </Text>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.inviteSub, { color: chatTheme.secondaryText }]}
+                  >
+                    {inviteCardSubtitle}
+                  </Text>
+                </View>
+              </View>
+              <TouchableOpacity
+                style={[
+                  styles.invitePrimaryBtn,
+                  { backgroundColor: isCinemaEnded ? chatTheme.divider : chatTheme.bubbleOutBg },
+                ]}
+                onPress={() => onJoinCinema(displayText)}
+                activeOpacity={isCinemaEnded || Platform.OS === 'android' ? 1 : 0.8}
+                disabled={isCinemaEnded}
               >
-                {inviteCardTitle}
-              </Text>
-              <Text
-                numberOfLines={1}
-                style={[styles.inviteSub, { color: chatTheme.secondaryText }]}
-              >
-                {inviteCardSubtitle}
-              </Text>
+                <Text style={[styles.invitePrimaryText, { color: isCinemaEnded ? chatTheme.mutedText : '#FFFFFF' }]}>
+                  {isCinemaEnded ? '已失效' : '加入影院'}
+                </Text>
+              </TouchableOpacity>
             </View>
-          </View>
-          <TouchableOpacity
-            style={[
-              styles.invitePrimaryBtn,
-              { backgroundColor: isCinemaEnded ? chatTheme.divider : chatTheme.bubbleOutBg },
-            ]}
-            onPress={() => onJoinCinema(displayText)}
-            activeOpacity={isCinemaEnded || Platform.OS === 'android' ? 1 : 0.8}
-            disabled={isCinemaEnded}
-          >
-            <Text style={[styles.invitePrimaryText, { color: isCinemaEnded ? chatTheme.mutedText : '#FFFFFF' }]}>
-              {isCinemaEnded ? '已失效' : '加入影院'}
-            </Text>
-          </TouchableOpacity>
+          </Pressable>
         </View>
       </View>
     );
@@ -576,50 +603,41 @@ export default React.memo(function MessageBubble({
   if (msgType === 'partner_invite') {
     return (
       <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther]}>
-        {isMe && isFailed && (
-          <TouchableOpacity
-            style={styles.failedBadge}
-            onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-              onResendMessage?.(item);
-            }}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-            accessibilityRole="button"
-            accessibilityLabel="发送失败，点击重发"
-          >
-            <Ionicons name="alert-circle" size={20} color="#FF3B30" />
-          </TouchableOpacity>
-        )}
-        <View style={[styles.inviteCard, { backgroundColor: chatTheme.cardBg }]}>
-          <View style={styles.inviteHeader}>
-            <View style={[styles.inviteIconBox, { backgroundColor: chatTheme.accentSoft }]}>
-              <SemanticIcon name="personCircle" size={24} color={chatTheme.accent} />
+        {renderOutgoingStatus()}
+        <View ref={bubbleRef} collapsable={false}>
+          <Pressable delayLongPress={250} onLongPress={triggerLongPressMenu}>
+            <View style={[styles.inviteCard, { backgroundColor: chatTheme.cardBg }]}>
+              <View style={styles.inviteHeader}>
+                <View style={[styles.inviteIconBox, { backgroundColor: chatTheme.accentSoft }]}>
+                  <SemanticIcon name="personCircle" size={24} color={chatTheme.accent} />
+                </View>
+                <View style={styles.inviteMeta}>
+                  <Text style={[styles.inviteTitle, { color: chatTheme.primaryText }]}>搭子邀请</Text>
+                  <Text style={[styles.inviteSub, { color: chatTheme.secondaryText }]}>
+                    {isMe ? '已发送搭子邀请，等待对方回应' : '邀请你成为搭子，健康数据默认不共享'}
+                  </Text>
+                </View>
+              </View>
+              {!isMe && (
+                <View style={styles.inviteActionsRow}>
+                  <TouchableOpacity
+                    style={styles.inviteSecondaryBtn}
+                    onPress={() => onRejectPartner(item)}
+                    activeOpacity={Platform.OS === 'android' ? 1 : 0.7}
+                  >
+                    <Text style={[styles.inviteSecondaryText, { color: chatTheme.secondaryText }]}>拒绝</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.invitePrimaryBtn, styles.inviteAcceptBtn, { backgroundColor: chatTheme.bubbleOutBg }]}
+                    onPress={() => onAcceptPartner(item)}
+                    activeOpacity={Platform.OS === 'android' ? 1 : 0.8}
+                  >
+                    <Text style={[styles.invitePrimaryText, { color: '#FFFFFF' }]}>接受邀请</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
             </View>
-            <View style={styles.inviteMeta}>
-              <Text style={[styles.inviteTitle, { color: chatTheme.primaryText }]}>搭子邀请</Text>
-              <Text style={[styles.inviteSub, { color: chatTheme.secondaryText }]}>
-                {isMe ? '已发送搭子邀请，等待对方回应' : '邀请你成为搭子，健康数据默认不共享'}
-              </Text>
-            </View>
-          </View>
-          {!isMe && (
-            <View style={styles.inviteActionsRow}>
-              <TouchableOpacity
-                style={styles.inviteSecondaryBtn}
-                onPress={() => onRejectPartner(item)}
-                activeOpacity={Platform.OS === 'android' ? 1 : 0.7}
-              >
-                <Text style={[styles.inviteSecondaryText, { color: chatTheme.secondaryText }]}>拒绝</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.invitePrimaryBtn, styles.inviteAcceptBtn, { backgroundColor: chatTheme.bubbleOutBg }]}
-                onPress={() => onAcceptPartner(item)}
-                activeOpacity={Platform.OS === 'android' ? 1 : 0.8}
-              >
-                <Text style={[styles.invitePrimaryText, { color: '#FFFFFF' }]}>接受邀请</Text>
-              </TouchableOpacity>
-            </View>
-          )}
+          </Pressable>
         </View>
       </View>
     );
@@ -628,31 +646,9 @@ export default React.memo(function MessageBubble({
   return (
     <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther]}>
       {/* ❗ 红色感叹号或轻量化「已读 / 未读 / 发送中」回执标签，紧贴己方气泡左下侧 */}
-      {isMe && isFailed ? (
-        <TouchableOpacity
-          style={styles.failedBadge}
-          onPress={() => {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-            onResendMessage?.(item);
-          }}
-          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-          accessibilityRole="button"
-          accessibilityLabel="发送失败，点击重发"
-        >
-          <Ionicons name="alert-circle" size={20} color="#FF3B30" />
-        </TouchableOpacity>
-      ) : isMe ? (
-        <Text
-          style={[
-            styles.receiptTag,
-            { color: item.isRead ? chatTheme.mutedText : chatTheme.secondaryText },
-          ]}
-        >
-          {receiptLabel}
-        </Text>
-      ) : null}
+      {renderOutgoingStatus()}
 
-      <View ref={bubbleRef} style={styles.bubbleWrapper}>
+      <View ref={bubbleRef} collapsable={false} style={styles.bubbleWrapper}>
         <Pressable
           style={({ pressed }) => {
             const isMedia = msgType === 'image' || msgType === 'video';
@@ -674,10 +670,7 @@ export default React.memo(function MessageBubble({
             ];
           }}
           delayLongPress={250}
-          onLongPress={() => {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-            bubbleRef.current!.measure((x, y, width, height, pageX, pageY) => { if (onLongPressMessage) onLongPressMessage({ ...item, layout: { pageX, pageY, width, height } }); });
-          }}
+          onLongPress={triggerLongPressMenu}
           onPress={() => { if (msgType === 'audio') handlePlayAudio(); if (msgType === 'image' || msgType === 'video') onPreviewMedia(item); }}
         >
           {msgType === 'text' && <Text style={[styles.messageText, { color: isMe ? chatTheme.bubbleOutText : chatTheme.bubbleInText }]}>{displayText}</Text>}

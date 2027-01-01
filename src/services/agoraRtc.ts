@@ -1,6 +1,7 @@
 import type { ComponentType } from 'react';
 import { DeviceEventEmitter, PermissionsAndroid, Platform, type StyleProp, type ViewStyle } from 'react-native';
-import { setAudioModeAsync } from 'expo-audio';
+import { requestRecordingPermissionsAsync, setAudioModeAsync } from 'expo-audio';
+import { Camera } from 'expo-camera';
 import type { IRtcEngine, IRtcEngineEventHandler } from 'react-native-agora';
 import { api } from '../../convex/_generated/api';
 import { convexClient } from './convex';
@@ -47,22 +48,53 @@ export function getAgoraRtcSurfaceView(): ComponentType<AgoraSurfaceViewProps> |
   return mod.RtcSurfaceView as unknown as ComponentType<AgoraSurfaceViewProps>;
 }
 
-async function ensureAndroidCallPermissions(isVideo: boolean): Promise<boolean> {
-  if (Platform.OS !== 'android') return true;
+async function ensureCallPermissions(isVideo: boolean): Promise<boolean> {
+  if (Platform.OS === 'android') {
+    try {
+      const perms: (typeof PermissionsAndroid.PERMISSIONS)[keyof typeof PermissionsAndroid.PERMISSIONS][] = [
+        PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+      ];
+      if (isVideo) {
+        perms.push(PermissionsAndroid.PERMISSIONS.CAMERA);
+      }
+      if (typeof Platform.Version === 'number' && Platform.Version >= 31 && PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT) {
+        perms.push(PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT);
+      }
+      const results = await PermissionsAndroid.requestMultiple(perms);
+      const micOk = results[PermissionsAndroid.PERMISSIONS.RECORD_AUDIO] === PermissionsAndroid.RESULTS.GRANTED;
+      const camOk = !isVideo || results[PermissionsAndroid.PERMISSIONS.CAMERA] === PermissionsAndroid.RESULTS.GRANTED;
+      return micOk && camOk;
+    } catch {
+      return false;
+    }
+  }
+  if (Platform.OS === 'ios') {
+    try {
+      const mic = await requestRecordingPermissionsAsync();
+      if (!mic.granted) return false;
+      if (isVideo) {
+        const cam = await Camera.requestCameraPermissionsAsync();
+        if (!cam.granted) return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function ensureCameraPermission(): Promise<boolean> {
   try {
-    const perms: (typeof PermissionsAndroid.PERMISSIONS)[keyof typeof PermissionsAndroid.PERMISSIONS][] = [
-      PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
-    ];
-    if (isVideo) {
-      perms.push(PermissionsAndroid.PERMISSIONS.CAMERA);
+    if (Platform.OS === 'android') {
+      const res = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA);
+      return res === PermissionsAndroid.RESULTS.GRANTED;
     }
-    if (typeof Platform.Version === 'number' && Platform.Version >= 31 && PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT) {
-      perms.push(PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT);
+    if (Platform.OS === 'ios') {
+      const res = await Camera.requestCameraPermissionsAsync();
+      return Boolean(res.granted);
     }
-    const results = await PermissionsAndroid.requestMultiple(perms);
-    const micOk = results[PermissionsAndroid.PERMISSIONS.RECORD_AUDIO] === PermissionsAndroid.RESULTS.GRANTED;
-    const camOk = !isVideo || results[PermissionsAndroid.PERMISSIONS.CAMERA] === PermissionsAndroid.RESULTS.GRANTED;
-    return micOk && camOk;
+    return true;
   } catch {
     return false;
   }
@@ -95,10 +127,13 @@ export async function joinAgoraRtcCall(opts: JoinRtcCallOptions): Promise<boolea
   const mySeq = ++joinSeq;
   let createdEngine: IRtcEngine | null = null;
   try {
-    const granted = await ensureAndroidCallPermissions(opts.isVideo);
+    if (!convexClient.connectionState().isWebSocketConnected) {
+      return false;
+    }
+    const granted = await ensureCallPermissions(opts.isVideo);
     if (mySeq !== joinSeq) return false;
     if (!granted) {
-      console.warn('⚠️ Android 音视频通话权限未授予');
+      console.warn('⚠️ 音视频通话权限未授予');
       return false;
     }
     await releaseCurrentEngine();
@@ -107,10 +142,13 @@ export async function joinAgoraRtcCall(opts: JoinRtcCallOptions): Promise<boolea
     // 通知后台影院悬浮播放器自动暂停，避免电影原声串入通话麦克风
     DeviceEventEmitter.emit('SYNC_CALL_CONNECTED');
 
-    const { appId, token, channelName, uid } = await convexClient.action(api.agora.getRtcToken, {
-      channelName: opts.channelName,
-      uid: 0,
-    });
+    const { appId, token, channelName, uid } = await Promise.race([
+      convexClient.action(api.agora.getRtcToken, {
+        channelName: opts.channelName,
+        uid: 0,
+      }),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('RTC_TOKEN_TIMEOUT')), 8000)),
+    ]);
     if (mySeq !== joinSeq) return false;
 
     const engine = rtc.createAgoraRtcEngine();
@@ -215,36 +253,44 @@ export function setRtcSpeakerEnabled(enabled: boolean): void {
   } catch {}
 }
 
-export function setRtcCameraEnabled(enabled: boolean): void {
-  const apply = () => {
-    try {
-      if (!activeEngine) return;
-      if (enabled) {
-        activeEngine.enableVideo();
-        activeEngine.muteLocalVideoStream(false);
-        activeEngine.startPreview();
-        activeEngine.updateChannelMediaOptions({
-          publishCameraTrack: true,
-          autoSubscribeVideo: true,
-        });
-      } else {
-        activeEngine.muteLocalVideoStream(true);
-        activeEngine.updateChannelMediaOptions({
-          publishCameraTrack: false,
-        });
-      }
-    } catch {}
-  };
+/** 通话中远端升级为视频时，本端先开启视频解码与订阅（不强行开启本端摄像头） */
+export function enableRtcRemoteVideoSubscription(): void {
+  try {
+    if (!activeEngine) return;
+    activeEngine.enableVideo();
+    activeEngine.muteLocalVideoStream(true);
+    activeEngine.updateChannelMediaOptions({
+      autoSubscribeVideo: true,
+    });
+  } catch {}
+}
 
-  if (enabled && Platform.OS === 'android') {
-    void PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA)
-      .then((res) => {
-        if (res === PermissionsAndroid.RESULTS.GRANTED) apply();
-      })
-      .catch(() => {});
-    return;
+export async function setRtcCameraEnabled(enabled: boolean): Promise<boolean> {
+  if (!activeEngine) return false;
+  if (enabled) {
+    const granted = await ensureCameraPermission();
+    if (!granted) return false;
   }
-  apply();
+  try {
+    if (!activeEngine) return false;
+    if (enabled) {
+      activeEngine.enableVideo();
+      activeEngine.muteLocalVideoStream(false);
+      activeEngine.startPreview();
+      activeEngine.updateChannelMediaOptions({
+        publishCameraTrack: true,
+        autoSubscribeVideo: true,
+      });
+    } else {
+      activeEngine.muteLocalVideoStream(true);
+      activeEngine.updateChannelMediaOptions({
+        publishCameraTrack: false,
+      });
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function switchRtcCamera(): void {

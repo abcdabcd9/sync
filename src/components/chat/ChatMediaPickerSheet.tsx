@@ -1607,29 +1607,44 @@ export default function ChatMediaPickerSheet({
                 {permissionDenied ? '未获得相册访问权限' : emptyText}
               </Text>
               {permissionDenied ? (
-                <Pressable
-                  onPress={() => {
-                    haptic.light();
-                    if (onFallbackSystemPicker) {
-                      closingSelfRef.current = true;
-                      setMounted(false);
-                      onClose();
-                      // 等待当前 Modal 完成退场再拉起系统相册，规避 iOS 双 Modal 丢弃问题
-                      setTimeout(() => {
-                        onFallbackSystemPicker();
-                      }, Platform.OS === 'ios' ? 220 : 60);
-                    } else {
-                      void Linking.openSettings();
-                    }
-                  }}
-                  style={({ pressed }) => [pressed && styles.pressed]}
-                >
-                  <GlassSurface dark={isDark} radius={22} style={styles.fallbackBtn}>
-                    <Text style={[styles.fallbackText, font('600'), { color: palette.accent }]}>
-                      {onFallbackSystemPicker ? '前往授权或选择' : '前往系统设置开启权限'}
-                    </Text>
-                  </GlassSurface>
-                </Pressable>
+                <View style={{ alignItems: 'center', gap: 10 }}>
+                  <Pressable
+                    onPress={() => {
+                      haptic.light();
+                      if (onFallbackSystemPicker) {
+                        closingSelfRef.current = true;
+                        setMounted(false);
+                        onClose();
+                        // 等待当前 Modal 完成退场再拉起系统相册，规避 iOS 双 Modal 丢弃问题
+                        setTimeout(() => {
+                          onFallbackSystemPicker();
+                        }, Platform.OS === 'ios' ? 220 : 60);
+                      } else {
+                        void Linking.openSettings();
+                      }
+                    }}
+                    style={({ pressed }) => [pressed && styles.pressed]}
+                  >
+                    <GlassSurface dark={isDark} radius={22} style={styles.fallbackBtn}>
+                      <Text style={[styles.fallbackText, font('600'), { color: palette.accent }]}>
+                        {onFallbackSystemPicker ? '使用系统相册选择' : '前往系统设置开启权限'}
+                      </Text>
+                    </GlassSurface>
+                  </Pressable>
+                  {onFallbackSystemPicker ? (
+                    <Pressable
+                      onPress={() => {
+                        haptic.light();
+                        void Linking.openSettings();
+                      }}
+                      style={({ pressed }) => [pressed && styles.pressed, { paddingVertical: 6, paddingHorizontal: 12 }]}
+                    >
+                      <Text style={[styles.fallbackText, font('500'), { color: palette.secondaryText, fontSize: 13 }]}>
+                        前往系统设置开启完整相册权限
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
               ) : (
                 <Pressable
                   onPress={() => {
