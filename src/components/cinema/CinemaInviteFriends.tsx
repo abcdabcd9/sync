@@ -5,6 +5,8 @@ import * as Haptics from 'expo-haptics';
 import { useQuery } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
 import { useAuth } from '../../hooks/useAuth';
+import { useCinema } from '../../hooks/useCinema';
+import { getCachedWebPoster, getCachedWebTitle } from '../../services/cinema/webPosterResolver';
 import { sendAgoraChatMessage } from '../../services/agoraChat';
 import { sendPushNotification } from '../../services/pushService';
 import InviteFriendsContent, { type InviteFriendItem } from './InviteFriendsContent';
@@ -26,6 +28,7 @@ export default function CinemaInviteFriends({
   onClose,
 }: CinemaInviteFriendsProps) {
   const { user } = useAuth()!;
+  const cinema = useCinema();
   const convexFriends = useQuery(api.friends.listFriends, user ? {} : 'skip');
 
   const [query, setQuery] = useState('');
@@ -64,9 +67,26 @@ export default function CinemaInviteFriends({
 
     setSendingId(friend.id);
     try {
+      // 从内存同步读取当前播放影片的片名、集数与封面海报（0 额外加载耗时，不触碰播放引擎）
+      const activePageUrl = cinema?.episodePageUrl || cinema?.mediaPageUrl || '';
+      const rawTitle = (cinema?.customTitle || getCachedWebTitle(activePageUrl) || '').trim();
+      const movieTitle = rawTitle && !/^https?:\/\//i.test(rawTitle) ? rawTitle.slice(0, 60) : '';
+      const episodeLabel = (cinema?.currentEpisodeLabel || '').trim().slice(0, 32);
+      const rawPoster = getCachedWebPoster(activePageUrl).trim();
+      const posterUrl = /^https?:\/\//i.test(rawPoster) ? rawPoster : null;
+      const inviteMetaJson =
+        movieTitle || episodeLabel
+          ? JSON.stringify({
+              ...(movieTitle ? { title: movieTitle } : {}),
+              ...(episodeLabel ? { episode: episodeLabel } : {}),
+            })
+          : null;
+
       const res = await sendAgoraChatMessage(user.id, friend.id, {
         type: 'cinema_invite',
         text: validRoomId,
+        mediaUrl: inviteMetaJson,
+        thumbnailUrl: posterUrl,
       });
       if (!res.ok) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
@@ -77,7 +97,10 @@ export default function CinemaInviteFriends({
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       await Clipboard.setStringAsync(validRoomId).catch(() => {});
 
-      void sendPushNotification(friend.id, '', '邀请你加入同步放映室，快来！', {
+      const pushBody = movieTitle
+        ? `邀请你一起看《${movieTitle}》${episodeLabel ? ` ${episodeLabel}` : ''}，快来！`
+        : '邀请你加入同步放映室，快来！';
+      void sendPushNotification(friend.id, '', pushBody, {
         type: 'chat',
         roomId: validRoomId,
         targetId: user.id,
@@ -99,7 +122,7 @@ export default function CinemaInviteFriends({
     } finally {
       setSendingId((curr) => (curr === friend.id ? null : curr));
     }
-  }, [user?.id, roomId, fullscreen, onClose]);
+  }, [user?.id, roomId, fullscreen, onClose, cinema]);
 
   return (
     <InviteFriendsContent

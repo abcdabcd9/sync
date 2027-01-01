@@ -3,7 +3,7 @@ import type { LocalChatMessage } from '../hooks/chat/useChatMessages';
 import type { ChatActionMessage } from './ChatContextMenu';
 import type { ChatInputHandle } from './ChatInputBar';
 import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { DeviceEventEmitter, View, Text, StyleSheet, FlatList, Keyboard, Modal, Alert, Platform, Pressable } from 'react-native';
+import { View, Text, StyleSheet, FlatList, Keyboard, Modal, Alert, Platform, Pressable } from 'react-native';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -374,22 +374,6 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     },
     [router],
   );
-
-  // 断网重连后静默自动补发本会话中处于 failed 状态的离线消息（微信离线排队体验）
-  useEffect(() => {
-    const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
-      const pendingFailed = messagesRef.current
-        .filter((m) => m.isMe && m.status === 'failed' && !m.resendBlocked)
-        .reverse();
-      if (pendingFailed.length === 0) return;
-      void (async () => {
-        for (const m of pendingFailed) {
-          await handleResendMessage(m);
-        }
-      })();
-    });
-    return () => sub.remove();
-  }, [messagesRef, handleResendMessage]);
 
   const handleNudge = useCallback(() => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);

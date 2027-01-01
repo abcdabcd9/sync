@@ -144,6 +144,7 @@ export default React.memo(function MessageBubble({
   const mediaKind = msgType === 'audio' ? 'audio' : msgType === 'video' ? 'video' : 'image';
   const [sandboxUri, setSandboxUri] = useState(() => getMemoryLocalMedia(item.id, mediaKind));
   const [sandboxThumbUri, setSandboxThumbUri] = useState(() => getMemoryLocalMedia(item.id, 'thumb'));
+  const [invitePosterFailed, setInvitePosterFailed] = useState(false);
 
   useEffect(() => {
     if (!needsMedia || !item.id) return;
@@ -441,6 +442,28 @@ export default React.memo(function MessageBubble({
   }
 
   if (msgType === 'cinema_invite') {
+    let inviteMovieTitle = '';
+    let inviteEpisode = '';
+    if (typeof item.mediaUrl === 'string' && item.mediaUrl.trim().startsWith('{')) {
+      try {
+        const parsed = JSON.parse(item.mediaUrl) as { title?: unknown; episode?: unknown };
+        if (typeof parsed?.title === 'string') inviteMovieTitle = parsed.title.trim();
+        if (typeof parsed?.episode === 'string') inviteEpisode = parsed.episode.trim();
+      } catch {}
+    }
+    const invitePosterUri =
+      !invitePosterFailed &&
+      typeof item.thumbnailUrl === 'string' &&
+      /^https?:\/\//i.test(item.thumbnailUrl.trim())
+        ? item.thumbnailUrl.trim()
+        : null;
+    const inviteCardTitle = inviteMovieTitle || '一起看电影';
+    const inviteCardSubtitle = isCinemaEnded
+      ? '本次同步放映已结束'
+      : inviteEpisode
+        ? `${inviteEpisode} · 邀请你同步观影`
+        : '邀请你同步观影';
+
     return (
       <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther]}>
         {isMe && isFailed && (
@@ -454,20 +477,53 @@ export default React.memo(function MessageBubble({
             accessibilityRole="button"
             accessibilityLabel="发送失败，点击重发"
           >
-            <Ionicons name="alert-circle" size={18} color={chatTheme.danger} />
+            <Ionicons name="alert-circle" size={20} color="#FF3B30" />
           </TouchableOpacity>
         )}
         <View style={[styles.inviteCard, { backgroundColor: chatTheme.cardBg }]}>
           <View style={styles.inviteHeader}>
-            <View style={[styles.inviteIconBox, { backgroundColor: isCinemaEnded ? chatTheme.divider : chatTheme.accentSoft }]}>
-              <SemanticIcon name="cinema" size={24} color={isCinemaEnded ? chatTheme.mutedText : chatTheme.accent} />
+            <View
+              style={[
+                styles.inviteIconBox,
+                invitePosterUri && styles.invitePosterBox,
+                { backgroundColor: isCinemaEnded ? chatTheme.divider : chatTheme.accentSoft },
+              ]}
+            >
+              {invitePosterUri ? (
+                <>
+                  <Image
+                    source={{ uri: invitePosterUri }}
+                    style={StyleSheet.absoluteFill}
+                    contentFit="cover"
+                    cachePolicy="memory-disk"
+                    transition={0}
+                    onError={() => setInvitePosterFailed(true)}
+                  />
+                  {isCinemaEnded ? (
+                    <View
+                      style={[
+                        StyleSheet.absoluteFill,
+                        { backgroundColor: 'rgba(0,0,0,0.45)' },
+                      ]}
+                    />
+                  ) : null}
+                </>
+              ) : (
+                <SemanticIcon name="cinema" size={24} color={isCinemaEnded ? chatTheme.mutedText : chatTheme.accent} />
+              )}
             </View>
             <View style={styles.inviteMeta}>
-              <Text style={[styles.inviteTitle, { color: isCinemaEnded ? chatTheme.mutedText : chatTheme.primaryText }]}>
-                一起看电影
+              <Text
+                numberOfLines={2}
+                style={[styles.inviteTitle, { color: isCinemaEnded ? chatTheme.mutedText : chatTheme.primaryText }]}
+              >
+                {inviteCardTitle}
               </Text>
-              <Text style={[styles.inviteSub, { color: chatTheme.secondaryText }]}>
-                {isCinemaEnded ? '本次同步放映已结束' : '邀请你同步观影'}
+              <Text
+                numberOfLines={1}
+                style={[styles.inviteSub, { color: chatTheme.secondaryText }]}
+              >
+                {inviteCardSubtitle}
               </Text>
             </View>
           </View>
@@ -555,7 +611,7 @@ export default React.memo(function MessageBubble({
           accessibilityRole="button"
           accessibilityLabel="发送失败，点击重发"
         >
-          <Ionicons name="alert-circle" size={18} color="#FF3B30" />
+          <Ionicons name="alert-circle" size={20} color="#FF3B30" />
         </TouchableOpacity>
       ) : isMe ? (
         <Text
@@ -724,7 +780,8 @@ const styles = StyleSheet.create({
   actionMessageContainer: { alignItems: 'center', marginVertical: 12 }, actionMessageText: { fontSize: 12, color: '#888888', backgroundColor: 'rgba(150,150,150,0.15)', paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12, overflow: 'hidden', fontWeight: '500' },
   inviteCard: { width: 268, padding: 16, borderRadius: 22, shadowColor: '#000', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.08, shadowRadius: 16 },
   inviteHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 14 },
-  inviteIconBox: { width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  inviteIconBox: { width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+  invitePosterBox: { width: 48, height: 64, borderRadius: 10 },
   inviteMeta: { flex: 1, gap: 3 },
   inviteTitle: { fontSize: 16, fontWeight: '600', lineHeight: 21 },
   inviteSub: { fontSize: 12, lineHeight: 16 },

@@ -580,24 +580,42 @@ export async function sendAgoraChatMessage(
   targetConvexUserId: string,
   payload: SendAgoraPayload,
 ): Promise<{ ok: boolean; msgId?: string; error?: string }> {
-  const ready = await ensureAgoraChatConnected(selfConvexUserId);
+  // 断网快速失败：若 Convex WebSocket 未连通且原生 Agora 未在线，绝不让 Convex 客户端悄悄排队挂起，
+  // 立刻返回失败，让聊天气泡立刻亮起红色感叹号，待恢复网络后由用户手动点击重发（微信标准体验）
+  const isConvexOnline = Boolean(convexClient?.connectionState().isWebSocketConnected);
+  const mod = loadAgoraChatModule();
+  if (!isConvexOnline && (!mod || !agoraNativeConnected)) {
+    return { ok: false, error: '当前处于离线状态' };
+  }
+
+  const ready = await Promise.race([
+    ensureAgoraChatConnected(selfConvexUserId),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 6000)),
+  ]);
   if (!ready || !convexClient) {
     return { ok: false, error: 'IM 通道未连接' };
   }
 
-  const mod = loadAgoraChatModule();
   const mirrorToConvex = async (clientMsgId: string): Promise<{ ok: boolean; msgId?: string; error?: string }> => {
+    if (!convexClient?.connectionState().isWebSocketConnected) {
+      return { ok: false, error: '当前处于离线状态' };
+    }
     try {
-      const res = await convexClient!.mutation(api.chat.sendMessage, {
-        targetUserId: targetConvexUserId as Id<'users'>,
-        clientMsgId,
-        type: payload.type,
-        subtype: payload.subtype ? String(payload.subtype) : undefined,
-        text: payload.text ?? undefined,
-        mediaUrl: payload.mediaUrl ?? undefined,
-        thumbnailUrl: payload.thumbnailUrl ?? undefined,
-        duration: typeof payload.duration === 'number' ? payload.duration : undefined,
-      });
+      const res = await Promise.race([
+        convexClient.mutation(api.chat.sendMessage, {
+          targetUserId: targetConvexUserId as Id<'users'>,
+          clientMsgId,
+          type: payload.type,
+          subtype: payload.subtype ? String(payload.subtype) : undefined,
+          text: payload.text ?? undefined,
+          mediaUrl: payload.mediaUrl ?? undefined,
+          thumbnailUrl: payload.thumbnailUrl ?? undefined,
+          duration: typeof payload.duration === 'number' ? payload.duration : undefined,
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('SEND_TIMEOUT')), 8000),
+        ),
+      ]);
       return { ok: true, msgId: res.msgId || clientMsgId };
     } catch (err) {
       return {
@@ -645,17 +663,29 @@ export async function sendAgoraChatMessage(
   }
 
   const agoraRes = await new Promise<{ ok: boolean; msgId?: string; error?: string }>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve({ ok: false, error: '发送超时' });
+    }, 8000);
+    const done = (result: { ok: boolean; msgId?: string; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
     mod.ChatClient.getInstance()
       .chatManager.sendMessage(msg, {
         onSuccess(sentMsg) {
-          resolve({ ok: true, msgId: sentMsg.msgId });
+          done({ ok: true, msgId: sentMsg.msgId });
         },
         onError(_localMsgId, error) {
-          resolve({ ok: false, error: error.description || String(error.code) });
+          done({ ok: false, error: error.description || String(error.code) });
         },
       })
       .catch((err) => {
-        resolve({ ok: false, error: (err as { message?: string } | null)?.message ?? String(err) });
+        done({ ok: false, error: (err as { message?: string } | null)?.message ?? String(err) });
       });
   });
 
