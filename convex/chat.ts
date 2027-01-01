@@ -522,6 +522,7 @@ export const listRecentActivity = query({
     );
 
     return {
+      ownerId: String(me),
       unreadCount,
       incoming: visibleRecv.map((r) => {
         const sInfo = senderInfoMap.get(String(r.senderId));

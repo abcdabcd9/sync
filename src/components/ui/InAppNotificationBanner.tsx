@@ -154,11 +154,12 @@ export default function InAppNotificationBanner() {
   );
 
   useEffect(() => {
+    // 切换账号或登出时立刻清空上一个账号残留的顶部横幅
+    clearAutoTimer();
+    currentRef.current = null;
+    const clearTimer = setTimeout(() => setCurrent(null), 0);
     if (!user?.id) {
-      clearAutoTimer();
-      currentRef.current = null;
-      const t = setTimeout(() => setCurrent(null), 0);
-      return () => clearTimeout(t);
+      return () => clearTimeout(clearTimer);
     }
     const unsub = subscribeInAppNotifications((evt) => {
       if (evt.kind === 'show') {
@@ -172,6 +173,7 @@ export default function InAppNotificationBanner() {
       }
     });
     return () => {
+      clearTimeout(clearTimer);
       clearAutoTimer();
       unsub();
     };
@@ -220,11 +222,12 @@ export default function InAppNotificationBanner() {
       }
     };
 
-    // 若该消息属于本机其他已登录账号，点击横幅后自动免密无缝切过去再进入会话
+    // 若该消息属于本机其他已登录账号，点击横幅后自动免密无缝切过去、清理旧账号栈再进入会话
     if (item.recipientId && user?.id && item.recipientId !== user.id) {
-      void switchAccount(item.recipientId).then((res) => {
+      void switchAccount(item.recipientId, { waitForOnlineMs: 3000 }).then((res) => {
         if (res.ok) {
-          navigateTarget();
+          if (router.canDismiss()) router.dismissAll();
+          setTimeout(() => navigateTarget(), 60);
         } else {
           router.push('/settings/accounts');
         }
@@ -238,7 +241,7 @@ export default function InAppNotificationBanner() {
   if (!user || !current) return null;
 
   const isOtherAccount = Boolean(current.recipientId && current.recipientId !== user.id);
-  const showRecipientBadge = Boolean(current.recipientName && (isOtherAccount || current.recipientId));
+  const showRecipientBadge = Boolean(current.recipientName);
 
   const badgeIcon: keyof typeof Ionicons.glyphMap =
     current.type === 'friend_request'

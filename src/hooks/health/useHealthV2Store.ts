@@ -174,9 +174,12 @@ export function getLocalDateKey(now: Date = new Date()): string {
 }
 
 function rolloverIfNewDay(data: HealthV2StoreData, todayKey: string): { data: HealthV2StoreData; rolled: boolean } {
-  if (!data.lastActiveDate || data.lastActiveDate === todayKey) {
-    if (data.lastActiveDate === todayKey) return { data, rolled: false };
+  if (!data.lastActiveDate) {
     return { data: { ...data, lastActiveDate: todayKey }, rolled: true };
+  }
+  // 方向安全：仅当 lastActiveDate < todayKey（正常向前跨日）才归零，系统时钟回拨绝不误删当天记录
+  if (data.lastActiveDate >= todayKey) {
+    return { data, rolled: false };
   }
   return {
     rolled: true,
@@ -305,9 +308,9 @@ function notifyV2Bucket(b: V2StoreBucket) {
 }
 
 /** 由 AuthProvider 在 useLayoutEffect 中同步推进，严格隔离跨账号云端写入 */
-export function setHealthV2Owner(ownerId: string | null): void {
+export function setHealthV2Owner(ownerId: string | null, forceBump: boolean = false): void {
   const next = ownerId ?? null;
-  if (next === activeV2OwnerId) return;
+  if (next === activeV2OwnerId && !forceBump) return;
   // 切号前取消旧账号尚未触发的延迟上传定时器，绝不把旧账号数据写进新账号云端
   for (const b of v2Buckets.values()) {
     if (b.syncTimer) {
@@ -319,24 +322,43 @@ export function setHealthV2Owner(ownerId: string | null): void {
   v2AuthEpoch += 1;
 }
 
-/** 登出前主动把当前账号待同步的健康 V2 数据刷上云端（此时 Convex 仍处于旧账号会话） */
+/** 从磁盘检查并补传未加载进内存桶的 dirty 快照（冷启动未进入健康页、或跨日补传前一天记录） */
+async function flushDiskDirtyIfNeeded(ownerId: string): Promise<void> {
+  if (!ownerId || ownerId !== activeV2OwnerId || !isV2Online()) return;
+  const storageKey = `@health_v2_store_${ownerId}`;
+  const bucket = getV2Bucket(storageKey);
+  if (bucket.pendingSnapshot || bucket.dirty) {
+    if (!bucket.pendingSnapshot) {
+      bucket.pendingSnapshot = bucket.data;
+      bucket.pendingUserId = ownerId;
+    }
+    await flushV2BucketToCloud(storageKey);
+    return;
+  }
+  try {
+    const [dirtyFlag, raw] = await Promise.all([
+      AsyncStorage.getItem(dirtyKeyFor(storageKey)),
+      AsyncStorage.getItem(storageKey),
+    ]);
+    if (dirtyFlag !== '1' || !raw || ownerId !== activeV2OwnerId) return;
+    const rawSnapshot = hydrateHealthV2(JSON.parse(raw) as Partial<HealthV2StoreData>);
+    bucket.dirty = true;
+    bucket.pendingSnapshot = rawSnapshot;
+    bucket.pendingUserId = ownerId;
+    await flushV2BucketToCloud(storageKey);
+  } catch {}
+}
+
+/** 登出/切号前主动把当前账号待同步的健康 V2 数据刷上云端（此时 Convex 仍处于旧账号会话） */
 export async function flushHealthV2ForSignOut(ownerId: string | null): Promise<void> {
   if (!ownerId || ownerId !== activeV2OwnerId) return;
-  const storageKey = `@health_v2_store_${ownerId}`;
-  await flushV2BucketToCloud(storageKey);
+  await flushDiskDirtyIfNeeded(ownerId);
 }
 
 /** 网络重连 / App 切回前台或后台时重试当前账号未落云的健康 V2 快照 */
 export function retryHealthV2PendingSync(): void {
   if (!activeV2OwnerId) return;
-  const storageKey = `@health_v2_store_${activeV2OwnerId}`;
-  const bucket = v2Buckets.get(storageKey);
-  if (!bucket || (!bucket.pendingSnapshot && !bucket.dirty)) return;
-  if (!bucket.pendingSnapshot && bucket.dirty) {
-    bucket.pendingSnapshot = bucket.data;
-    bucket.pendingUserId = activeV2OwnerId;
-  }
-  void flushV2BucketToCloud(storageKey);
+  void flushDiskDirtyIfNeeded(activeV2OwnerId);
 }
 
 async function flushV2BucketToCloud(storageKey: string): Promise<void> {
@@ -400,9 +422,12 @@ async function flushV2BucketToCloud(storageKey: string): Promise<void> {
           sleepGoalHours: snapshot.sleepGoalHours,
           latestWeightKg: snapshot.weightKg,
           latestHeightCm: snapshot.heightCm,
-          habitsJson: JSON.stringify(snapshot.habits),
+          // 计划模板剥离当日打卡态，防止次日同步云端计划时把昨天的已完成状态复活
+          habitsJson: JSON.stringify(snapshot.habits.map((h) => ({ ...h, done: false }))),
           medsEnabled: snapshot.medsEnabled,
-          medPlansJson: JSON.stringify(snapshot.medPlans),
+          medPlansJson: JSON.stringify(
+            snapshot.medPlans.map((m) => ({ ...m, taken: false, status: 'pending' as const })),
+          ),
           cycleEnabled: snapshot.cycleEnabled,
           cycleDaysInMonth: snapshot.cycleDaysInMonth,
           dietMealsEnabledJson: JSON.stringify(snapshot.dietMealsEnabled),
@@ -451,7 +476,7 @@ export function useHealthV2Store(userId: string | null | undefined) {
     };
   }, [storageKey, userId]);
 
-  const loadForKey = useCallback(async (targetKey: string): Promise<{ data: HealthV2StoreData; wasDirty: boolean }> => {
+  const loadForKey = useCallback(async (targetKey: string): Promise<{ data: HealthV2StoreData; wasDirty: boolean; dirtySnapshot?: HealthV2StoreData }> => {
     const todayKey = getLocalDateKey();
     try {
       const [raw, dirtyFlag] = await Promise.all([
@@ -467,7 +492,8 @@ export function useHealthV2Store(userId: string | null | undefined) {
       if (rolled) {
         AsyncStorage.setItem(targetKey, JSON.stringify(resolved)).catch(() => {});
       }
-      return { data: resolved, wasDirty };
+      // 若跨日前有未上云的 dirty 数据，保留原始未归零快照供先补传昨天，再使用今日新状态
+      return { data: resolved, wasDirty, dirtySnapshot: wasDirty && rolled ? hydrated : undefined };
     } catch {
       return { data: { ...DEFAULT_HEALTH_V2_STORE, lastActiveDate: todayKey }, wasDirty: false };
     }
@@ -513,9 +539,14 @@ export function useHealthV2Store(userId: string | null | undefined) {
             sleepGoalHours: p.sleepGoalHours,
             weightKg: p.latestWeightKg ?? next.weightKg,
             heightCm: p.latestHeightCm ?? next.heightCm,
-            habits: Array.isArray(parsedHabits) ? parsedHabits : next.habits,
+            // 从云端计划恢复习惯与用药时先清零当日打卡态，再由下方 res.record 精确叠加今日已完成项
+            habits: Array.isArray(parsedHabits)
+              ? parsedHabits.map((h) => ({ ...h, done: false }))
+              : next.habits,
             medsEnabled: p.medsEnabled,
-            medPlans: Array.isArray(parsedMeds) ? parsedMeds : next.medPlans,
+            medPlans: Array.isArray(parsedMeds)
+              ? parsedMeds.map((m) => ({ ...m, taken: false, status: 'pending' as const }))
+              : next.medPlans,
             cycleEnabled: p.cycleEnabled,
             cycleDaysInMonth: Array.isArray(p.cycleDaysInMonth) ? p.cycleDaysInMonth : next.cycleDaysInMonth,
             dietMealsEnabled: parsedDietEnabled,
@@ -586,7 +617,10 @@ export function useHealthV2Store(userId: string | null | undefined) {
   );
 
   const applyHydratedDisk = useCallback(
-    (targetKey: string, loaded: { data: HealthV2StoreData; wasDirty: boolean }) => {
+    (
+      targetKey: string,
+      loaded: { data: HealthV2StoreData; wasDirty: boolean; dirtySnapshot?: HealthV2StoreData },
+    ) => {
       const bucket = getV2Bucket(targetKey);
       const todayKey = getLocalDateKey();
       let merged = loaded.data;
@@ -602,7 +636,8 @@ export function useHealthV2Store(userId: string | null | undefined) {
       bucket.loaded = true;
       if (hadPendingOps || loaded.wasDirty) {
         bucket.dirty = true;
-        bucket.pendingSnapshot = merged;
+        // 若跨日恢复且今日无新操作，优先补传昨日未上云快照
+        bucket.pendingSnapshot = !hadPendingOps && loaded.dirtySnapshot ? loaded.dirtySnapshot : merged;
         bucket.pendingUserId = userId ?? null;
         AsyncStorage.setItem(targetKey, JSON.stringify(merged)).catch(() => {});
         AsyncStorage.setItem(dirtyKeyFor(targetKey), '1').catch(() => {});
@@ -618,6 +653,18 @@ export function useHealthV2Store(userId: string | null | undefined) {
     [userId],
   );
 
+  const ensureLoadedRollover = useCallback((targetKey: string) => {
+    const bucket = getV2Bucket(targetKey);
+    if (!bucket.loaded) return;
+    const todayKey = getLocalDateKey();
+    const { data: rolledData, rolled } = rolloverIfNewDay(bucket.data, todayKey);
+    if (rolled) {
+      bucket.data = rolledData;
+      AsyncStorage.setItem(targetKey, JSON.stringify(rolledData)).catch(() => {});
+      notifyV2Bucket(bucket);
+    }
+  }, []);
+
   const reload = useCallback(async () => {
     const targetKey = storageKey;
     const bucket = getV2Bucket(targetKey);
@@ -625,11 +672,13 @@ export function useHealthV2Store(userId: string | null | undefined) {
     if (!bucket.loaded) {
       const loaded = await loadForKey(targetKey);
       dirtyRestored = applyHydratedDisk(targetKey, loaded);
+    } else {
+      ensureLoadedRollover(targetKey);
     }
     if (!dirtyRestored) {
       void hydrateFromConvex(targetKey, userId);
     }
-  }, [storageKey, loadForKey, applyHydratedDisk, hydrateFromConvex, userId]);
+  }, [storageKey, loadForKey, applyHydratedDisk, ensureLoadedRollover, hydrateFromConvex, userId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -643,6 +692,7 @@ export function useHealthV2Store(userId: string | null | undefined) {
           dirtyRestored = applyHydratedDisk(targetKey, loaded);
         }
       } else {
+        ensureLoadedRollover(targetKey);
         queueMicrotask(() => notifyV2Bucket(bucket));
       }
       if (!cancelled && !dirtyRestored) {
@@ -652,12 +702,13 @@ export function useHealthV2Store(userId: string | null | undefined) {
     return () => {
       cancelled = true;
     };
-  }, [storageKey, loadForKey, applyHydratedDisk, hydrateFromConvex, userId]);
+  }, [storageKey, loadForKey, applyHydratedDisk, ensureLoadedRollover, hydrateFromConvex, userId]);
 
   useFocusEffect(
     useCallback(() => {
+      ensureLoadedRollover(storageKey);
       void hydrateFromConvex(storageKey, userId);
-    }, [storageKey, hydrateFromConvex, userId]),
+    }, [storageKey, ensureLoadedRollover, hydrateFromConvex, userId]),
   );
 
   const updateData = useCallback(

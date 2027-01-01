@@ -58,6 +58,7 @@ export default function AccountsSettingsScreen() {
   );
 
   const [switchingId, setSwitchingId] = useState<string | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
   const [vaultStatus, setVaultStatus] = useState<Record<string, boolean>>({});
   const [mountedAt] = useState(() => Date.now());
 
@@ -84,7 +85,7 @@ export default function AccountsSettingsScreen() {
   }, [accounts]);
 
   const handleSwitch = async (account: KnownAccount) => {
-    if (switchingId) return;
+    if (switchingId || removingId) return;
     if (account.id === user?.id) {
       haptic.light();
       return;
@@ -96,6 +97,7 @@ export default function AccountsSettingsScreen() {
       const res = await switchAccount(account.id);
       if (res.ok) {
         haptic.success();
+        if (router.canDismiss()) router.dismissAll();
         router.replace('/(tabs)');
         return;
       }
@@ -135,6 +137,7 @@ export default function AccountsSettingsScreen() {
   };
 
   const handleForget = (account: KnownAccount) => {
+    if (switchingId || removingId) return;
     haptic.warning();
     Alert.alert(
       '从本机移除',
@@ -145,11 +148,16 @@ export default function AccountsSettingsScreen() {
           text: '移除',
           style: 'destructive',
           onPress: async () => {
-            pauseSecondaryWatcher(account.id);
-            clearRemotePushBoundForUser(account.id);
-            await revokeAndRemoveAccountSession(account.id, convexDeploymentUrl);
-            await forgetAccount(account.id);
-            haptic.success();
+            setRemovingId(account.id);
+            try {
+              pauseSecondaryWatcher(account.id);
+              clearRemotePushBoundForUser(account.id);
+              await forgetAccount(account.id);
+              await revokeAndRemoveAccountSession(account.id, convexDeploymentUrl);
+              haptic.success();
+            } finally {
+              setRemovingId(null);
+            }
           },
         },
       ],
@@ -222,7 +230,7 @@ export default function AccountsSettingsScreen() {
                     onPress={() => {
                       void handleSwitch(account);
                     }}
-                    disabled={switchingId !== null}
+                    disabled={switchingId !== null || removingId !== null}
                     accessibilityRole="button"
                     accessibilityLabel={`切换到 ${displayNameOf(account)}`}
                   >
@@ -302,7 +310,7 @@ export default function AccountsSettingsScreen() {
                     <Pressable
                       style={({ pressed }) => [styles.removeBtn, pressed && styles.pressed]}
                       onPress={() => handleForget(account)}
-                      disabled={switchingId !== null}
+                      disabled={switchingId !== null || removingId !== null}
                       accessibilityRole="button"
                       accessibilityLabel={`从本机移除 ${displayNameOf(account)}`}
                     >

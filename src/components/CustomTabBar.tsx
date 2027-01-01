@@ -45,7 +45,7 @@ export default function CustomTabBar({
   const [slideAnim] = useState(() => new Animated.Value(0));
   const { user } = useAuth()!; // The tabs mount inside AuthProvider.
   const router = useRouter(); // 👈 初始化 router
-  const { ownerKey } = useOwnerKey();
+  const { ownerKey, isOwnerKeyCurrent } = useOwnerKey();
   const cinemaHomeBlurTarget = useContext(CinemaHomeBlurContext);
   const { width, height } = useWindowDimensions();
   const compact = getDeviceLayout(width, height) === 'compact';
@@ -82,12 +82,20 @@ export default function CustomTabBar({
     const wasChat = prevIsChatTabRef.current;
     prevIsChatTabRef.current = isChatTab;
     if (wasChat && !isChatTab && user?.id) {
+      let cancelled = false;
       const uid = user.id;
+      const ownerSnap = ownerKey;
       void getTotalAgoraUnreadCount(uid).then((count) => {
-        setUnread({ ownerKey, count });
+        if (!cancelled && isOwnerKeyCurrent(ownerSnap)) {
+          setUnread({ ownerKey: ownerSnap, count });
+        }
       });
+      return () => {
+        cancelled = true;
+      };
     }
-  }, [isChatTab, user?.id, ownerKey]);
+    return undefined;
+  }, [isChatTab, user?.id, ownerKey, isOwnerKeyCurrent]);
 
   // 🍎 全局雷达：通过 Agora Chat 自动获取未读总数并实时监听新消息
   useEffect(() => {

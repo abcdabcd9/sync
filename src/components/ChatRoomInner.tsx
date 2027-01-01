@@ -296,6 +296,10 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     progress: number;
     currentTime: number;
   } | null>(null);
+  const [callState, setCallState] = useState<{ visible: boolean; kind: CallKind }>({
+    visible: false,
+    kind: 'audio',
+  });
   const [bottomInputInset, setBottomInputInset] = useState(() => (insets.bottom > 0 ? insets.bottom + 70 : 78));
 
   const globalAudioPlayer = useAudioPlayer(null);
@@ -306,6 +310,26 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   useEffect(() => () => {
     try { globalAudioPlayer?.pause(); globalAudioPlayer?.replace(null); } catch {}
   }, [globalAudioPlayer]);
+
+  // 切号或切换聊天对象时立刻收起弹窗/预览并停播语音，杜绝旧会话 UI 残留
+  const prevRoomSessionRef = useRef(`${currentOwnerKey}::${targetId}`);
+  useEffect(() => {
+    const nextKey = `${currentOwnerKey}::${targetId}`;
+    if (prevRoomSessionRef.current === nextKey) return;
+    prevRoomSessionRef.current = nextKey;
+    audioPlaySeqRef.current += 1;
+    try { globalAudioPlayer?.pause(); } catch {}
+    queueMicrotask(() => {
+      setPlayingAudioId(null);
+      setAudioPlayback(null);
+      setActionMessage(null);
+      setMoreMenuVisible(false);
+      setConfirmDialog(null);
+      setMediaPickerVisible(false);
+      setPreviewState({ visible: false, index: 0, mediaList: [] });
+      setCallState((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+    });
+  }, [currentOwnerKey, targetId, globalAudioPlayer]);
 
   // 跳转到聊天设置、联系人详情、搜索、收藏或影院时自动停播正在播放的语音条
   useFocusEffect(
@@ -453,7 +477,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
             : msg.type === 'video'
               ? '[视频]'
               : msg.type === 'audio'
-                ? '[语音消息]'
+                ? '[语音]'
                 : msg.text || '发来一条新消息';
       void sendPushNotification(targetId, '', pushBody, { type: 'chat', targetId: user.id });
     } catch (e) {
@@ -476,13 +500,23 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const pendingPartnerMsgIdRef = useRef<string | null>(null);
   const handleAcceptPartner = useCallback(async (msg: LocalChatMessage) => {
     if (!user?.id || !targetId || !convexClient) return;
+    if (!convexClient.connectionState().isWebSocketConnected) {
+      Alert.alert('当前处于离线状态', '接受搭子邀请需要联网确认，请恢复网络后重试。');
+      return;
+    }
     if (pendingPartnerMsgIdRef.current === msg.id) return;
     pendingPartnerMsgIdRef.current = msg.id;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      await convexClient.mutation(api.friends.bindPartner, {
-        partnerId: targetId as Id<'users'>,
-      });
+      await Promise.race([
+        convexClient.mutation(api.friends.bindPartner, {
+          partnerId: targetId as Id<'users'>,
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('BIND_TIMEOUT')), 8000);
+        }),
+      ]);
       patchMessage(msg.id, { subtype: 'SYNC_PARTNER_ACCEPTED' });
       void convexClient
         .mutation(api.chat.updatePartnerInviteSubtype, {
@@ -503,8 +537,13 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       await refreshPartner(targetId);
     } catch (err) {
       const em = (err as { data?: { message?: string } } | null)?.data?.message;
-      Alert.alert('绑定失败', em || '请检查网络后重试');
+      const raw = String((err as { message?: unknown } | null)?.message ?? '');
+      Alert.alert(
+        '绑定失败',
+        raw === 'BIND_TIMEOUT' ? '网络响应超时，请稍后重试' : em || '请检查网络后重试',
+      );
     } finally {
+      if (timer) clearTimeout(timer);
       if (pendingPartnerMsgIdRef.current === msg.id) {
         pendingPartnerMsgIdRef.current = null;
       }
@@ -795,11 +834,6 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     }
   }, [confirmDialog, revokeMessage, deleteMessage, showChatToast]);
 
-  const [callState, setCallState] = useState<{ visible: boolean; kind: CallKind }>({
-    visible: false,
-    kind: 'audio',
-  });
-
   const handleStartCall = useCallback((type: 'audio' | 'video') => {
     Keyboard.dismiss();
     audioPlaySeqRef.current += 1;
@@ -1019,6 +1053,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       {/* 输入栏常驻于骨架层外，进房第 0 帧即刻渲染，永不闪空或因首帧加载消失 */}
       <ChatInputBar
         ref={chatInputRef}
+        sessionKey={`${currentOwnerKey}::${targetId}`}
         palette={palette}
         isChatLoaded={!isOwnerMismatch}
         onSendText={handleSendText}

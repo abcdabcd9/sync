@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -139,43 +139,53 @@ export default function HealthGoalAndManageModals({
   const [sgMyTarget, setSgMyTarget] = useState('2,000 mL');
   const [sgSharedReminder, setSgSharedReminder] = useState(true);
 
+  const latestPropsRef = useRef({ maxWater, v2, selectedHabit, selectedMedPlan });
+  useEffect(() => {
+    latestPropsRef.current = { maxWater, v2, selectedHabit, selectedMedPlan };
+  });
+
+  const selectedHabitId = selectedHabit?.id ?? null;
+  const selectedMedPlanId = selectedMedPlan?.id ?? null;
+
   useEffect(() => {
     if (!modal) return;
     const now = new Date();
     const todayDateLabel = `${now.getMonth() + 1}月${now.getDate()}日`;
     const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     const timer = setTimeout(() => {
-      if (modal === 'waterGoal') setWaterGoalStr(String(maxWater));
-      if (modal === 'sleepGoal') setSleepGoalStr(String(v2.sleepGoalHours));
+      const { maxWater: curMaxWater, v2: curV2, selectedHabit: curHabit, selectedMedPlan: curMed } =
+        latestPropsRef.current;
+      if (modal === 'waterGoal') setWaterGoalStr(String(curMaxWater));
+      if (modal === 'sleepGoal') setSleepGoalStr(String(curV2.sleepGoalHours));
       if (modal === 'activityGoal') {
-        setStepGoalStr(String(v2.stepGoal));
-        setDistGoalStr(String(v2.distanceGoalKm));
-        setMinGoalStr(String(v2.activeMinutesGoal));
+        setStepGoalStr(String(curV2.stepGoal));
+        setDistGoalStr(String(curV2.distanceGoalKm));
+        setMinGoalStr(String(curV2.activeMinutesGoal));
       }
       if (modal === 'dietGoal') {
-        setMealsEnabled(v2.dietMealsEnabled);
-        setNutrition(v2.dietNutritionGoals);
+        setMealsEnabled(curV2.dietMealsEnabled);
+        setNutrition(curV2.dietNutritionGoals);
       }
       if (modal === 'editBody') {
-        setHeightStr(v2.heightCm);
-        setWeightStr(v2.weightKg);
+        setHeightStr(curV2.heightCm);
+        setWeightStr(curV2.weightKg);
       }
-      if (modal === 'editHabit' && selectedHabit) {
-        setHabitTitle(selectedHabit.title);
-        setHabitFreq(selectedHabit.frequency || '每天');
-        setHabitTargetCount(String(selectedHabit.targetCount ?? 1));
-        setHabitReminderOn(Boolean(selectedHabit.reminderEnabled));
-        setHabitReminderTime(selectedHabit.reminderTime || '20:00');
+      if (modal === 'editHabit' && curHabit) {
+        setHabitTitle(curHabit.title);
+        setHabitFreq(curHabit.frequency || '每天');
+        setHabitTargetCount(String(curHabit.targetCount ?? 1));
+        setHabitReminderOn(Boolean(curHabit.reminderEnabled));
+        setHabitReminderTime(curHabit.reminderTime || '20:00');
       }
-      if (modal === 'editMedPlan' && selectedMedPlan) {
-        setMedName(selectedMedPlan.name);
-        setMedTime(selectedMedPlan.time);
+      if (modal === 'editMedPlan' && curMed) {
+        setMedName(curMed.name);
+        setMedTime(curMed.time);
       }
-      if (modal === 'recordMedStatus' && selectedMedPlan) {
-        setMedRecordStatus(selectedMedPlan.status === 'skipped' ? 'skipped' : 'taken');
+      if (modal === 'recordMedStatus' && curMed) {
+        setMedRecordStatus(curMed.status === 'skipped' ? 'skipped' : 'taken');
         setMedRecordDate(todayDateLabel);
-        setMedRecordTime(selectedMedPlan.time || hhmm);
-        setMedRecordNote(selectedMedPlan.note || '');
+        setMedRecordTime(curMed.time || hhmm);
+        setMedRecordNote(curMed.note || '');
       }
       if (modal === 'addCycleDate') {
         setCycleType('start');
@@ -186,12 +196,12 @@ export default function HealthGoalAndManageModals({
       if (modal === 'createSharedGoal') {
         setSgTitle('每日饮水');
         setSgType('饮水');
-        setSgMyTarget(`${maxWater.toLocaleString()} mL`);
+        setSgMyTarget(`${curMaxWater.toLocaleString()} mL`);
         setSgSharedReminder(true);
       }
     }, 0);
     return () => clearTimeout(timer);
-  }, [modal, maxWater, v2, selectedHabit, selectedMedPlan]);
+  }, [modal, selectedHabitId, selectedMedPlanId]);
 
   if (!modal) return null;
 

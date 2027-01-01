@@ -9,6 +9,7 @@ import { DEVICE_DATA_PROTECTION_NOTES } from '../../constants/security';
 import { haptic } from '../../constants/haptics';
 import { useMutation } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
+import { convexClient } from '../../services/convex';
 import { clearMediaCacheForOwner } from '../../services/mediaCache';
 import { clearOutboxForUser } from '../../services/offlineOutbox';
 import { useAuth } from '../../hooks/useAuth';
@@ -170,18 +171,34 @@ export default function SecurityScreen() {
 
   // 🔒 安全审计 #9：真正的注销执行体（仅在二次确认通过后调用）
   const performAccountDeletion = async () => {
+    if (!convexClient?.connectionState().isWebSocketConnected) {
+      Alert.alert('需要联网', '注销账号需要联网同步清除云端数据，请恢复网络后重试。');
+      return;
+    }
     haptic.heavy();
     setIsDeleting(true);
 
     // 必须在 signOut 之前捕获 user.id，否则会话清除后无法定位用户级 key
     const currentUserId = user?.id ?? null;
 
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      await deleteMyAccountMutation({});
-    } catch {
-      Alert.alert('注销失败', '注销失败，请稍后重试。');
+      await Promise.race([
+        deleteMyAccountMutation({}),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('DELETE_ACCOUNT_TIMEOUT')), 15000);
+        }),
+      ]);
+    } catch (err) {
+      const msg = String((err as { message?: unknown } | null)?.message ?? '');
+      Alert.alert(
+        '注销失败',
+        msg === 'DELETE_ACCOUNT_TIMEOUT' ? '网络请求超时，请检查网络后重试。' : '注销失败，请稍后重试。',
+      );
       setIsDeleting(false);
       return;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
 
     // 🔒 P2-19：注销成功后仅清除「当前用户」的本地状态，

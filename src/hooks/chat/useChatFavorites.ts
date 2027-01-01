@@ -166,6 +166,8 @@ export function useChatFavorites(user: ChatFavoritesUser | null | undefined): Ch
     b.listeners.add(onChange);
     if (!b.loaded) {
       void hydrateFavBucket(storageKey);
+    } else {
+      queueMicrotask(onChange);
     }
     return () => {
       b.listeners.delete(onChange);

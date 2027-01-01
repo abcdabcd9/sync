@@ -325,6 +325,21 @@ export default function BrowserScreen() {
     removeMediaItem, clearSniffedMedia, triggerManualSniff,
   } = useBrowserSniffer({ onMediaFound: handleMediaFound });
 
+  // 切号/重登时彻底复位浏览器页面状态（清空旧账号嗅探片源、关闭浮窗并回到起始页）
+  const prevBrowserEpochRef = useRef(authEpoch);
+  useEffect(() => {
+    if (prevBrowserEpochRef.current === authEpoch) return;
+    prevBrowserEpochRef.current = authEpoch;
+    clearSniffedMedia();
+    injectUrl('');
+    setInputUrl('');
+    queueMicrotask(() => {
+      setMenuVisible(false);
+      setPickerVisible(false);
+      setResumeHandoff('idle');
+    });
+  }, [authEpoch, clearSniffedMedia, injectUrl, setInputUrl]);
+
   // 🔗 消费历史 / 书签页交接过来的 URL（同一实例内切换，不新建浏览器）
   //    🎬 视频观看历史（V1）：若同时存在待续播任务，则按 decideResume 分流：
   //       - Case A（直链可用）→ 直接进入影院，由影院页在播放器就绪后 seek

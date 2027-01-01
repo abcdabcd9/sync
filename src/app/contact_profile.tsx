@@ -10,6 +10,7 @@ import { useAppTheme } from '../context/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import { useHealthData } from '../hooks/useHealthData';
 import { sendAgoraChatMessage } from '../services/agoraChat';
+import { useOutboxFriendMetaOverlay } from '../services/offlineOutbox';
 import { haptic } from '../constants/haptics';
 import ChatAvatar from '../components/chat/ChatAvatar';
 import ChatSubPageFrame from '../components/chat/ChatSubPageFrame';
@@ -38,13 +39,19 @@ export default function ContactProfileScreen() {
 
   const liveProfiles = useQuery(
     api.users.getProfilesByIds,
-    id ? { ids: [id as Id<'users'>] } : 'skip',
+    user && id ? { ids: [id as Id<'users'>] } : 'skip',
   );
-  const liveFriends = useQuery(api.friends.listFriends, id ? {} : 'skip');
+  const liveFriends = useQuery(api.friends.listFriends, user && id ? {} : 'skip');
+  const metaOverlay = useOutboxFriendMetaOverlay(user?.id, id);
   const liveProfile = liveProfiles?.[0] ?? null;
   const liveFriendEntry = liveFriends?.find((f) => f.id === id) ?? null;
 
-  const liveRemark = liveFriendEntry ? (liveFriendEntry.remark || '') : (remark || '');
+  const liveRemark =
+    metaOverlay?.remark !== undefined
+      ? metaOverlay.remark
+      : liveFriendEntry
+        ? liveFriendEntry.remark || ''
+        : remark || '';
   const liveNickname = liveProfile?.nickname || liveFriendEntry?.nickname || nickname || username || '';
   const displayName = liveRemark || liveNickname || '未知用户';
   const displayId = liveProfile?.syncId || liveFriendEntry?.syncId || sync_id || username || '';

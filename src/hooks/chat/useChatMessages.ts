@@ -393,11 +393,14 @@ export function useChatMessages(
 
   const saveAndSend = useCallback(
     (newMsg: LocalChatMessage) => {
+      const ownerKeySnapshot = ownerKey;
+      if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
       const normalized: LocalChatMessage = {
         ...newMsg,
         clientKey: newMsg.clientKey || newMsg.id,
       };
       setMessages((prev) => {
+        if (!isOwnerKeyCurrent(ownerKeySnapshot)) return prev;
         const next = [normalized, ...prev.filter((m) => m.id !== normalized.id)].sort(
           (a, b) => (b.timestamp || 0) - (a.timestamp || 0),
         );
@@ -407,12 +410,15 @@ export function useChatMessages(
         return next;
       });
     },
-    [CACHE_MSG_KEY],
+    [CACHE_MSG_KEY, ownerKey, isOwnerKeyCurrent],
   );
 
   const patchMessage = useCallback(
     (id: string, patch: Partial<LocalChatMessage>) => {
+      const ownerKeySnapshot = ownerKey;
+      if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
       setMessages((prev) => {
+        if (!isOwnerKeyCurrent(ownerKeySnapshot)) return prev;
         const next = prev.map((m) =>
           m.id === id ? { ...m, ...patch, clientKey: m.clientKey || m.id } : m,
         );
@@ -422,15 +428,18 @@ export function useChatMessages(
         return next;
       });
     },
-    [CACHE_MSG_KEY],
+    [CACHE_MSG_KEY, ownerKey, isOwnerKeyCurrent],
   );
 
   const revokeMessage = useCallback(
     async (id: string): Promise<ChatMutationResult | undefined> => {
       if (!user?.id) return undefined;
+      const ownerKeySnapshot = ownerKey;
+      if (!isOwnerKeyCurrent(ownerKeySnapshot)) return undefined;
       const snap = messagesRef.current.find((m) => m.id === id) ?? null;
 
       setMessages((prev) => {
+        if (!isOwnerKeyCurrent(ownerKeySnapshot)) return prev;
         const next = prev.map((m) =>
           m.id === id
             ? {
@@ -450,9 +459,11 @@ export function useChatMessages(
       });
 
       const res = await recallAgoraMessage(id, targetId || undefined);
+      if (!isOwnerKeyCurrent(ownerKeySnapshot)) return { ok: false, error: 'OWNER_CHANGED' };
       if (!res.ok) {
         if (snap) {
           setMessages((prev) => {
+            if (!isOwnerKeyCurrent(ownerKeySnapshot)) return prev;
             const rolled = prev.map((m) => (m.id === id ? snap : m));
             AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(rolled.slice(0, CACHE_LIMIT))).catch(
               () => {},
@@ -464,12 +475,15 @@ export function useChatMessages(
       }
       return { ok: true };
     },
-    [user?.id, targetId, CACHE_MSG_KEY],
+    [user?.id, targetId, CACHE_MSG_KEY, ownerKey, isOwnerKeyCurrent],
   );
 
   const deleteMessage = useCallback(
     async (id: string): Promise<void> => {
+      const ownerKeySnapshot = ownerKey;
+      if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
       setMessages((prev) => {
+        if (!isOwnerKeyCurrent(ownerKeySnapshot)) return prev;
         const next = prev.filter((m) => m.id !== id);
         AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(next.slice(0, CACHE_LIMIT))).catch(
           () => {},
@@ -479,6 +493,7 @@ export function useChatMessages(
 
       try {
         const raw = await AsyncStorage.getItem(CACHE_DEL_KEY);
+        if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
         const deletedIds: string[] = raw ? JSON.parse(raw) : [];
         if (!deletedIds.includes(id)) {
           deletedIds.push(id);
@@ -486,11 +501,11 @@ export function useChatMessages(
         }
       } catch {}
 
-      if (targetId) {
+      if (targetId && isOwnerKeyCurrent(ownerKeySnapshot)) {
         await deleteAgoraSingleMessage(targetId, id, user?.id);
       }
     },
-    [CACHE_MSG_KEY, CACHE_DEL_KEY, targetId, user?.id],
+    [CACHE_MSG_KEY, CACHE_DEL_KEY, targetId, user?.id, ownerKey, isOwnerKeyCurrent],
   );
 
   const loadMoreMessages = useCallback(async (): Promise<void> => {

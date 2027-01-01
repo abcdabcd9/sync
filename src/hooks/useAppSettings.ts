@@ -5,7 +5,16 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { AppSettings, SettingsKey, UseAppSettingsResult } from '../types/settings';
 
 const STORAGE_KEY = '@app_settings';
+const USER_STORAGE_KEY_PREFIX = '@app_settings_user_';
 const VIBRATE_EXTRA_KEY = '@app_settings_notify_vibrate';
+
+const ACCOUNT_SCOPED_KEYS: readonly SettingsKey[] = [
+  'momentsVisibility',
+  'allowFriendRequest',
+  'allowSearch',
+  'chatBackground',
+];
+const ACCOUNT_SCOPED_KEY_SET = new Set<SettingsKey>(ACCOUNT_SCOPED_KEYS);
 
 export const DEFAULT_SETTINGS: AppSettings = {
   // —— 通知 ——
@@ -36,11 +45,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
 const isSettingsKey = (key: unknown): key is SettingsKey =>
   (key as PropertyKey) in DEFAULT_SETTINGS;
 
-// ── 全局共享内存 Store：任意页面修改设置，导航栈中所有已挂载页面同帧秒生效；支持冷启动水合前写入防抹除 ──
+// ── 全局共享内存 Store：任意页面修改设置，导航栈中所有已挂载页面同帧秒生效；账号级设置按 userId 严格隔离 ──
 let sharedSettings: AppSettings = DEFAULT_SETTINGS;
 let sharedLoaded = false;
 let hydratePromise: Promise<void> | null = null;
 let pendingSettingsOps: ((base: AppSettings) => AppSettings)[] = [];
+let activeSettingsOwnerId: string | null = null;
+let ownerSettingsEpoch = 0;
 const settingsListeners = new Set<() => void>();
 
 function notifyAll() {
@@ -55,17 +66,91 @@ export function getAppSettingsSnapshot(): AppSettings {
   return sharedSettings;
 }
 
+function extractAccountScoped(s: AppSettings): Partial<AppSettings> {
+  return {
+    momentsVisibility: s.momentsVisibility,
+    allowFriendRequest: s.allowFriendRequest,
+    allowSearch: s.allowSearch,
+    chatBackground: s.chatBackground,
+  };
+}
+
+function extractDeviceScoped(s: AppSettings): Partial<AppSettings> {
+  const out: Partial<AppSettings> = { ...s };
+  for (const k of ACCOUNT_SCOPED_KEYS) {
+    delete out[k];
+  }
+  return out;
+}
+
+function resetAccountScopedToDefaults(base: AppSettings): AppSettings {
+  return {
+    ...base,
+    momentsVisibility: DEFAULT_SETTINGS.momentsVisibility,
+    allowFriendRequest: DEFAULT_SETTINGS.allowFriendRequest,
+    allowSearch: DEFAULT_SETTINGS.allowSearch,
+    chatBackground: DEFAULT_SETTINGS.chatBackground,
+  };
+}
+
+async function hydrateAccountScopedSettings(ownerId: string, epochSnapshot: number): Promise<void> {
+  try {
+    const raw = await AsyncStorage.getItem(`${USER_STORAGE_KEY_PREFIX}${ownerId}`);
+    if (activeSettingsOwnerId !== ownerId || ownerSettingsEpoch !== epochSnapshot) return;
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        const p = parsed as Partial<AppSettings>;
+        sharedSettings = {
+          ...sharedSettings,
+          ...(p.momentsVisibility !== undefined ? { momentsVisibility: p.momentsVisibility } : {}),
+          ...(p.allowFriendRequest !== undefined ? { allowFriendRequest: p.allowFriendRequest } : {}),
+          ...(p.allowSearch !== undefined ? { allowSearch: p.allowSearch } : {}),
+          ...(p.chatBackground !== undefined ? { chatBackground: p.chatBackground } : {}),
+        };
+        notifyAll();
+      }
+    }
+  } catch {}
+}
+
+/** 切号/登出时同步切换账号级设置归属（避免 A 的隐私范围或聊天背景串到 B） */
+export function setAppSettingsOwner(userId: string | null): void {
+  const next = userId ?? null;
+  if (next === activeSettingsOwnerId) return;
+  activeSettingsOwnerId = next;
+  ownerSettingsEpoch += 1;
+  const epochSnap = ownerSettingsEpoch;
+  sharedSettings = resetAccountScopedToDefaults(sharedSettings);
+  notifyAll();
+  if (next) {
+    void hydrateAccountScopedSettings(next, epochSnap);
+  }
+}
+
 function ensureHydrated(): Promise<void> {
   if (sharedLoaded) return Promise.resolve();
   if (hydratePromise) return hydratePromise;
   hydratePromise = (async () => {
     try {
-      const raw = await AsyncStorage.getItem(STORAGE_KEY);
+      const ownerSnap = activeSettingsOwnerId;
+      const [raw, userRaw] = await Promise.all([
+        AsyncStorage.getItem(STORAGE_KEY),
+        ownerSnap ? AsyncStorage.getItem(`${USER_STORAGE_KEY_PREFIX}${ownerSnap}`) : Promise.resolve(null),
+      ]);
       let base: AppSettings = DEFAULT_SETTINGS;
       if (raw) {
         const parsed: unknown = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
           base = { ...DEFAULT_SETTINGS, ...(parsed as Partial<AppSettings>) };
+        }
+      }
+      if (ownerSnap && activeSettingsOwnerId === ownerSnap) {
+        if (userRaw) {
+          const parsedUser: unknown = JSON.parse(userRaw);
+          if (parsedUser && typeof parsedUser === 'object') {
+            base = { ...base, ...(parsedUser as Partial<AppSettings>) };
+          }
         }
       }
       // 将水合完成前发生的乐观写入按顺序叠加到磁盘基线上，防止抹除旧设置
@@ -77,7 +162,13 @@ function ensureHydrated(): Promise<void> {
       }
       sharedSettings = merged;
       if (ops.length > 0) {
-        AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(sharedSettings)).catch(() => {});
+        AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(extractDeviceScoped(sharedSettings))).catch(() => {});
+        if (activeSettingsOwnerId) {
+          AsyncStorage.setItem(
+            `${USER_STORAGE_KEY_PREFIX}${activeSettingsOwnerId}`,
+            JSON.stringify(extractAccountScoped(sharedSettings)),
+          ).catch(() => {});
+        }
       }
     } catch (e) {
       console.warn('⚠️ 读取应用设置失败，回退到默认值:', (e as Error)?.message ?? e);
@@ -130,9 +221,18 @@ export function useAppSettings(): UseAppSettingsResult {
       void ensureHydrated();
       return;
     }
-    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(sharedSettings)).catch((e: unknown) => {
-      console.warn('⚠️ 保存应用设置失败:', (e as Error)?.message ?? e);
-    });
+    if (ACCOUNT_SCOPED_KEY_SET.has(key) && activeSettingsOwnerId) {
+      AsyncStorage.setItem(
+        `${USER_STORAGE_KEY_PREFIX}${activeSettingsOwnerId}`,
+        JSON.stringify(extractAccountScoped(sharedSettings)),
+      ).catch((e: unknown) => {
+        console.warn('⚠️ 保存账号设置失败:', (e as Error)?.message ?? e);
+      });
+    } else {
+      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(extractDeviceScoped(sharedSettings))).catch((e: unknown) => {
+        console.warn('⚠️ 保存应用设置失败:', (e as Error)?.message ?? e);
+      });
+    }
   }, []);
 
   const resetSettings = useCallback(() => {
@@ -142,9 +242,15 @@ export function useAppSettings(): UseAppSettingsResult {
       pendingSettingsOps = [resetOp];
       void ensureHydrated();
     } else {
-      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULT_SETTINGS)).catch((e: unknown) => {
+      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(extractDeviceScoped(DEFAULT_SETTINGS))).catch((e: unknown) => {
         console.warn('⚠️ 重置应用设置失败:', (e as Error)?.message ?? e);
       });
+      if (activeSettingsOwnerId) {
+        AsyncStorage.setItem(
+          `${USER_STORAGE_KEY_PREFIX}${activeSettingsOwnerId}`,
+          JSON.stringify(extractAccountScoped(DEFAULT_SETTINGS)),
+        ).catch(() => {});
+      }
     }
     notifyAll();
     AsyncStorage.removeItem(VIBRATE_EXTRA_KEY).catch(() => {});

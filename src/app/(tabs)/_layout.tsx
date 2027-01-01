@@ -143,15 +143,25 @@ export default function TabsLayout() {
 
   const handleScrollEndDrag = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-      // 仅 Android/Web 在零惯性轻放手时可能不触发 momentumScrollEnd，iOS 交由原生 pagingEnabled 平滑吸附
-      if (Platform.OS === 'ios') return;
+      const offsetX = e.nativeEvent.contentOffset.x;
       const vx = e.nativeEvent.velocity?.x ?? 0;
+      if (Platform.OS === 'ios') {
+        // 边界轻拉或已对齐页边界且速度为 0 时 iOS 不会触发 momentumScrollEnd，必须复位滑动标记
+        if (winWidth > 0 && Math.abs(vx) < 0.05) {
+          const nearestX = Math.round(offsetX / winWidth) * winWidth;
+          if (Math.abs(offsetX - nearestX) < 2) {
+            isUserSwipingRef.current = false;
+            commitPageIndex(offsetX);
+          }
+        }
+        return;
+      }
       if (Math.abs(vx) < 0.05) {
         isUserSwipingRef.current = false;
-        commitPageIndex(e.nativeEvent.contentOffset.x);
+        commitPageIndex(offsetX);
       }
     },
-    [commitPageIndex],
+    [commitPageIndex, winWidth],
   );
 
   const handleNavigateToTab = useCallback(
@@ -256,9 +266,6 @@ export default function TabsLayout() {
                 });
               }
             }}
-            contentOffset={
-              Platform.OS === 'ios' ? { x: activePrimaryIdx * winWidth, y: 0 } : undefined
-            }
             style={styles.pager}
             contentContainerStyle={styles.pagerContent}
           >

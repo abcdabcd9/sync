@@ -57,10 +57,18 @@ export default function ChatContextMenu({
   const [scaleAnim] = useState(() => new Animated.Value(0.92));
   const [opacityAnim] = useState(() => new Animated.Value(0));
   const afterCloseRef = React.useRef<(() => void) | null>(null);
+  const dismissTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const isFloatingHiddenRef = React.useRef(false);
 
   useEffect(() => {
-    if (!actionMessage) return;
+    if (!actionMessage) {
+      if (isFloatingHiddenRef.current) {
+        isFloatingHiddenRef.current = false;
+        DeviceEventEmitter.emit('hideFloatingPlayer', false);
+      }
+      queueMicrotask(() => setRenderedMsg(null));
+      return;
+    }
     const timer = setTimeout(() => {
       setRenderedMsg(actionMessage);
       isFloatingHiddenRef.current = true;
@@ -84,6 +92,10 @@ export default function ChatContextMenu({
 
   useEffect(() => {
     return () => {
+      if (dismissTimerRef.current) {
+        clearTimeout(dismissTimerRef.current);
+        dismissTimerRef.current = null;
+      }
       if (isFloatingHiddenRef.current) {
         isFloatingHiddenRef.current = false;
         DeviceEventEmitter.emit('hideFloatingPlayer', false);
@@ -106,8 +118,12 @@ export default function ChatContextMenu({
       const cb = afterCloseRef.current;
       afterCloseRef.current = null;
       if (cb) {
+        if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current);
         // iOS 上等待当前原生 Modal 彻底释放后再弹第二个确认弹窗或系统相册弹窗，杜绝静默吞窗
-        setTimeout(cb, Platform.OS === 'ios' ? 80 : 16);
+        dismissTimerRef.current = setTimeout(() => {
+          dismissTimerRef.current = null;
+          cb();
+        }, Platform.OS === 'ios' ? 80 : 16);
       }
     });
   };

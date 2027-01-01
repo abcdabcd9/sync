@@ -21,13 +21,22 @@ const listeners = new Set<BannerListener>();
 const recentDedup = new Map<string, number>();
 const DEDUP_WINDOW_MS = 3500;
 
+function normalizeDedupBody(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === '[语音消息]' || trimmed === '[语音]') return '[voice]';
+  if (trimmed === '[邀请同步观影]' || trimmed.includes('邀请你一起看')) return '[cinema_invite]';
+  if (trimmed.includes('成为你的健康搭子') || trimmed.includes('已成为健康搭子')) return '[partner_accepted]';
+  return trimmed;
+}
+
 function isDuplicate(input: InAppNotificationInput): boolean {
   const now = Date.now();
   // 清理过期去重键
   for (const [k, ts] of recentDedup.entries()) {
     if (now - ts > DEDUP_WINDOW_MS) recentDedup.delete(k);
   }
-  const key = `${input.type}:${input.recipientId ?? ''}:${input.targetId ?? ''}:${input.roomId ?? ''}:${input.body.trim()}`;
+  const normalizedBody = normalizeDedupBody(input.body || '');
+  const key = `${input.recipientId ?? ''}:${input.targetId ?? ''}:${normalizedBody}`;
   const prev = recentDedup.get(key);
   if (prev !== undefined && now - prev <= DEDUP_WINDOW_MS) {
     return true;

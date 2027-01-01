@@ -70,6 +70,7 @@ type MediaIndexValue = MediaIndexEntry | string;
 
 let mediaIndex: Record<string, MediaIndexValue> = {};
 let indexLoaded = false;
+let initIndexPromise: Promise<void> | null = null;
 const ensuredDirs = new Set<string>();
 
 let currentOwnerId: string | null = null;
@@ -147,7 +148,9 @@ const isUriOwnedBy = (uri: string | null, ownerId: string | null): boolean => {
 //    （未来如需防御性硬化，应作为独立任务单独评估，不在本次迁移中实施。）
 const normalizeKind = (kind: unknown): MediaCacheKind =>
   (KIND_DIRS as Record<string, string | undefined>)[kind as string] ? (kind as MediaCacheKind) : 'image';
-const indexKey = (msgId: string, kind: unknown): string => `${normalizeKind(kind)}:${msgId}`;
+const legacyIndexKey = (msgId: string, kind: unknown): string => `${normalizeKind(kind)}:${msgId}`;
+const indexKey = (msgId: string, kind: unknown, ownerId: string | null): string =>
+  `${ownerId ?? 'anon'}:${normalizeKind(kind)}:${msgId}`;
 
 /**
  * 下载去重键：必须包含 owner + epoch。
@@ -158,7 +161,7 @@ const inflightKeyOf = (
   kind: unknown,
   ownerId: string | null,
   epoch: number,
-): string => `${indexKey(msgId, kind)}::${ownerId ?? 'anon'}::${epoch}`;
+): string => `${indexKey(msgId, kind, ownerId)}::${epoch}`;
 
 /** 下载去重：inflightKey -> Promise */
 const downloadInflight = new Map<string, Promise<string | null>>();
@@ -198,13 +201,24 @@ const withCommitLock = async <T>(finalPath: string, fn: () => Promise<T>): Promi
 
 const initIndex = async (): Promise<void> => {
   if (indexLoaded) return;
-  try {
-    const str = await AsyncStorage.getItem(INDEX_KEY);
-    if (str) mediaIndex = JSON.parse(str) as Record<string, MediaIndexValue>;
-    indexLoaded = true;
-  } catch {
-    indexLoaded = true;
-  }
+  if (initIndexPromise) return initIndexPromise;
+  initIndexPromise = (async () => {
+    try {
+      const str = await AsyncStorage.getItem(INDEX_KEY);
+      if (str) {
+        const parsed = JSON.parse(str) as Record<string, MediaIndexValue>;
+        if (parsed && typeof parsed === 'object') {
+          mediaIndex = { ...parsed, ...mediaIndex };
+        }
+      }
+    } catch {
+      // 索引损坏时保持当前内存索引
+    } finally {
+      indexLoaded = true;
+      initIndexPromise = null;
+    }
+  })();
+  return initIndexPromise;
 };
 
 const saveIndex = async (): Promise<void> => {
@@ -322,7 +336,7 @@ export async function persistMedia(
     if (!targetDir) return null;
     const targetPath = `${targetDir}${safeId}.${ext}`;
     const finalUri = normalizeFileUri(targetPath);
-    const key = indexKey(safeId, safeKind);
+    const key = indexKey(safeId, safeKind, snapshot.ownerId);
 
     // 🔒 最终提交串行化：同 owner 同目标并发写入互不覆盖
     return await withCommitLock(targetPath, async () => {
@@ -337,7 +351,8 @@ export async function persistMedia(
         return committed ? finalUri : null;
       }
 
-      // ⚡ 绝对可靠的原生 Copy
+      // ⚡ iOS 下若存在 0 字节残文件先删除再 copy，避免 NSFileWriteFileExistsError
+      await FileSystem.deleteAsync(targetPath, { idempotent: true }).catch(() => {});
       await FileSystem.copyAsync({ from: fromUri, to: targetPath });
 
       const verifyInfo = await FileSystem.getInfoAsync(targetPath);
@@ -365,14 +380,15 @@ export async function resolveLocalMedia(
   const safeId = sanitizeSafeId(msgId);
   if (!safeId) return null;
   const safeKind = normalizeKind(kind);
-  const key = indexKey(safeId, safeKind);
-
   // 📸 捕获发起时的身份快照（读取同样需要末次 await 后复检）
   const snapshot = getMediaCacheIdentity();
   if (!snapshot.ownerId) return null;
+  const key = indexKey(safeId, safeKind, snapshot.ownerId);
+  const legacyKey = legacyIndexKey(safeId, safeKind);
 
   await initIndex();
-  const cached = mediaIndex[key];
+  const cached = mediaIndex[key] ?? mediaIndex[legacyKey];
+  const matchedKey = mediaIndex[key] !== undefined ? key : legacyKey;
   // 🔐 读取授权：条目必须属于当前身份（未登录 / 归属未知一律拒绝）
   if (cached && canAccess(cached)) {
     const uri = entryUri(cached);
@@ -389,7 +405,7 @@ export async function resolveLocalMedia(
     }
     // 条目失效：仅当仍属当前身份时才清理，避免误删他人条目
     if (isMediaIdentityValid(snapshot.ownerId, snapshot.epoch)) {
-      delete mediaIndex[key];
+      delete mediaIndex[matchedKey];
       await saveIndex();
     }
   }
@@ -430,8 +446,9 @@ export function getMemoryLocalMedia(
   kind: unknown,
 ): string | null {
   const safeId = sanitizeSafeId(msgId);
-  if (!safeId) return null;
-  const entry = mediaIndex[indexKey(safeId, kind)];
+  if (!safeId || !currentOwnerId) return null;
+  const entry =
+    mediaIndex[indexKey(safeId, kind, currentOwnerId)] ?? mediaIndex[legacyIndexKey(safeId, kind)];
   // 🔐 读取授权：不得凭 msgId 直接取到他人私有缓存
   if (!canAccess(entry)) return null;
   const uri = entryUri(entry);
@@ -477,16 +494,28 @@ export async function downloadToSandbox(
       // 🧪 临时文件含 epoch：不同代际的下载互不覆盖，提交前再校验身份
       tempPath = `${targetDir}.tmp-${snapshot.epoch}-${safeMsgId}.${ext}`;
 
-      // ⚡ 先下到临时文件，避免迟到下载直接覆盖他人已缓存文件
-      const downloaded = await FileSystem.downloadAsync(remoteUrl, tempPath);
-      if (typeof downloaded?.status === 'number' && (downloaded.status < 200 || downloaded.status >= 300)) {
+      // ⚡ 使用可取消下载 + 20s 超时，防止弱网/断网导致 inflight 永久挂死
+      const resumable = FileSystem.createDownloadResumable(remoteUrl, tempPath);
+      let dlTimer: ReturnType<typeof setTimeout> | null = null;
+      const downloaded = await Promise.race([
+        resumable.downloadAsync(),
+        new Promise<never>((_, reject) => {
+          dlTimer = setTimeout(() => {
+            void resumable.cancelAsync().catch(() => {});
+            reject(new Error('MEDIA_DOWNLOAD_TIMEOUT'));
+          }, 20_000);
+        }),
+      ]).finally(() => {
+        if (dlTimer) clearTimeout(dlTimer);
+      });
+      if (!downloaded || (typeof downloaded.status === 'number' && (downloaded.status < 200 || downloaded.status >= 300))) {
         return null;
       }
-      const downloadedUri = normalizeFileUri(downloaded?.uri || tempPath);
+      const downloadedUri = normalizeFileUri(downloaded.uri || tempPath);
       if (!downloadedUri) return null;
 
       const finalUri = normalizeFileUri(targetPath);
-      const key = indexKey(safeMsgId, safeKind);
+      const key = indexKey(safeMsgId, safeKind, snapshot.ownerId);
 
       // 🔒 最终提交串行化：同 owner 同目标（最终路径不含 epoch）的并发提交互斥，
       //    保证旧代际迟到完成时不会覆盖新代际已写入的最终文件。
@@ -496,7 +525,8 @@ export async function downloadToSandbox(
         //    （绝不把旧账号私有 URI 交给新会话）
         if (!isMediaIdentityValid(snapshot.ownerId, snapshot.epoch)) return null;
 
-        // 提交：临时文件 → 最终路径（同 owner 分区内，不会覆盖他人文件）
+        // 提交：先清理旧目标文件避免 iOS copyAsync 报文件已存在，再落盘
+        await FileSystem.deleteAsync(targetPath, { idempotent: true }).catch(() => {});
         await FileSystem.copyAsync({ from: downloadedUri, to: targetPath });
         const verifyInfo = await FileSystem.getInfoAsync(targetPath);
         if (!verifyInfo.exists || verifyInfo.size === 0) return null;
@@ -580,18 +610,11 @@ export async function clearMediaCacheForOwner(ownerId: string | null | undefined
 }> {
   if (!ownerId) return { ok: true, removedBytes: 0, removedFiles: 0 };
   try {
-    if (!indexLoaded) {
-      try {
-        const raw = await AsyncStorage.getItem(INDEX_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw) as unknown;
-          if (parsed && typeof parsed === 'object') {
-            mediaIndex = parsed as Record<string, MediaIndexValue>;
-          }
-        }
-      } catch {}
-      indexLoaded = true;
+    // 清理开始前立刻推进代际，拦截该账号在途下载把旧文件写回刚清空的目录
+    if (currentOwnerId === ownerId) {
+      currentEpoch += 1;
     }
+    await initIndex();
     const ownerDir = ownerRoot(ownerId);
     const before = await measureDir(ownerDir);
     const info = await FileSystem.getInfoAsync(ownerDir);
@@ -611,9 +634,6 @@ export async function clearMediaCacheForOwner(ownerId: string | null | undefined
       if (dirKey.startsWith(ownerDirKeyPrefix)) ensuredDirs.delete(dirKey);
     }
     await AsyncStorage.setItem(INDEX_KEY, JSON.stringify(mediaIndex));
-    if (currentOwnerId === ownerId) {
-      currentEpoch += 1;
-    }
     return { ok: true, removedBytes: before.totalBytes, removedFiles: before.fileCount };
   } catch {
     return { ok: false, removedBytes: 0, removedFiles: 0 };

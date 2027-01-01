@@ -2,7 +2,7 @@ import type { ChatBackgroundParams } from '../../types/navigation';
 import React, { useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
-import { File, Paths } from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
@@ -59,12 +59,14 @@ function parseBackgroundValue(raw: string): {
   return { mode: 'preset', preset: validPreset, photoUri: null, dimPercent: 35 };
 }
 
-function persistChatBgPhoto(uri: string, uid: string, targetId: string): string {
+async function persistChatBgPhoto(uri: string, uid: string, targetId: string): Promise<string> {
   try {
     if (uri.includes(`/chatbg_${uid}_${targetId}_`)) return uri;
-    const dest = new File(Paths.document, `chatbg_${uid}_${targetId}_${Date.now()}.jpg`);
-    new File(uri).copy(dest);
-    return dest.uri;
+    const baseDir = FileSystem.documentDirectory;
+    if (!baseDir) return uri;
+    const dest = `${baseDir}chatbg_${uid}_${targetId}_${Date.now()}.jpg`;
+    await FileSystem.copyAsync({ from: uri, to: dest });
+    return dest;
   } catch {
     return uri;
   }
@@ -73,10 +75,7 @@ function persistChatBgPhoto(uri: string, uid: string, targetId: string): string 
 function removeOldChatBgPhoto(oldUri: string | null, keepUri: string | null): void {
   if (!oldUri || oldUri === keepUri) return;
   if (!oldUri.includes('/chatbg_')) return;
-  try {
-    const f = new File(oldUri);
-    if (f.exists) f.delete();
-  } catch {}
+  void FileSystem.deleteAsync(oldUri, { idempotent: true }).catch(() => {});
 }
 
 /**
@@ -95,17 +94,18 @@ export default function ChatBackgroundScreen() {
 
   const prefs = useChatPrefs(user);
   const savedRaw = prefs.getBackground(targetId);
+  const syncCompositeKey = `${user?.id ?? 'guest'}::${targetId ?? ''}::${savedRaw}`;
 
-  const [syncedRaw, setSyncedRaw] = useState(savedRaw);
+  const [syncedKey, setSyncedKey] = useState(syncCompositeKey);
   const [mode, setMode] = useState<'preset' | 'photo'>(() => parseBackgroundValue(savedRaw).mode);
   const [preset, setPreset] = useState<PresetKey>(() => parseBackgroundValue(savedRaw).preset);
   const [photoUri, setPhotoUri] = useState<string | null>(() => parseBackgroundValue(savedRaw).photoUri);
   const [dimPercent, setDimPercent] = useState<number>(() => parseBackgroundValue(savedRaw).dimPercent);
   const [pickerOpen, setPickerOpen] = useState(false);
 
-  if (savedRaw !== syncedRaw) {
+  if (syncCompositeKey !== syncedKey) {
     const parsed = parseBackgroundValue(savedRaw);
-    setSyncedRaw(savedRaw);
+    setSyncedKey(syncCompositeKey);
     setMode(parsed.mode);
     setPreset(parsed.preset);
     setPhotoUri(parsed.photoUri);
@@ -126,11 +126,11 @@ export default function ChatBackgroundScreen() {
     haptic.selection();
   };
 
-  const handleApply = () => {
+  const handleApply = async () => {
     const prevSavedUri = parseBackgroundValue(savedRaw).photoUri;
     let finalPhotoUri: string | null = null;
     if (mode === 'photo' && photoUri) {
-      finalPhotoUri = persistChatBgPhoto(photoUri, user?.id || 'guest', targetId || 'room');
+      finalPhotoUri = await persistChatBgPhoto(photoUri, user?.id || 'guest', targetId || 'room');
     }
     const nextValue =
       mode === 'photo' && finalPhotoUri ? `photo:${dimPercent}:${finalPhotoUri}` : preset;
@@ -310,7 +310,9 @@ export default function ChatBackgroundScreen() {
       </View>
 
       <Pressable
-        onPress={handleApply}
+        onPress={() => {
+          void handleApply();
+        }}
         accessibilityRole="button"
         accessibilityLabel="应用到当前会话"
         style={({ pressed }) => [

@@ -72,6 +72,7 @@ export default function AddAccountScreen() {
         return;
       }
       haptic.success();
+      if (router.canDismiss()) router.dismissAll();
       router.replace('/(tabs)');
     } catch {
       haptic.error();

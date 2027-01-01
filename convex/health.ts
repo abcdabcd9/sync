@@ -286,26 +286,32 @@ export const getPartnerDay = query({
   },
   handler: async (ctx, { partnerId, date }) => {
     const me = await requireUserId(ctx);
+    const viewerId = String(me);
     // 🔒 严格独立授权校验：必须为好友、未拉黑且对方已显式开启有效授权
-    if (!(await areFriends(ctx, me, partnerId))) return { authorized: false, record: null, allowedCategories: [] };
-    if (await isBlockedBetween(ctx, me, partnerId)) return { authorized: false, record: null, allowedCategories: [] };
+    if (!(await areFriends(ctx, me, partnerId))) {
+      return { viewerId, authorized: false, record: null, allowedCategories: [] };
+    }
+    if (await isBlockedBetween(ctx, me, partnerId)) {
+      return { viewerId, authorized: false, record: null, allowedCategories: [] };
+    }
     const auth = await ctx.db
       .query("healthAuthorizations")
       .withIndex("by_pair", (q) => q.eq("granterId", partnerId).eq("granteeId", me))
       .unique();
     if (!auth || !auth.active) {
-      return { authorized: false, record: null, allowedCategories: [] };
+      return { viewerId, authorized: false, record: null, allowedCategories: [] };
     }
     const record = await ctx.db
       .query("healthRecordsV2")
       .withIndex("by_user_date", (q) => q.eq("userId", partnerId).eq("date", date))
       .unique();
     if (!record) {
-      return { authorized: true, record: null, allowedCategories: auth.allowedCategories };
+      return { viewerId, authorized: true, record: null, allowedCategories: auth.allowedCategories };
     }
     const allow = new Set(auth.allowedCategories);
     // 🔒 服务端字段级裁剪：未授权分类绝不传出到客户端
     return {
+      viewerId,
       authorized: true,
       allowedCategories: auth.allowedCategories,
       record: {

@@ -66,11 +66,19 @@ const PUBLIC_ROUTES = new Set<string | undefined>(['auth']);
 type AuthRedirectInput = Pick<AuthContextValue, 'user' | 'isAuthLoading' | 'authError'> & {
   isInitialized: boolean;
   isPublicRoute: boolean;
+  isIdentityTransitioning?: boolean;
 };
 
-export function computeAuthRedirect({ user, isAuthLoading, authError, isInitialized, isPublicRoute }: AuthRedirectInput) {
-  // ① 会话确认中：不做任何跳转，避免误拦截 / 闪现私人页
-  if (isAuthLoading) return null;
+export function computeAuthRedirect({
+  user,
+  isAuthLoading,
+  authError,
+  isInitialized,
+  isPublicRoute,
+  isIdentityTransitioning = false,
+}: AuthRedirectInput) {
+  // ① 会话确认中或正在无缝切号：不做任何跳转，避免过渡态 user=null 误踢回 /auth
+  if (isAuthLoading || isIdentityTransitioning) return null;
   // ② 安全存储故障：由 AuthStorageErrorView 接管展示与重试，绝不误判为已登出
   if (authError) return null;
   // ③ 未登录：无论健康数据是否就绪，都必须去登录页（修复白屏死锁的核心）
@@ -90,9 +98,10 @@ function RootNavigation() {
   const { colors: palette } = useAppTheme();
 
   // 🔒 安全审计 #10：全局登录态守卫
-  const { user, isAuthLoading, authError, retrySession } = useAuth()!; // RootLayout installs AuthProvider before RootNavigation.
+  const { user, isAuthLoading, authError, retrySession, isIdentityTransitioning } = useAuth()!; // RootLayout installs AuthProvider before RootNavigation.
   const router = useRouter();
   const segments = useSegments();
+  const [hasMountedStack, setHasMountedStack] = React.useState(false);
 
   usePushNotifications();
 
@@ -115,7 +124,14 @@ function RootNavigation() {
         authError,
         isInitialized,
         isPublicRoute,
+        isIdentityTransitioning,
       });
+
+  const isOverlayMasking = isIdentityTransitioning || isAuthLoading || (Boolean(user) && !isInitialized);
+
+  if (!authError && !isOverlayMasking && !hasMountedStack) {
+    setHasMountedStack(true);
+  }
 
   useEffect(() => {
     // 仅在确有跳转目标时执行；此时下方渲染分支保证 Stack（导航器）已挂载，
@@ -132,11 +148,9 @@ function RootNavigation() {
     return <AuthStorageErrorView code={authError.code} onRetry={retrySession} palette={palette} />;
   }
 
-  // 🛡️ P0.3 iOS-02 修复：仅在「会话确认中」或「已登录但健康数据未就绪」时占位。
-  //    这两种状态下 redirectTarget 恒为 null（见 computeAuthRedirect），
-  //    因此占位期间不会调用 router.replace()，不存在「导航器未挂载即跳转」的问题。
-  //    未登录（!user）不再落入此分支 → 会渲染下方 Stack 并跳转 /auth，彻底消除白屏。
-  if (isAuthLoading || (user && !isInitialized)) {
+  // 首次冷启动尚未挂载 Stack 前保持占位；一旦 Stack 已挂载，切号/重载本地存储期间改用顶层遮罩覆盖，
+  // 绝不卸载整棵 Stack / InAppNotificationBanner，彻底避免跨账号通知跳转被吞掉！
+  if (!hasMountedStack && isOverlayMasking) {
     return <View style={{ flex: 1, backgroundColor: palette.background }} />;
   }
 
@@ -171,6 +185,12 @@ function RootNavigation() {
       <GlobalIncomingCallOverlay />
       <OfflineSyncBridge />
       <MultiAccountBridge />
+      {hasMountedStack && isOverlayMasking ? (
+        <View
+          pointerEvents="auto"
+          style={[StyleSheet.absoluteFill, { backgroundColor: palette.background, zIndex: 99999 }]}
+        />
+      ) : null}
     </View>
   );
 }

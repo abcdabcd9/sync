@@ -1,5 +1,5 @@
 import type { ComplaintParams } from '../../types/navigation';
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Platform, Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
@@ -8,6 +8,7 @@ import { useAuth } from '../../hooks/useAuth';
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
 import { convexClient } from '../../services/convex';
+import { enqueueOutboxOp } from '../../services/offlineOutbox';
 import { haptic } from '../../constants/haptics';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors, chatType } from '../../components/chat/chatDesign';
@@ -35,6 +36,10 @@ export default function ComplaintScreen() {
   const [selected, setSelected] = useState<string | null>(null);
   const [detail, setDetail] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => () => {
+    mountedRef.current = false;
+  }, []);
 
   const handleSubmit = async () => {
     if (!selected) {
@@ -42,39 +47,67 @@ export default function ComplaintScreen() {
       Alert.alert('请选择原因', '请先选择一条投诉原因。');
       return;
     }
-    if (!user || !targetId || !convexClient) {
+    if (!user?.id || !targetId) {
       haptic.error();
       Alert.alert('无法提交', '缺少投诉对象或登录信息，请返回重试。');
       return;
     }
-    if (!convexClient.connectionState().isWebSocketConnected) {
-      haptic.error();
-      Alert.alert('当前离线', '请恢复网络连接后再提交投诉。');
+    const reasonLabel = REASONS.find((r) => r.key === selected)?.label || selected;
+    const reasonText = `${scope || 'chat'}:${reasonLabel}`;
+    const trimmedDetail = detail.trim() || undefined;
+
+    // 离线优先：断网时直接入队 offlineOutbox，联网后自动提交，零阻塞零报错
+    if (!convexClient || !convexClient.connectionState().isWebSocketConnected) {
+      enqueueOutboxOp(user.id, {
+        kind: 'social.submitComplaint',
+        payload: {
+          targetUserId: String(targetId),
+          reason: reasonText,
+          detail: trimmedDetail,
+        },
+      });
+      haptic.success();
+      Alert.alert('已记录', '当前处于离线状态，恢复网络后将自动为你提交投诉。', [
+        { text: '好的', onPress: () => router.back() },
+      ]);
       return;
     }
     haptic.medium();
     setSubmitting(true);
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const reasonLabel = REASONS.find((r) => r.key === selected)?.label || selected;
       await Promise.race([
         convexClient.mutation(api.social.submitComplaint, {
           targetUserId: targetId as Id<'users'>,
-          reason: `${scope || 'chat'}:${reasonLabel}`,
-          detail: detail.trim() || undefined,
+          reason: reasonText,
+          detail: trimmedDetail,
         }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('COMPLAINT_TIMEOUT')), 10_000),
-        ),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('COMPLAINT_TIMEOUT')), 10_000);
+        }),
       ]);
+      if (!mountedRef.current) return;
       haptic.success();
       Alert.alert('已提交', '感谢你的反馈，我们会在 24 小时内核实处理。', [
         { text: '好的', onPress: () => router.back() },
       ]);
     } catch {
-      haptic.error();
-      Alert.alert('提交失败', '网络连接异常，请稍后重试。');
+      enqueueOutboxOp(user.id, {
+        kind: 'social.submitComplaint',
+        payload: {
+          targetUserId: String(targetId),
+          reason: reasonText,
+          detail: trimmedDetail,
+        },
+      });
+      if (!mountedRef.current) return;
+      haptic.success();
+      Alert.alert('已暂存', '网络波动，已为你暂存投诉，恢复连接后将自动提交。', [
+        { text: '好的', onPress: () => router.back() },
+      ]);
     } finally {
-      setSubmitting(false);
+      if (timer) clearTimeout(timer);
+      if (mountedRef.current) setSubmitting(false);
     }
   };
 

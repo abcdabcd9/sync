@@ -1,6 +1,7 @@
 // --- START OF FILE src/hooks/usePushNotifications.ts ---
 import { useEffect, useRef } from 'react';
 import { AppState, DeviceEventEmitter, Platform } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
 import { AndroidImportance } from 'expo-notifications';
@@ -16,6 +17,7 @@ import { isPeerMutedSnapshot } from './chat/useChatPrefs';
 import { showInAppNotification } from '../services/inAppNotificationBus';
 import { readKnownAccounts } from './useAccountSwitcher';
 
+const PUSH_BOUND_STORAGE_KEY = '@sync_remote_push_bound_v1';
 let currentNotificationOwnerId: string | null = null;
 let currentNotificationOwnerName: string | null = null;
 let activeDevicePushToken: string | null = null;
@@ -23,6 +25,34 @@ const remotePushBoundUserIds = new Set<string>();
 const pushTokenListeners = new Set<(token: string) => void>();
 const handledColdStartIds = new Set<string>();
 const recentLocalOsDedup = new Map<string, number>();
+
+function persistRemotePushBindings(): void {
+  try {
+    void AsyncStorage.setItem(
+      PUSH_BOUND_STORAGE_KEY,
+      JSON.stringify({
+        token: activeDevicePushToken,
+        userIds: Array.from(remotePushBoundUserIds),
+      }),
+    );
+  } catch {}
+}
+
+// 冷启动即刻水合上次持久化的远程推送绑定记录，避免首帧切后台时误触发双重系统通知
+void AsyncStorage.getItem(PUSH_BOUND_STORAGE_KEY)
+  .then((raw) => {
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as { token?: string | null; userIds?: string[] } | null;
+    if (parsed?.token && !activeDevicePushToken) {
+      activeDevicePushToken = parsed.token;
+    }
+    if (Array.isArray(parsed?.userIds)) {
+      for (const uid of parsed.userIds) {
+        if (typeof uid === 'string' && uid) remotePushBoundUserIds.add(uid);
+      }
+    }
+  })
+  .catch(() => {});
 
 export function getActiveDevicePushToken(): string | null {
   return activeDevicePushToken;
@@ -47,11 +77,17 @@ export function hasRegisteredRemotePushForUser(userId: string | null | undefined
 }
 
 export function markRemotePushBoundForUser(userId: string): void {
-  if (userId) remotePushBoundUserIds.add(userId);
+  if (userId) {
+    remotePushBoundUserIds.add(userId);
+    persistRemotePushBindings();
+  }
 }
 
 export function clearRemotePushBoundForUser(userId: string | null | undefined): void {
-  if (userId) remotePushBoundUserIds.delete(userId);
+  if (userId) {
+    remotePushBoundUserIds.delete(userId);
+    persistRemotePushBindings();
+  }
 }
 
 export function shouldSkipDuplicateLocalOsNotification(key: string): boolean {
@@ -194,7 +230,7 @@ export async function presentLocalChatNotification(opts: {
 }
 
 export function usePushNotifications(): void {
-  const { user, switchAccount } = useAuth()!;
+  const { user, isAuthLoading, switchAccount } = useAuth()!;
   const router = useRouter();
 
   const notificationListener = useRef<{ remove: () => void } | undefined>(undefined);
@@ -244,13 +280,15 @@ export function usePushNotifications(): void {
 
     const navigateFromData = (data: PushNotificationData | null | undefined) => {
       if (!data) return;
-      // 点击发给本机其他账号的系统推送：先自动免密切到对应接收账号，再直达目标会话
-      // 注意用 mountedRef（而非 effect 级 cancelled），防止切号导致 userId 变化触发 cleanup 误中断跳转
-      if (data.recipientId && userId && data.recipientId !== userId) {
-        void switchAccount(data.recipientId).then((res) => {
+      // 点击发给本机其他账号的系统推送（即使当前处于登出态）：自动等待 WS 恢复并免密切到对应接收账号，清理旧栈后直达目标会话
+      if (data.recipientId && data.recipientId !== userId) {
+        void switchAccount(data.recipientId, { waitForOnlineMs: 4000 }).then((res) => {
           if (!mountedRef.current) return;
           if (res.ok) {
-            pushRouteFromData(data);
+            if (router.canDismiss()) router.dismissAll();
+            setTimeout(() => {
+              if (mountedRef.current) pushRouteFromData(data);
+            }, 60);
           } else {
             router.push('/settings/accounts');
           }
@@ -285,6 +323,7 @@ export function usePushNotifications(): void {
           if (!cancelled) {
             activeDevicePushToken = token;
             remotePushBoundUserIds.add(targetUid);
+            persistRemotePushBindings();
             registeredUserIdRef.current = targetUid;
             for (const fn of pushTokenListeners) {
               try {
@@ -310,8 +349,8 @@ export function usePushNotifications(): void {
       ensurePushTokenRegistered();
     });
 
-    // 冷启动点推送恢复跳转（每个通知 identifier 仅消费一次）
-    if (userId) {
+    // 冷启动点推送恢复跳转（等待首屏鉴权稳定后再消费，支持退登状态下直切已保存副号）
+    if (!isAuthLoading) {
       Notifications.getLastNotificationResponseAsync()
         .then((last) => {
           if (cancelled || !last) return;
@@ -386,7 +425,7 @@ export function usePushNotifications(): void {
       notificationListener.current?.remove();
       responseListener.current?.remove();
     };
-  }, [userId, userNick, router, switchAccount]);
+  }, [userId, userNick, isAuthLoading, router, switchAccount]);
 }
 
 async function registerForPushNotificationsAsync(): Promise<string | null> {

@@ -72,15 +72,18 @@ const transcribeAudioToText = async (audioUri: string): Promise<TranscribeOutcom
     }
 
     const uploaded = await uploadLocalUriToConvex(safeUri, 'chat', inferAudioMime(safeUri));
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
     const data = await Promise.race([
       convexClient.action(api.transcribe.transcribeAudio, {
         storageId: uploaded.storageId,
         language: 'zh',
       }),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject({ data: { code: 'UPSTREAM_TIMEOUT' } }), 28_000),
-      ),
-    ]);
+      new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => reject({ data: { code: 'UPSTREAM_TIMEOUT' } }), 28_000);
+      }),
+    ]).finally(() => {
+      if (timeoutId) clearTimeout(timeoutId);
+    });
 
     const text = data && typeof data.text === 'string' ? data.text.trim() : '';
     if (!text) {
@@ -238,6 +241,7 @@ const ACTION_POPOVER_ITEMS = [
 export interface ChatInputHandle { closePanels: () => void }
 
 interface ChatInputBarProps {
+  sessionKey?: string;
   palette: ThemeColors;
   isChatLoaded: boolean;
   onSendText: (text: string) => void;
@@ -267,6 +271,7 @@ type GestureZone = { left: number; right: number; bottom: number };
  * - `292:994` 识别失败：保留原录音，上方提示「识别失败，录音仍保留」+「取消 / 发送原语音」，底部胶囊显示「重试识别」。
  */
 const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
+  sessionKey,
   isChatLoaded,
   onSendText,
   onStartRecord,
@@ -415,6 +420,24 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   }, [activePanel]);
 
   const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevSessionKeyRef = useRef(sessionKey);
+  useEffect(() => {
+    if (prevSessionKeyRef.current === sessionKey) return;
+    prevSessionKeyRef.current = sessionKey;
+    clearTimers();
+    transcribeGenRef.current += 1;
+    recordStartedAtRef.current = 0;
+    preservedAudioRef.current = null;
+    voiceStageRef.current = 'idle';
+    activePanelRef.current = 'none';
+    queueMicrotask(() => {
+      setInputText('');
+      setVoiceStage('idle');
+      setElapsedSec(0);
+      setActivePanel('none');
+    });
+  }, [sessionKey, clearTimers]);
+
   useEffect(() => () => {
     clearTimers();
     transcribeGenRef.current += 1;

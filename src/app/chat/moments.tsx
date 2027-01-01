@@ -1,5 +1,5 @@
 import type { MomentsParams } from '../../types/navigation';
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Platform,
   Pressable,
@@ -18,6 +18,8 @@ import { useQuery } from 'convex/react';
 
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
+import { convexClient } from '../../services/convex';
+import { useSignedMediaUrl } from '../../hooks/chat/useSignedMediaUrl';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
 import { chatColors } from '../../components/chat/chatDesign';
@@ -50,6 +52,12 @@ function pickSwatchIndex(seed: string, len: number): number {
   return len > 0 ? hash % len : 0;
 }
 
+function FriendMomentPhoto({ uri }: { uri: string }) {
+  const { url } = useSignedMediaUrl(uri);
+  if (!url) return null;
+  return <Image source={{ uri: url }} contentFit="cover" style={StyleSheet.absoluteFill} />;
+}
+
 export default function FriendMomentsScreen() {
   const { isDark } = useAppTheme();
   const palette = isDark ? chatColors.dark : chatColors.light;
@@ -73,9 +81,29 @@ export default function FriendMomentsScreen() {
   const friendAvatarUrl = prof?.avatarUrl ?? null;
   const friendCoverUrl = prof?.coverUrl ?? null;
   const friendName = prof?.nickname?.trim() || prof?.username?.trim() || nickname || '好友';
+  const [offlineFallback, setOfflineFallback] = useState(false);
+
+  useEffect(() => {
+    if (!authorId || momentsData !== undefined) {
+      queueMicrotask(() => setOfflineFallback(false));
+      return;
+    }
+    const isOnline = Boolean(convexClient?.connectionState().isWebSocketConnected);
+    if (!isOnline) {
+      queueMicrotask(() => setOfflineFallback(true));
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (!convexClient?.connectionState().isWebSocketConnected) {
+        setOfflineFallback(true);
+      }
+    }, 3500);
+    return () => clearTimeout(timer);
+  }, [authorId, momentsData]);
+
   const items = momentsData ?? [];
-  const loading = Boolean(authorId) && momentsData === undefined;
-  const unavailable = false;
+  const loading = Boolean(authorId) && momentsData === undefined && !offlineFallback;
+  const unavailable = offlineFallback && momentsData === undefined;
 
   const handleBack = () => {
     haptic.light();
@@ -206,7 +234,7 @@ export default function FriendMomentsScreen() {
                     { color: palette.primaryText },
                   ]}
                 >
-                  {unavailable ? '暂无可见动态' : 'TA 还没有发布动态'}
+                  {unavailable ? '当前处于离线状态' : 'TA 还没有发布动态'}
                 </Text>
                 <Text
                   style={[
@@ -215,7 +243,9 @@ export default function FriendMomentsScreen() {
                     { color: palette.secondaryText },
                   ]}
                 >
-                  仅展示对方设置为「公开」或「仅好友」的动态
+                  {unavailable
+                    ? '恢复网络后将自动加载好友最新动态'
+                    : '仅展示对方设置为「公开」或「仅好友」的动态'}
                 </Text>
               </View>
             ) : (
@@ -282,11 +312,7 @@ export default function FriendMomentsScreen() {
                             },
                           ]}
                         >
-                          <Image
-                            source={{ uri: images[0] }}
-                            contentFit="cover"
-                            style={StyleSheet.absoluteFill}
-                          />
+                          <FriendMomentPhoto uri={images[0]!} />
                         </View>
                       ) : images.length > 1 ? (
                         <View style={styles.photoGrid}>
@@ -302,11 +328,7 @@ export default function FriendMomentsScreen() {
                                 },
                               ]}
                             >
-                              <Image
-                                source={{ uri }}
-                                contentFit="cover"
-                                style={StyleSheet.absoluteFill}
-                              />
+                              <FriendMomentPhoto uri={uri} />
                             </View>
                           ))}
                         </View>

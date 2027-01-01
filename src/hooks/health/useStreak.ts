@@ -69,8 +69,11 @@ export function useStreak({
   const wasGoalCompleteRef = useRef<boolean | null>(null);
 
   useEffect(() => {
-    // 本地磁盘加载完成后才允许判定打卡状态，避免用初始空值误判
-    if (!isLoaded) return;
+    // 切换账号 / 未加载完成时重置边沿基线，绝不拿上一账号的达成状态与新账号比对
+    if (!isLoaded) {
+      wasGoalCompleteRef.current = null;
+      return;
+    }
 
     const prev = wasGoalCompleteRef.current;
 
@@ -86,9 +89,9 @@ export function useStreak({
         setStreak(newStreak);
         setCheckInDate(todayStr);
       } else if (!isDoneToday && lastCheckInDate === todayStr) {
-        // ↩️ 撤销打卡：streak 回退 1
-        // ⚠️ getDateStr 内部走 formatDateStr(date)，必须传 Date 对象而非时间戳
-        const yStr = getDateStr(new Date(Date.now() - 86400000));
+        // ↩️ 撤销打卡：基于校准后的 todayStr 计算前一天（不依赖未校准的本地 Date.now）
+        const todayAnchor = new Date(`${todayStr}T12:00:00Z`).getTime();
+        const yStr = getDateStr(new Date((Number.isFinite(todayAnchor) ? todayAnchor : Date.now()) - 86400000));
         const newStreak = Math.max(0, streakDays - 1);
         setStreak(newStreak);
         // 若回退后为 0，说明已无连续记录，必须清空打卡日期，

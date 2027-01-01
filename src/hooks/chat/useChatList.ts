@@ -87,6 +87,8 @@ export interface FriendProfile {
   nickname?: string | null;
   sync_id?: string | null;
   avatar_url?: string | null;
+  remark?: string | null;
+  is_starred?: boolean;
 }
 
 export interface FriendRelation {
@@ -240,6 +242,8 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
           nickname: f.nickname,
           sync_id: f.syncId,
           avatar_url: f.avatarUrl,
+          remark: f.remark ?? null,
+          is_starred: Boolean(f.isStarred),
         });
         fMap[f.id] = {
           user_id: currentUserId,
@@ -313,11 +317,20 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
     }, [fetchAll]),
   );
 
-  // 订阅 Agora Chat 实时消息与已读回执
+  // 订阅 Agora Chat 实时消息与已读回执，并增量回写 @chatList_<uid> 保证离线冷启动完全同步
   useEffect(() => {
     if (!user?.id) return undefined;
+    const uid = user.id;
     const ownerKeySnapshot = ownerKey;
-    void ensureAgoraChatConnected(user.id);
+    void ensureAgoraChatConnected(uid);
+
+    const patchChatListCache = (mutator: (prev: ChatListCachePayload) => ChatListCachePayload) => {
+      void readChatListCache(uid).then((prev) => {
+        if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
+        const base: ChatListCachePayload = prev ?? {};
+        void writeChatListCache(uid, { ...mutator(base), cachedAt: Date.now() });
+      });
+    };
 
     return subscribeAgoraChatEvents({
       onMessagesReceived(incoming, peerAgoraId) {
@@ -327,14 +340,32 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
           if ((m.timestamp || 0) >= (latest.timestamp || 0)) latest = m;
         }
         const partnerId = agoraToConvexRef.current.get(peerAgoraId) ?? peerAgoraId;
-        setLatestMessages((prev) => ({ ...prev, [partnerId]: formatAgoraPreview(latest) }));
-        setLastMsgTimes((prev) => ({ ...prev, [partnerId]: latest.timestamp || Date.now() }));
-        if (!latest.isMe && peerAgoraId !== getActiveChatPeer()) {
+        const preview = formatAgoraPreview(latest);
+        const ts = latest.timestamp || Date.now();
+        const incUnread = !latest.isMe && peerAgoraId !== getActiveChatPeer()
+          ? incoming.filter((m) => !m.isMe).length
+          : 0;
+        setLatestMessages((prev) => ({ ...prev, [partnerId]: preview }));
+        setLastMsgTimes((prev) => ({ ...prev, [partnerId]: ts }));
+        if (incUnread > 0) {
           setUnreadCounts((prev) => ({
             ...prev,
-            [partnerId]: (prev[partnerId] || 0) + incoming.filter((m) => !m.isMe).length,
+            [partnerId]: (prev[partnerId] || 0) + incUnread,
           }));
         }
+        patchChatListCache((base) => ({
+          ...base,
+          latestMessages: { ...(base.latestMessages ?? {}), [partnerId]: preview },
+          lastMsgTimes: { ...(base.lastMsgTimes ?? {}), [partnerId]: ts },
+          ...(incUnread > 0
+            ? {
+                unreadCounts: {
+                  ...(base.unreadCounts ?? {}),
+                  [partnerId]: ((base.unreadCounts ?? {})[partnerId] || 0) + incUnread,
+                },
+              }
+            : {}),
+        }));
       },
       onMessagesRecalled() {
         if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
@@ -347,6 +378,10 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
       onSelfReadConversation(targetConvexId) {
         if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
         setUnreadCounts((prev) => ({ ...prev, [targetConvexId]: 0 }));
+        patchChatListCache((base) => ({
+          ...base,
+          unreadCounts: { ...(base.unreadCounts ?? {}), [targetConvexId]: 0 },
+        }));
       },
       onConversationCleared(targetConvexId) {
         if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
@@ -361,11 +396,30 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
           return next;
         });
         setUnreadCounts((prev) => ({ ...prev, [targetConvexId]: 0 }));
+        patchChatListCache((base) => {
+          const nextLatest = { ...(base.latestMessages ?? {}) };
+          delete nextLatest[targetConvexId];
+          const nextTimes = { ...(base.lastMsgTimes ?? {}) };
+          delete nextTimes[targetConvexId];
+          return {
+            ...base,
+            latestMessages: nextLatest,
+            lastMsgTimes: nextTimes,
+            unreadCounts: { ...(base.unreadCounts ?? {}), [targetConvexId]: 0 },
+          };
+        });
       },
       onMessageSent(sentMsg, targetConvexId) {
         if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
-        setLatestMessages((prev) => ({ ...prev, [targetConvexId]: formatAgoraPreview(sentMsg) }));
-        setLastMsgTimes((prev) => ({ ...prev, [targetConvexId]: sentMsg.timestamp || Date.now() }));
+        const preview = formatAgoraPreview(sentMsg);
+        const ts = sentMsg.timestamp || Date.now();
+        setLatestMessages((prev) => ({ ...prev, [targetConvexId]: preview }));
+        setLastMsgTimes((prev) => ({ ...prev, [targetConvexId]: ts }));
+        patchChatListCache((base) => ({
+          ...base,
+          latestMessages: { ...(base.latestMessages ?? {}), [targetConvexId]: preview },
+          lastMsgTimes: { ...(base.lastMsgTimes ?? {}), [targetConvexId]: ts },
+        }));
       },
     });
   }, [user?.id, ownerKey, isOwnerKeyCurrent, fetchAll]);

@@ -40,6 +40,7 @@ const secondaryUnreadCounts = new Map<string, number>();
 const unreadListeners = new Set<() => void>();
 let currentActiveUserId: string | null = null;
 let desiredSecondaryIds = new Set<string>();
+let lastKnownAccounts: SecondaryAccountDescriptor[] = [];
 
 let unreadSnapshot: Record<string, number> = {};
 
@@ -201,9 +202,13 @@ async function startWatcherForAccount(acc: SecondaryAccountDescriptor): Promise<
   };
   activeWatchers.set(acc.id, entry);
 
+  let lastPushBindAttemptAt = 0;
   const bindDevicePushToken = (token: string | null) => {
     if (entry.disposed || !token || hasRegisteredRemotePushForUser(acc.id)) return;
     if (!client.connectionState().isWebSocketConnected) return;
+    const now = Date.now();
+    if (now - lastPushBindAttemptAt < 10_000) return;
+    lastPushBindAttemptAt = now;
     void client
       .mutation(api.users.savePushToken, { expoPushToken: token })
       .then(() => {
@@ -264,6 +269,11 @@ async function startWatcherForAccount(acc: SecondaryAccountDescriptor): Promise<
       return;
     }
 
+    // 若冷启动时序导致首帧未能绑定推送令牌，在后续在线更新时按 10s 节流自动补绑
+    if (!hasRegisteredRemotePushForUser(acc.id)) {
+      bindDevicePushToken(getActiveDevicePushToken());
+    }
+
     const freshIncoming = data.incoming.filter(
       (m) => m.id && !entry.seenIds.has(m.id) && !m.isRecalled && !m.isRead,
     );
@@ -307,6 +317,7 @@ export function syncSecondaryAccountWatchers(
   activeUserId: string | null,
   knownAccounts: SecondaryAccountDescriptor[],
 ): void {
+  lastKnownAccounts = knownAccounts;
   if (!activeUserId) {
     stopAllSecondaryWatchers();
     return;
@@ -328,4 +339,11 @@ export function syncSecondaryAccountWatchers(
   for (const acc of desired) {
     void startWatcherForAccount(acc);
   }
+}
+
+/** 切号或添加账号中途失败回滚时，重新拉起被提前暂停的副账号后台监听 */
+export function resyncSecondaryWatchers(activeUserId?: string | null): void {
+  const uid = activeUserId !== undefined ? activeUserId : currentActiveUserId;
+  if (!uid || lastKnownAccounts.length === 0) return;
+  syncSecondaryAccountWatchers(uid, lastKnownAccounts);
 }

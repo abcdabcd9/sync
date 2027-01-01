@@ -38,6 +38,7 @@ export default function ChatSearchScreen() {
   const [isSearching, setIsSearching] = useState(false);
 
   const searchInFlightRef = useRef(false);
+  const sendInFlightRef = useRef(false);
   const lastQueriedRef = useRef('');
 
   const handleSearchAdd = useCallback(async () => {
@@ -56,6 +57,10 @@ export default function ChatSearchScreen() {
       Alert.alert('提示', '请先登录后再搜索好友。');
       return;
     }
+    if (!convexClient.connectionState().isWebSocketConnected) {
+      Alert.alert('当前处于离线状态', '搜索好友需要联网，请恢复网络后重试。');
+      return;
+    }
 
     Keyboard.dismiss();
     setIsSearching(true);
@@ -70,13 +75,30 @@ export default function ChatSearchScreen() {
       avatarUrl: string | null;
       allowFriendRequest: boolean;
     } | null = null;
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      targetUser = await convexClient.query(api.users.searchBySyncId, { keyword });
-    } catch {
+      targetUser = await Promise.race([
+        convexClient.query(api.users.searchBySyncId, { keyword }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('SEARCH_TIMEOUT')), 8000);
+        }),
+      ]);
+    } catch (e) {
+      if ((e as { message?: unknown } | null)?.message === 'SEARCH_TIMEOUT') {
+        timedOut = true;
+      }
       targetUser = null;
     } finally {
+      if (timer) clearTimeout(timer);
       searchInFlightRef.current = false;
       setIsSearching(false);
+    }
+
+    if (timedOut) {
+      lastQueriedRef.current = '';
+      Alert.alert('搜索超时', '网络响应超时，请稍后重试。');
+      return;
     }
 
     if (!targetUser) {
@@ -103,12 +125,25 @@ export default function ChatSearchScreen() {
       {
         text: '发送请求',
         onPress: async () => {
-          haptic.success();
+          if (sendInFlightRef.current) return;
           if (!user?.id || !convexClient) return;
+          if (!convexClient.connectionState().isWebSocketConnected) {
+            lastQueriedRef.current = '';
+            Alert.alert('当前处于离线状态', '发送好友请求需要联网，请恢复网络后重试。');
+            return;
+          }
+          sendInFlightRef.current = true;
+          haptic.success();
+          let sendTimer: ReturnType<typeof setTimeout> | null = null;
           try {
-            const res = await convexClient.mutation(api.friends.sendRequest, {
-              toUserId: targetUser.id,
-            });
+            const res = await Promise.race([
+              convexClient.mutation(api.friends.sendRequest, {
+                toUserId: targetUser.id,
+              }),
+              new Promise<never>((_, reject) => {
+                sendTimer = setTimeout(() => reject(new Error('SEND_REQ_TIMEOUT')), 8000);
+              }),
+            ]);
             if ('alreadyFriends' in res && res.alreadyFriends) {
               Alert.alert('提示', '你们已经是好友了');
             } else {
@@ -122,8 +157,15 @@ export default function ChatSearchScreen() {
             }
           } catch (e) {
             lastQueriedRef.current = '';
-            const msg = (e as { data?: { message?: string } } | null)?.data?.message;
-            Alert.alert('发送失败', msg || '好友请求发送失败，请稍后重试。');
+            const msg = (e as { data?: { message?: string }; message?: string } | null)?.data?.message;
+            const rawMsg = String((e as { message?: unknown } | null)?.message ?? '');
+            Alert.alert(
+              '发送失败',
+              rawMsg === 'SEND_REQ_TIMEOUT' ? '网络响应超时，请稍后重试。' : msg || '好友请求发送失败，请稍后重试。',
+            );
+          } finally {
+            if (sendTimer) clearTimeout(sendTimer);
+            sendInFlightRef.current = false;
           }
         },
       },

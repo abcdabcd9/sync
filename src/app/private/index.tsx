@@ -23,6 +23,7 @@ import { useQuery } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
 import {
+  cancelPendingNoteCreate,
   enqueueOutboxOp,
   onOutboxNoteSynced,
   useOutboxPrivateNoteOverlay,
@@ -242,9 +243,38 @@ export default function PrivateSpaceScreen() {
   const insets = useSafeAreaInsets();
   const { user } = useAuth()!;
 
-  const storageKey = `@sync_private_vault_v1_${user?.id || 'guest'}`;
+  const uid = user?.id || 'guest';
+  const storageKey = `@sync_private_vault_v1_${uid}`;
+  const cloudCacheKey = `@sync_private_cloud_notes_v1_${uid}`;
   const [tab, setTab] = useState<'notes' | 'photos'>('notes');
-  const [vault, setVault] = useState<PrivateVaultData>({ notes: [], photos: [] });
+  const [vaultState, setVaultState] = useState<{ owner: string; data: PrivateVaultData }>({
+    owner: uid,
+    data: { notes: [], photos: [] },
+  });
+  const vault = useMemo<PrivateVaultData>(
+    () => (vaultState.owner === uid ? vaultState.data : { notes: [], photos: [] }),
+    [vaultState, uid],
+  );
+  const setVault = useCallback(
+    (updater: PrivateVaultData | ((prev: PrivateVaultData) => PrivateVaultData)) => {
+      setVaultState((prev) => {
+        const base = prev.owner === uid ? prev.data : { notes: [], photos: [] };
+        const next = typeof updater === 'function' ? updater(base) : updater;
+        return { owner: uid, data: next };
+      });
+    },
+    [uid],
+  );
+
+  type CachedCloudNote = { _id: Id<'privateNotes'>; title: string; content: string; updatedAt: number };
+  const [cachedCloudState, setCachedCloudState] = useState<{ owner: string; notes: CachedCloudNote[] }>({
+    owner: uid,
+    notes: [],
+  });
+  const cachedCloudNotes = useMemo(
+    () => (cachedCloudState.owner === uid ? cachedCloudState.notes : []),
+    [cachedCloudState, uid],
+  );
   const [swipedNoteId, setSwipedNoteId] = useState<string | null>(null);
 
   const cloudNotes = useQuery(api.social.listPrivateNotes, user ? {} : 'skip');
@@ -258,26 +288,61 @@ export default function PrivateSpaceScreen() {
 
   useEffect(() => {
     let cancelled = false;
-    AsyncStorage.getItem(storageKey)
-      .then((raw) => {
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setSwipedNoteId(null);
+      setEditingNote(null);
+      setNoteModalOpen(false);
+      setPreviewPhoto(null);
+      setPhotoPickerOpen(false);
+    });
+    Promise.all([
+      AsyncStorage.getItem(storageKey).catch(() => null),
+      AsyncStorage.getItem(cloudCacheKey).catch(() => null),
+    ])
+      .then(([raw, rawCloud]) => {
         if (cancelled) return;
-        if (!raw) {
-          setVault({ notes: [], photos: [] });
-          return;
+        let nextVault: PrivateVaultData = { notes: [], photos: [] };
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw) as Partial<PrivateVaultData>;
+            nextVault = {
+              notes: Array.isArray(parsed.notes) ? parsed.notes : [],
+              photos: Array.isArray(parsed.photos) ? parsed.photos : [],
+            };
+          } catch {}
         }
-        const parsed = JSON.parse(raw) as Partial<PrivateVaultData>;
-        setVault({
-          notes: Array.isArray(parsed.notes) ? parsed.notes : [],
-          photos: Array.isArray(parsed.photos) ? parsed.photos : [],
-        });
+        let nextCloud: CachedCloudNote[] = [];
+        if (rawCloud) {
+          try {
+            const parsed = JSON.parse(rawCloud) as CachedCloudNote[];
+            if (Array.isArray(parsed)) nextCloud = parsed;
+          } catch {}
+        }
+        setVaultState({ owner: uid, data: nextVault });
+        setCachedCloudState({ owner: uid, notes: nextCloud });
       })
       .catch(() => {
-        if (!cancelled) setVault({ notes: [], photos: [] });
+        if (!cancelled) {
+          setVaultState({ owner: uid, data: { notes: [], photos: [] } });
+          setCachedCloudState({ owner: uid, notes: [] });
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [storageKey]);
+  }, [uid, storageKey, cloudCacheKey]);
+
+  useEffect(() => {
+    if (!cloudNotes || !user?.id) return;
+    const slim: CachedCloudNote[] = cloudNotes.map((cn) => ({
+      _id: cn._id,
+      title: cn.title,
+      content: cn.content,
+      updatedAt: cn.updatedAt,
+    }));
+    AsyncStorage.setItem(cloudCacheKey, JSON.stringify(slim)).catch(() => {});
+  }, [cloudNotes, user?.id, cloudCacheKey]);
 
   const noteOverlay = useOutboxPrivateNoteOverlay(user?.id);
 
@@ -292,9 +357,9 @@ export default function PrivateSpaceScreen() {
         return next;
       });
     });
-  }, [storageKey]);
+  }, [storageKey, setVault]);
 
-  // 纯派生合并 Convex 云端笔记 + 离线队列增改删覆盖层 + 本机未同步笔记（离线改云端笔记 0 丢失、联网 0 闪回）
+  // 纯派生合并 Convex 云端笔记（含离线冷启动本地快照）+ 离线队列增改删覆盖层 + 本机未同步笔记
   const visibleNotes = useMemo<PrivateNote[]>(() => {
     const upsertByNoteId = new Map<string, (typeof noteOverlay.upserts)[number]>();
     const pendingCreates: PrivateNote[] = [];
@@ -311,7 +376,8 @@ export default function PrivateSpaceScreen() {
       }
     }
 
-    const cloudMapped: PrivateNote[] = (cloudNotes ?? [])
+    const baseCloud = cloudNotes ?? cachedCloudNotes;
+    const cloudMapped: PrivateNote[] = baseCloud
       .filter((cn) => !noteOverlay.deletedIds.has(String(cn._id)))
       .map((cn) => {
         const pendingEdit = upsertByNoteId.get(String(cn._id));
@@ -329,7 +395,7 @@ export default function PrivateSpaceScreen() {
       (n) => !n.cloudId && !knownIds.has(n.id) && !noteOverlay.deletedIds.has(n.id),
     );
     return [...cloudMapped, ...pendingCreates, ...unsyncedLocal].sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [cloudNotes, vault.notes, noteOverlay]);
+  }, [cloudNotes, cachedCloudNotes, vault.notes, noteOverlay]);
 
   const commitVault = useCallback(
     (updater: (prev: PrivateVaultData) => PrivateVaultData) => {
@@ -339,7 +405,7 @@ export default function PrivateSpaceScreen() {
         return next;
       });
     },
-    [storageKey],
+    [storageKey, setVault],
   );
 
   const openNewNote = () => {
@@ -410,11 +476,15 @@ export default function PrivateSpaceScreen() {
         onPress: () => {
           commitVault((prev) => ({ ...prev, notes: prev.notes.filter((n) => n.id !== noteId) }));
           setNoteModalOpen(false);
-          if (target?.cloudId && user?.id) {
-            enqueueOutboxOp(user.id, {
-              kind: 'social.deletePrivateNote',
-              payload: { noteId: String(target.cloudId) },
-            });
+          if (user?.id) {
+            if (target?.cloudId) {
+              enqueueOutboxOp(user.id, {
+                kind: 'social.deletePrivateNote',
+                payload: { noteId: String(target.cloudId) },
+              });
+            } else {
+              cancelPendingNoteCreate(user.id, noteId);
+            }
           }
           haptic.success();
         },

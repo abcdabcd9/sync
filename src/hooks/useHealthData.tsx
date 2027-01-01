@@ -9,11 +9,11 @@ import {
   useRef,
 } from 'react';
 import type { ReactNode } from 'react';
-import { AppState } from 'react-native';
+import { AppState, DeviceEventEmitter } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { api } from '../../convex/_generated/api';
 import { convexClient } from '../services/convex';
-import { enqueueOutboxOp } from '../services/offlineOutbox';
+import { enqueueOutboxOp, getPendingHealthPlanPrefs } from '../services/offlineOutbox';
 import { sendPushNotification } from '../services/pushService';
 import { useAuth } from './useAuth';
 import { useTimeSync } from './health/useTimeSync';
@@ -223,11 +223,12 @@ export function HealthProvider({ children }: HealthProviderProps) {
   //    采用 React 官方推荐的「渲染期调整 state」模式（而非 effect 内 setState），
   //    既能在读取新账号数据前完成重置，又避免级联渲染告警。
   //    ⚠️ 渲染期只允许 setState，不允许写 ref / 模块级副作用（react-hooks/refs）。
-  const [prevProfileOwner, setPrevProfileOwner] = useState<string | null>(user?.id ?? null);
-  if (prevProfileOwner !== (user?.id ?? null)) {
-    setPrevProfileOwner(user?.id ?? null);
+  const [prevProfileOwner, setPrevProfileOwner] = useState<string>(currentOwnerKey);
+  if (prevProfileOwner !== currentOwnerKey) {
+    setPrevProfileOwner(currentOwnerKey);
     setProfile(null);
     setProfileLoading(!!user?.id);
+    setDateAnomalyNotice(null);
   }
 
   // 🆔 X-01（复审返工 CR-02）：owner 的**唯一权威**是 AuthProvider。
@@ -332,7 +333,7 @@ export function HealthProvider({ children }: HealthProviderProps) {
       if (!isIdentityCurrent(originSnapshot)) return;
     }
 
-    // 3️⃣ 再拉云端（Convex），断网直接跳过，带 6s 超时防挂起
+    // 3️⃣ 再拉云端（Convex），断网跳过云端但仍从本地缓存恢复搭子当日记录
     if (user && convexClient && convexClient.connectionState().isWebSocketConnected) {
       try {
         const me = await Promise.race([
@@ -341,6 +342,7 @@ export function HealthProvider({ children }: HealthProviderProps) {
         ]);
 
         if (!isIdentityCurrent(originSnapshot)) return;
+        if (me && me.id !== loadOwnerId) return;
 
         const pId = me?.partnerId ?? null;
 
@@ -374,12 +376,13 @@ export function HealthProvider({ children }: HealthProviderProps) {
           profileUserIdRef.current === loadOwnerId &&
           getSessionEpoch() === loadEpoch
         ) {
+          const pendingPrefs = getPendingHealthPlanPrefs(loadOwnerId);
           hydrateFromCloud(
             {
               waterAmount: myData.water_amount,
               mealsStatus: myData.meals_status,
-              maxWater: myData.max_water,
-              motto: myData.motto,
+              maxWater: pendingPrefs?.waterGoalMl ?? myData.max_water,
+              motto: pendingPrefs?.motto ?? myData.motto,
             } as HydrateFromCloudData,
             loadOwnerId,
             loadEpoch
@@ -394,6 +397,13 @@ export function HealthProvider({ children }: HealthProviderProps) {
       } catch (e) {
         console.warn('离线状态，继续使用本地缓存的个人资料');
         console.warn('云端同步失败，降级使用本地数据', (e as { message?: string } | null)?.message ?? e);
+      }
+    } else if (user) {
+      // 离线冷启动：从已缓存的个人资料中读取 bound_partner_id 并秒开搭子健康缓存
+      const cachedProfile = await readProfileCache(user.id).catch(() => null);
+      const cachedPartnerId = partnerId || cachedProfile?.bound_partner_id || null;
+      if (cachedPartnerId && isIdentityCurrent(originSnapshot)) {
+        await fetchPartnerRecord(cachedPartnerId, currentDayStr).catch(() => {});
       }
     }
   };
@@ -412,6 +422,14 @@ export function HealthProvider({ children }: HealthProviderProps) {
     loadProfile();
   }, [loadProfile, user?.id]);
 
+  // 🌐 监听全局断网重连信号：联网恢复瞬间自动把离线饮水/三餐待同步队列补传上云
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      void flushNow();
+    });
+    return () => sub.remove();
+  }, [flushNow]);
+
   useEffect(() => {
     // 🛡️ Round 4A / CR4-02：AppState 监听器在**注册时**绑定来源身份。
     //    该 effect 依赖 [user, ...]，身份切换会重建监听器；旧监听器在 remove 前
@@ -423,15 +441,24 @@ export function HealthProvider({ children }: HealthProviderProps) {
         // 🛡️ Round 4A / CR4-02：事件到达时先校验来源身份（同步路径）。
         if (!isIdentityCurrent(listenerOrigin)) return;
 
+        // 切回前台先静默补传离线期间的待同步记录
+        void flushNow();
+
         // App 切回前台时，会顺带执行 loadAllData 里的最新一次对表校准！
         const currentDayStr = getDateStr();
         if (lastActiveDate && lastActiveDate !== currentDayStr) {
           loadAllDataRef.current();
-        } else if (user && convexClient) {
-          convexClient
-            .query(api.users.getMe, {})
+        } else if (user && convexClient && convexClient.connectionState().isWebSocketConnected) {
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          Promise.race([
+            convexClient.query(api.users.getMe, {}),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error('fg-me-timeout')), 6000);
+            }),
+          ])
             .then((me) => {
               if (!isIdentityCurrent(listenerOrigin)) return;
+              if (me && me.id !== listenerOrigin.userId) return;
               const pId = me?.partnerId ?? null;
               if (pId) {
                 if (pId !== partnerId) bindPartner(pId);
@@ -451,7 +478,10 @@ export function HealthProvider({ children }: HealthProviderProps) {
                 });
               }
             })
-            .catch(() => {});
+            .catch(() => {})
+            .finally(() => {
+              if (timer) clearTimeout(timer);
+            });
         }
       } else if (nextAppState === 'background' || nextAppState === 'inactive') {
         // 🚨 进入后台前，强制提交还在防抖队列里的数据，防止丢失
@@ -660,11 +690,12 @@ export function HealthProvider({ children }: HealthProviderProps) {
     const selectionIdAtStart = selectedMeal ? selectedMeal.selectionId : null;
     userInteractedRef.current = true;
 
-    // ① storage 纯本地修改 → ② Haptics → ③ cloud.syncToCloud（防抖）→ ④ 立即关闭弹窗（绝不被离线网络查询阻塞）
-    const newMeals: MealsStatus = { ...mealsStatus, [meal]: true };
+    // ① storage 纯本地修改（同步更新 shadow ref 防饮水+三餐连点竞态）→ ② Haptics → ③ cloud.syncToCloud → ④ 立即关闭弹窗
+    const newMeals: MealsStatus = { ...mealsStatusRef.current, [meal]: true };
+    mealsStatusRef.current = newMeals;
     setMeals(newMeals);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    if (!isBackwardSkew()) syncToCloud(waterAmount, newMeals, todayStr);
+    if (!isBackwardSkew()) syncToCloud(waterAmountRef.current, newMeals, todayStr);
     setSelectedMeal(prev => {
       if (!prev) return prev;
       if (prev.selectionId !== selectionIdAtStart) return prev;
@@ -694,7 +725,7 @@ export function HealthProvider({ children }: HealthProviderProps) {
         void sendPushNotification(targetId, '', `完成了 ${meal} 饮食打卡`, { type: 'health' });
       }
     }
-  }, [visibleSelectedMeal, selectedMeal, mealsStatus, waterAmount, user, partnerId, bindPartner, syncToCloud, setMeals, originSnapshot, isIdentityCurrent, isBackwardSkew, rejectDueToSkew, todayStr]);
+  }, [visibleSelectedMeal, selectedMeal, mealsStatus, user, partnerId, bindPartner, syncToCloud, setMeals, originSnapshot, isIdentityCurrent, isBackwardSkew, rejectDueToSkew, todayStr]);
 
   const undoCheck = useCallback(() => {
     // 🛡️ Round 4A 收尾 / R4A-01：同 confirmCheck，使用按当前身份派生的餐次名。
@@ -713,12 +744,13 @@ export function HealthProvider({ children }: HealthProviderProps) {
     const selectionIdAtStart = selectedMeal ? selectedMeal.selectionId : null;
     userInteractedRef.current = true;
 
-    // ① storage 纯本地修改 → ② Haptics → ③ cloud.syncToCloud（防抖）
-    const newMeals: MealsStatus = { ...mealsStatus, [meal]: false };
+    // ① storage 纯本地修改（同步更新 shadow ref）→ ② Haptics → ③ cloud.syncToCloud（防抖）
+    const newMeals: MealsStatus = { ...mealsStatusRef.current, [meal]: false };
+    mealsStatusRef.current = newMeals;
     setMeals(newMeals);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     // 🛡️ BLOCK-01：回拨期间归属不确定 → 不同步云端，仅保留本地。
-    if (!isBackwardSkew()) syncToCloud(waterAmount, newMeals, todayStr);
+    if (!isBackwardSkew()) syncToCloud(waterAmountRef.current, newMeals, todayStr);
     // 🛡️ Round 4A 收尾 / R4A-02（修复 2）：仅当实例仍是本次操作对应的实例才清理，
     //    避免误清空同账号新打开的餐次选择。
     setSelectedMeal(prev => {
@@ -726,7 +758,7 @@ export function HealthProvider({ children }: HealthProviderProps) {
       if (prev.selectionId !== selectionIdAtStart) return prev;
       return null;
     });
-  }, [visibleSelectedMeal, selectedMeal, mealsStatus, waterAmount, syncToCloud, setMeals, originSnapshot, isIdentityCurrent, isBackwardSkew, rejectDueToSkew, todayStr]);
+  }, [visibleSelectedMeal, selectedMeal, mealsStatus, syncToCloud, setMeals, originSnapshot, isIdentityCurrent, isBackwardSkew, rejectDueToSkew, todayStr]);
 
   /**
    * 解绑/绑定后强制刷新伴侣关系（供 bind_partner 等页面调用）。
@@ -800,10 +832,13 @@ export function HealthProvider({ children }: HealthProviderProps) {
       return;
     }
     userInteractedRef.current = true;
+    const emptyMeals: MealsStatus = { '早餐': false, '午餐': false, '晚餐': false };
+    waterAmountRef.current = 0;
+    mealsStatusRef.current = emptyMeals;
     resetTodayLocal();
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     // 🛡️ BLOCK-01：回拨期间归属不确定 → 不同步云端，仅保留本地重置。
-    if (!isBackwardSkew()) syncToCloud(0, { '早餐': false, '午餐': false, '晚餐': false }, todayStr);
+    if (!isBackwardSkew()) syncToCloud(0, emptyMeals, todayStr);
   }, [syncToCloud, resetTodayLocal, originSnapshot, isIdentityCurrent, isBackwardSkew, rejectDueToSkew, todayStr]);
 
   // 🛡️ Round 4A 收尾 / R4A-01：饮食详情选中态必须绑定「回调创建时身份」。

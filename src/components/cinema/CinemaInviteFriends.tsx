@@ -1,5 +1,6 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { useQuery } from 'convex/react';
@@ -34,22 +35,88 @@ export default function CinemaInviteFriends({
   const [query, setQuery] = useState('');
   const [invitedIds, setInvitedIds] = useState<Set<string>>(() => new Set());
   const [sendingId, setSendingId] = useState<string | null>(null);
+  const [cachedFriendsState, setCachedFriendsState] = useState<{
+    ownerId: string;
+    items: InviteFriendItem[];
+  } | null>(null);
 
-  const loading = Boolean(user) && convexFriends === undefined;
+  const prevScopeRef = useRef(`${user?.id ?? ''}::${roomId ?? ''}`);
+  useEffect(() => {
+    const nextScope = `${user?.id ?? ''}::${roomId ?? ''}`;
+    if (prevScopeRef.current === nextScope) return;
+    prevScopeRef.current = nextScope;
+    queueMicrotask(() => {
+      setQuery('');
+      setInvitedIds(new Set());
+      setSendingId(null);
+    });
+  }, [user?.id, roomId]);
+
+  useEffect(() => {
+    const uid = user?.id;
+    if (!uid) return undefined;
+    let cancelled = false;
+    AsyncStorage.getItem(`@friends_list_${uid}`)
+      .then((raw) => {
+        if (cancelled) return;
+        if (!raw) {
+          setCachedFriendsState({ ownerId: uid, items: [] });
+          return;
+        }
+        const parsed = JSON.parse(raw) as {
+          id?: string;
+          remark?: string | null;
+          nickname?: string | null;
+          username?: string | null;
+          avatar_url?: string | null;
+          sync_id?: string | null;
+        }[];
+        if (Array.isArray(parsed)) {
+          setCachedFriendsState({
+            ownerId: uid,
+            items: parsed
+              .filter((f): f is typeof f & { id: string } => Boolean(f?.id))
+              .map((f) => {
+                const displayName =
+                  f.remark?.trim() || f.nickname?.trim() || f.username?.trim() || 'Sync 好友';
+                return {
+                  id: f.id,
+                  name: displayName,
+                  initial: displayName.slice(0, 1).toUpperCase() || 'S',
+                  avatarUrl: f.avatar_url ?? null,
+                  subtitle: f.sync_id ? `Sync ID: ${f.sync_id}` : '',
+                };
+              }),
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setCachedFriendsState({ ownerId: uid, items: [] });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
+
+  const activeCached =
+    user?.id && cachedFriendsState?.ownerId === user.id ? cachedFriendsState.items : null;
+  const loading = Boolean(user) && convexFriends === undefined && activeCached === null;
 
   const friends = useMemo<InviteFriendItem[]>(() => {
-    if (!convexFriends) return [];
-    return convexFriends.map((f) => {
-      const displayName = f.remark?.trim() || f.nickname?.trim() || f.username?.trim() || 'Sync 好友';
-      return {
-        id: f.id,
-        name: displayName,
-        initial: displayName.slice(0, 1).toUpperCase() || 'S',
-        avatarUrl: f.avatarUrl ?? null,
-        subtitle: `Sync ID: ${f.syncId}`,
-      };
-    });
-  }, [convexFriends]);
+    if (convexFriends) {
+      return convexFriends.map((f) => {
+        const displayName = f.remark?.trim() || f.nickname?.trim() || f.username?.trim() || 'Sync 好友';
+        return {
+          id: f.id,
+          name: displayName,
+          initial: displayName.slice(0, 1).toUpperCase() || 'S',
+          avatarUrl: f.avatarUrl ?? null,
+          subtitle: `Sync ID: ${f.syncId}`,
+        };
+      });
+    }
+    return activeCached ?? [];
+  }, [convexFriends, activeCached]);
 
   const filteredFriends = useMemo(() => {
     const keyword = query.trim().toLowerCase();

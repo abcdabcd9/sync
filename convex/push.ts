@@ -69,7 +69,8 @@ export const sendPush = action({
             ...(data ?? {}),
             targetName: info.senderName,
             recipientId: info.recipientId,
-            recipientName: info.recipientName,
+            ...(info.isMultiAccountDevice ? { recipientName: info.recipientName } : {}),
+            isMultiAccountDevice: info.isMultiAccountDevice,
           },
         }),
       });

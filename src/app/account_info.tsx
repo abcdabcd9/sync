@@ -24,14 +24,14 @@ import { useHealthData } from '../hooks/useHealthData';
 import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
 import { convexClient } from '../services/convex';
-import { enqueueOutboxOp } from '../services/offlineOutbox';
+import { enqueueOutboxOp, useOutboxProfileOverlay } from '../services/offlineOutbox';
 import {
   readProfileCache,
   writeProfileCache,
   normalizeProfile,
   type ProfileCacheRecord,
 } from '../hooks/profile/useProfileCache';
-import SettingsPage, { Group, useSettingsSplit } from '../components/settings/SettingsPage';
+import SettingsPage, { Group } from '../components/settings/SettingsPage';
 import SemanticIcon from '../components/ui/SemanticIcon';
 import AppleSpringModal from '../components/ui/AppleSpringModal';
 import ActionSheetModal from '../components/ui/ActionSheetModal';
@@ -44,12 +44,27 @@ import { getInitialChar, profileColors, profileType } from '../components/profil
 
 // 🔒 输入长度与格式的硬性约束（与 Convex 服务端保持一致）
 const NICKNAME_MAX = 32;
+const BIO_MAX = 80;
 const SYNC_ID_MIN = 4;
 const SYNC_ID_MAX = 24;
 const SYNC_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 // 云端 profiles 查询超时（毫秒）。超时即降级到本地缓存，绝不让界面永久转圈。
 const PROFILE_FETCH_TIMEOUT_MS = 8000;
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(label)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 const validateNickname = (value: string) => {
   const v = (value || '').trim();
@@ -73,14 +88,27 @@ export default function AccountInfoScreen() {
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const router = useRouter();
-  const settingsSplit = useSettingsSplit();
   const { user } = useAuth()!;
   const health = useHealthData();
+  const profileOverlay = useOutboxProfileOverlay(user?.id);
+  const currentUid = user?.id ?? null;
+  const activeUserIdRef = useRef<string | null>(currentUid);
+  useEffect(() => {
+    activeUserIdRef.current = currentUid;
+  }, [currentUid]);
 
-  const [profile, setProfile] = useState<ProfileCacheRecord | null>(null);
+  const [profileState, setProfileState] = useState<{ owner: string | null; data: ProfileCacheRecord | null }>({
+    owner: currentUid,
+    data: null,
+  });
+  const profile = profileState.owner === currentUid ? profileState.data : null;
+  const setProfile = useCallback(
+    (next: ProfileCacheRecord | null) => setProfileState({ owner: currentUid, data: next }),
+    [currentUid],
+  );
   const [loadingProfile, setLoadingProfile] = useState(true);
 
-  const [activeModal, setActiveModal] = useState<'nickname' | 'syncId' | null>(null);
+  const [activeModal, setActiveModal] = useState<'nickname' | 'syncId' | 'bio' | null>(null);
   const [avatarSheetVisible, setAvatarSheetVisible] = useState(false);
   const [avatarCropVisible, setAvatarCropVisible] = useState(false);
   const [avatarToast, setAvatarToast] = useState<{ kind: 'uploading' | 'success' | 'error'; text: string } | null>(null);
@@ -101,13 +129,48 @@ export default function AccountInfoScreen() {
   useEffect(() => () => {
     if (avatarToastTimerRef.current) clearTimeout(avatarToastTimerRef.current);
   }, []);
-  const [localAvatarUri, setLocalAvatarUri] = useState<string | null>(null);
-  const [localCoverUri, setLocalCoverUri] = useState<string | null>(null);
+  const [localMediaState, setLocalMediaState] = useState<{
+    owner: string | null;
+    avatarUri: string | null;
+    coverUri: string | null;
+  }>({ owner: currentUid, avatarUri: null, coverUri: null });
+  const localAvatarUri = localMediaState.owner === currentUid ? localMediaState.avatarUri : null;
+  const localCoverUri = localMediaState.owner === currentUid ? localMediaState.coverUri : null;
+  const setLocalAvatarUri = useCallback(
+    (uri: string | null) =>
+      setLocalMediaState((prev) => ({
+        owner: currentUid,
+        avatarUri: uri,
+        coverUri: prev.owner === currentUid ? prev.coverUri : null,
+      })),
+    [currentUid],
+  );
+  const setLocalCoverUri = useCallback(
+    (uri: string | null) =>
+      setLocalMediaState((prev) => ({
+        owner: currentUid,
+        avatarUri: prev.owner === currentUid ? prev.avatarUri : null,
+        coverUri: uri,
+      })),
+    [currentUid],
+  );
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [editValue, setEditValue] = useState<string | null | undefined>('');
   const [isSaving, setIsSaving] = useState(false);
 
-  const [boundPartnerName, setBoundPartnerName] = useState('未绑定');
+  const [partnerNameState, setPartnerNameState] = useState<{ owner: string | null; name: string }>({
+    owner: currentUid,
+    name: '未绑定',
+  });
+  const boundPartnerName = partnerNameState.owner === currentUid ? partnerNameState.name : '未绑定';
+  const setBoundPartnerName = useCallback(
+    (next: string | ((prev: string) => string)) =>
+      setPartnerNameState((prev) => {
+        const base = prev.owner === currentUid ? prev.name : '未绑定';
+        return { owner: currentUid, name: typeof next === 'function' ? next(base) : next };
+      }),
+    [currentUid],
+  );
 
   const profileRef = React.useRef<ProfileCacheRecord | null>(null);
   useEffect(() => {
@@ -116,52 +179,61 @@ export default function AccountInfoScreen() {
 
   useEffect(() => {
     let isMounted = true;
+    const uid = user?.id ?? null;
+    queueMicrotask(() => {
+      if (!isMounted) return;
+      setActiveModal(null);
+      setAvatarSheetVisible(false);
+      setAvatarCropVisible(false);
+      setCoverSheetVisible(false);
+      setCoverPickerVisible(false);
+    });
     const fetchProfileData = async () => {
-      if (!user) {
+      if (!user || !uid) {
         if (isMounted) setLoadingProfile(false);
         return;
       }
 
       // 1. 第 0 帧：本地缓存优先
-      const cached = await readProfileCache(user.id);
-      if (cached && isMounted) {
+      const cached = await readProfileCache(uid);
+      if (!isMounted || activeUserIdRef.current !== uid) return;
+      if (cached) {
         setProfile(cached);
         setLoadingProfile(false);
       }
 
-      // 2. 云端刷新（Convex + 超时保护）
+      // 2. 云端刷新（仅联网时触发 + 超时保护 + 身份归属校验）
       let latestPartnerId: string | null = cached?.bound_partner_id ?? null;
-      try {
-        if (!convexClient) throw new Error('convex-not-configured');
-        const timeoutPromise = new Promise<never>((_, reject) => {
-          setTimeout(() => reject(new Error('profile-fetch-timeout')), PROFILE_FETCH_TIMEOUT_MS);
-        });
-
-        const me = await Promise.race([
-          convexClient.query(api.users.getMe, {}),
-          timeoutPromise,
-        ]);
-
-        if (me) {
-          latestPartnerId = me.partnerId ?? null;
-          const nextProfile = normalizeProfile({
-            id: me.id,
-            username: me.username,
-            sync_id: me.syncId,
-            nickname: me.nickname,
-            motto: me.bio ?? null,
-            avatar_url: me.avatarUrl ?? null,
-            cover_url: me.coverUrl ?? null,
-            bound_partner_id: me.partnerId ?? null,
-            last_id_modified_at: me.syncIdUpdatedAt
-              ? new Date(me.syncIdUpdatedAt).toISOString()
-              : null,
-          });
-          if (isMounted) setProfile(nextProfile);
-          writeProfileCache(nextProfile);
+      const isOnline = Boolean(convexClient?.connectionState().isWebSocketConnected);
+      if (convexClient && isOnline) {
+        try {
+          const me = await withTimeout(
+            convexClient.query(api.users.getMe, {}),
+            PROFILE_FETCH_TIMEOUT_MS,
+            'profile-fetch-timeout',
+          );
+          if (!isMounted || activeUserIdRef.current !== uid) return;
+          if (me && me.id === uid) {
+            latestPartnerId = me.partnerId ?? null;
+            const nextProfile = normalizeProfile({
+              id: me.id,
+              username: me.username,
+              sync_id: me.syncId,
+              nickname: me.nickname,
+              motto: me.bio ?? null,
+              avatar_url: me.avatarUrl ?? null,
+              cover_url: me.coverUrl ?? null,
+              bound_partner_id: me.partnerId ?? null,
+              last_id_modified_at: me.syncIdUpdatedAt
+                ? new Date(me.syncIdUpdatedAt).toISOString()
+                : null,
+            });
+            setProfile(nextProfile);
+            writeProfileCache(nextProfile);
+          }
+        } catch (e) {
+          console.warn('离线状态，继续使用本地缓存的个人资料', (e as { message?: unknown } | null)?.message ?? e);
         }
-      } catch (e) {
-        console.warn('离线状态，继续使用本地缓存的个人资料', (e as { message?: unknown } | null)?.message ?? e);
       }
 
       // 3. 本地缓存优先恢复搭子昵称
@@ -169,7 +241,7 @@ export default function AccountInfoScreen() {
       try {
         const cachedPartnerId = latestPartnerId || cached?.bound_partner_id || null;
         if (cachedPartnerId && !cachedPartnerName) {
-          const friendsRaw = await AsyncStorage.getItem(`@friends_list_${user.id}`);
+          const friendsRaw = await AsyncStorage.getItem(`@friends_list_${uid}`);
           const cachedFriends = friendsRaw ? JSON.parse(friendsRaw) : null;
           if (Array.isArray(cachedFriends)) {
             const hit = cachedFriends.find((f) => f && f.id === cachedPartnerId);
@@ -180,15 +252,21 @@ export default function AccountInfoScreen() {
         console.warn('⚠️ 读取本地好友缓存（搭子昵称）失败:', (cacheError as { message?: unknown } | null)?.message ?? cacheError);
       }
 
-      if (cachedPartnerName && isMounted) {
+      if (!isMounted || activeUserIdRef.current !== uid) return;
+      if (cachedPartnerName) {
         setBoundPartnerName(cachedPartnerName);
       }
 
       try {
-        if (latestPartnerId && convexClient && isMounted) {
-          const rows = await convexClient.query(api.users.getProfilesByIds, {
-            ids: [latestPartnerId as Id<'users'>],
-          });
+        if (latestPartnerId && convexClient && convexClient.connectionState().isWebSocketConnected) {
+          const rows = await withTimeout(
+            convexClient.query(api.users.getProfilesByIds, {
+              ids: [latestPartnerId as Id<'users'>],
+            }),
+            PROFILE_FETCH_TIMEOUT_MS,
+            'partner-profile-timeout',
+          );
+          if (!isMounted || activeUserIdRef.current !== uid) return;
           const pName = rows?.[0];
           if (pName) {
             const partnerName = pName.nickname || pName.username;
@@ -197,13 +275,13 @@ export default function AccountInfoScreen() {
               writeProfileCache({
                 ...(cached || {}),
                 ...(profileRef.current || {}),
-                id: user.id,
+                id: uid,
                 bound_partner_id: latestPartnerId,
                 bound_partner_nickname: partnerName,
               });
             }
           }
-        } else if (isMounted && !latestPartnerId) {
+        } else if (!latestPartnerId) {
           setBoundPartnerName('未绑定');
         }
       } catch {
@@ -212,28 +290,32 @@ export default function AccountInfoScreen() {
         }
       }
 
-      if (isMounted) {
-        const finalPartnerId = cached?.bound_partner_id || profileRef.current?.bound_partner_id || null;
+      if (isMounted && activeUserIdRef.current === uid) {
+        const finalPartnerId = latestPartnerId || cached?.bound_partner_id || profileRef.current?.bound_partner_id || null;
         if (finalPartnerId) {
           setBoundPartnerName((prev) => (prev && prev !== '未绑定' ? prev : '守护伴侣'));
         }
+        setLoadingProfile(false);
       }
-
-      if (isMounted) setLoadingProfile(false);
     };
 
-    fetchProfileData();
+    void fetchProfileData();
     return () => {
       isMounted = false;
     };
-  }, [user]);
+  }, [user, setProfile, setBoundPartnerName]);
 
   const syncPartner = useCallback(async () => {
-    if (!user?.id || !convexClient) return;
+    const uid = user?.id ?? null;
+    if (!uid || !convexClient || !convexClient.connectionState().isWebSocketConnected) return;
 
     try {
-      const mine = await convexClient.query(api.users.getMe, {});
-      if (!mine) return;
+      const mine = await withTimeout(
+        convexClient.query(api.users.getMe, {}),
+        PROFILE_FETCH_TIMEOUT_MS,
+        'sync-partner-me-timeout',
+      );
+      if (!mine || mine.id !== uid || activeUserIdRef.current !== uid) return;
 
       const nextProfile = normalizeProfile({
         id: mine.id,
@@ -253,9 +335,14 @@ export default function AccountInfoScreen() {
 
       const activePartnerId = mine.partnerId ?? null;
       if (activePartnerId) {
-        const rows = await convexClient.query(api.users.getProfilesByIds, {
-          ids: [activePartnerId as Id<'users'>],
-        });
+        const rows = await withTimeout(
+          convexClient.query(api.users.getProfilesByIds, {
+            ids: [activePartnerId as Id<'users'>],
+          }),
+          PROFILE_FETCH_TIMEOUT_MS,
+          'sync-partner-profile-timeout',
+        );
+        if (activeUserIdRef.current !== uid) return;
         const partner = rows?.[0];
         const partnerName = partner?.nickname || partner?.username;
         if (partnerName) {
@@ -279,7 +366,7 @@ export default function AccountInfoScreen() {
     } catch (e) {
       console.warn('守护伴侣同步失败:', (e as { message?: unknown } | null)?.message ?? e);
     }
-  }, [user]);
+  }, [user, setProfile, setBoundPartnerName]);
 
   useFocusEffect(
     useCallback(() => {
@@ -294,14 +381,18 @@ export default function AccountInfoScreen() {
     Alert.alert('已复制', `你的 Sync ID: ${profile.sync_id}`);
   };
 
-  const openEditModal = async (type: 'nickname' | 'syncId') => {
+  const openEditModal = async (type: 'nickname' | 'syncId' | 'bio') => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
     if (type === 'syncId' && profile?.last_id_modified_at) {
       let now = Date.now();
       try {
-        if (convexClient) {
-          const st = await convexClient.query(api.health.getServerTime, {});
+        if (convexClient && convexClient.connectionState().isWebSocketConnected) {
+          const st = await withTimeout(
+            convexClient.query(api.health.getServerTime, {}),
+            4000,
+            'server-time-timeout',
+          );
           if (st?.serverTimeMs) now = st.serverTimeMs;
         }
       } catch {}
@@ -321,7 +412,13 @@ export default function AccountInfoScreen() {
       }
     }
 
-    setEditValue(type === 'nickname' ? profile?.nickname : profile?.sync_id);
+    if (type === 'nickname') {
+      setEditValue(profileOverlay?.nickname ?? profile?.nickname ?? '');
+    } else if (type === 'bio') {
+      setEditValue(profileOverlay?.bio ?? profile?.motto ?? health?.motto ?? '');
+    } else {
+      setEditValue(profile?.sync_id ?? '');
+    }
     setActiveModal(type);
   };
 
@@ -335,7 +432,47 @@ export default function AccountInfoScreen() {
         Alert.alert('昵称格式错误', err);
         return;
       }
-    } else if (activeModal === 'syncId') {
+      if (!user?.id) return;
+      const nextProfile = normalizeProfile({
+        ...(profileRef.current || {}),
+        id: user.id,
+        nickname: newValue,
+      });
+      setProfile(nextProfile);
+      writeProfileCache(nextProfile);
+      enqueueOutboxOp(user.id, {
+        kind: 'profile.update',
+        payload: { nickname: newValue },
+      });
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setActiveModal(null);
+      return;
+    }
+
+    if (activeModal === 'bio') {
+      if (newValue.length > BIO_MAX) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        Alert.alert('签名过长', `个人签名最多 ${BIO_MAX} 个字符。`);
+        return;
+      }
+      if (!user?.id) return;
+      const nextProfile = normalizeProfile({
+        ...(profileRef.current || {}),
+        id: user.id,
+        motto: newValue || null,
+      });
+      setProfile(nextProfile);
+      writeProfileCache(nextProfile);
+      enqueueOutboxOp(user.id, {
+        kind: 'profile.update',
+        payload: { bio: newValue },
+      });
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setActiveModal(null);
+      return;
+    }
+
+    if (activeModal === 'syncId') {
       const err = validateSyncId(newValue);
       if (err) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
@@ -346,27 +483,28 @@ export default function AccountInfoScreen() {
       return;
     }
 
-    if (!convexClient) {
-      Alert.alert('修改失败', '服务未连接，请稍后重试。');
+    if (!convexClient || !convexClient.connectionState().isWebSocketConnected) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      Alert.alert('需要联网', '修改唯一 Sync ID 需要联网校验是否被占用，请恢复网络后重试。');
       return;
     }
 
     setIsSaving(true);
     let updatePayload: Partial<Pick<ProfileCacheRecord, 'nickname' | 'sync_id' | 'last_id_modified_at'>> = {};
     try {
-      if (activeModal === 'nickname') {
-        await convexClient.mutation(api.users.updateProfile, { nickname: newValue });
-        updatePayload = { nickname: newValue };
-      } else {
-        await convexClient.mutation(api.users.updateSyncId, { newSyncId: newValue });
-        updatePayload = {
-          sync_id: newValue,
-          last_id_modified_at: new Date().toISOString(),
-        };
-      }
+      await withTimeout(
+        convexClient.mutation(api.users.updateSyncId, { newSyncId: newValue }),
+        8000,
+        'update-sync-id-timeout',
+      );
+      updatePayload = {
+        sync_id: newValue,
+        last_id_modified_at: new Date().toISOString(),
+      };
     } catch (e) {
       setIsSaving(false);
       const data = (e as { data?: { code?: string; message?: string } } | null)?.data;
+      const msg = String((e as { message?: unknown } | null)?.message ?? '');
       if (data?.code === 'RATE_LIMITED') {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
         Alert.alert('修改失败', 'Sync ID 每年仅可修改一次');
@@ -374,6 +512,8 @@ export default function AccountInfoScreen() {
         Alert.alert('修改失败', '该 ID 已被其他用户占用！');
       } else if (data?.message) {
         Alert.alert('修改失败', data.message);
+      } else if (msg === 'update-sync-id-timeout') {
+        Alert.alert('请求超时', '网络响应超时，请稍后重试。');
       } else {
         Alert.alert('修改失败', '修改失败，请稍后重试。');
       }
@@ -418,7 +558,7 @@ export default function AccountInfoScreen() {
     return () => {
       cancelled = true;
     };
-  }, [user?.id]);
+  }, [user?.id, setLocalAvatarUri, setLocalCoverUri]);
 
   const applySelectedAvatarUri = async (sourceUri: string) => {
     if (!user?.id) return;
@@ -506,24 +646,27 @@ export default function AccountInfoScreen() {
     if (!user?.id) return;
     setLocalCoverUri(null);
     await AsyncStorage.removeItem(`@profile_cover_${user.id}`).catch(() => {});
-    if (convexClient) {
-      convexClient
-        .mutation(api.users.updateProfile, { clearCover: true })
-        .then(() => {
-          const nextProfile = normalizeProfile({ ...profileRef.current, cover_url: null });
-          setProfile(nextProfile);
-          writeProfileCache(nextProfile);
-        })
-        .catch(() => {});
-    }
+    const nextProfile = normalizeProfile({ ...(profileRef.current || {}), id: user.id, cover_url: null });
+    setProfile(nextProfile);
+    writeProfileCache(nextProfile);
+    enqueueOutboxOp(user.id, {
+      kind: 'profile.update',
+      payload: { clearCover: true },
+    });
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   };
 
-  const displayNickname = profile?.nickname || '我的昵称';
-  const avatarChar = getInitialChar(profile?.nickname || profile?.sync_id, 'S');
-  const avatarUri = localAvatarUri || profile?.avatar_url || null;
-  const coverUri = localCoverUri || profile?.cover_url || null;
-  const bioText = health?.motto || profile?.motto || '记录生活中的每一个瞬间。';
+  const displayNickname = profileOverlay?.nickname ?? profile?.nickname ?? '我的昵称';
+  const avatarChar = getInitialChar(displayNickname || profile?.sync_id, 'S');
+  const avatarUri = profileOverlay?.avatarLocalUri || localAvatarUri || profile?.avatar_url || null;
+  const coverUri = profileOverlay?.clearCover
+    ? null
+    : profileOverlay?.coverLocalUri || localCoverUri || profile?.cover_url || null;
+  const bioText =
+    (profileOverlay?.bio !== undefined ? profileOverlay.bio : null) ||
+    profile?.motto ||
+    health?.motto ||
+    '记录生活中的每一个瞬间。';
 
   return (
     <SettingsPage
@@ -685,13 +828,7 @@ export default function AccountInfoScreen() {
 
             <Pressable
               style={({ pressed }) => [styles.rowLast, pressed && styles.pressed]}
-              onPress={() => {
-                if (settingsSplit.embedded && settingsSplit.selectRoute) {
-                  settingsSplit.selectRoute('/settings/health');
-                } else {
-                  router.push('/settings/health');
-                }
-              }}
+              onPress={() => openEditModal('bio')}
               accessibilityRole="button"
               accessibilityLabel={`个人签名，${bioText}`}
             >
@@ -830,7 +967,11 @@ export default function AccountInfoScreen() {
       >
         <View style={[styles.modalCard, { backgroundColor: palette.cardBg }]}>
           <Text style={[styles.modalTitle, font('600'), { color: palette.primaryText }]}>
-            {activeModal === 'nickname' ? '设置个性昵称' : '设置 Sync ID'}
+            {activeModal === 'nickname'
+              ? '设置个性昵称'
+              : activeModal === 'bio'
+                ? '设置个人签名'
+                : '设置 Sync ID'}
           </Text>
 
           <TextInput
@@ -844,16 +985,25 @@ export default function AccountInfoScreen() {
             ]}
             value={editValue || ''}
             onChangeText={setEditValue}
+            placeholder={activeModal === 'bio' ? '写一句个人签名...' : undefined}
             placeholderTextColor={palette.mutedText}
             autoCapitalize="none"
             autoCorrect={false}
-            maxLength={activeModal === 'nickname' ? NICKNAME_MAX : SYNC_ID_MAX}
+            maxLength={
+              activeModal === 'nickname'
+                ? NICKNAME_MAX
+                : activeModal === 'bio'
+                  ? BIO_MAX
+                  : SYNC_ID_MAX
+            }
           />
 
           <Text style={[styles.modalHint, { color: palette.secondaryText }]}>
             {activeModal === 'nickname'
               ? `${(editValue || '').trim().length}/${NICKNAME_MAX} 字符`
-              : `${(editValue || '').trim().length}/${SYNC_ID_MAX} 字符，仅限字母、数字与下划线`}
+              : activeModal === 'bio'
+                ? `${(editValue || '').trim().length}/${BIO_MAX} 字符`
+                : `${(editValue || '').trim().length}/${SYNC_ID_MAX} 字符，仅限字母、数字与下划线`}
           </Text>
 
           {activeModal === 'syncId' && (

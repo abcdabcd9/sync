@@ -205,6 +205,8 @@ export function mirrorActiveStorageToken(rawKey: string, value: string): void {
     return;
   }
 
+  // 成对消费后立刻清空草稿，杜绝 3 秒内下次单边写入拼接新旧半套令牌
+  clearActiveVaultDraft();
   void saveAccountTokens(uid, {
     accessToken: snapshotAccess,
     refreshToken: snapshotRefresh,
@@ -338,31 +340,70 @@ export async function refreshVaultAccountTokens(
 }
 
 /**
- * 吊销指定非活跃账号的服务端会话（先解绑本机远程推送 Token）并清除其本机保险箱凭证。
+ * 吊销指定非活跃账号的服务端会话（先刷新过期 JWT 以确保解绑远程推送 Token 成功），并立即清除其本机保险箱凭证。
  */
 export async function revokeAndRemoveAccountSession(
   userId: string,
   deploymentUrl: string | null,
 ): Promise<void> {
-  const existing = await getAccountTokens(userId);
-  if (existing?.refreshToken && deploymentUrl) {
-    const httpClient = new ConvexHttpClient(deploymentUrl);
-    if (existing.accessToken) {
-      try {
-        httpClient.setAuth(existing.accessToken);
-        await Promise.race([
-          httpClient.mutation(api.users.savePushToken, { expoPushToken: null }),
-          new Promise<void>((resolve) => setTimeout(resolve, 2500)),
-        ]);
-      } catch {}
+  // 在用户锁内先读取并立刻抹除本地保险箱，防止移除网络等待期间 MultiAccountBridge 误重启副号监听
+  const existing = await withAccountVaultLock(userId, async () => {
+    const snap = await readRawVault(userId);
+    await deleteRawVault(userId);
+    return snap;
+  });
+  notifyVaultChange();
+
+  if (!existing?.refreshToken || !deploymentUrl) return;
+
+  const httpClient = new ConvexHttpClient(deploymentUrl);
+  let activeAccess = existing.accessToken;
+  let activeRefresh = existing.refreshToken;
+
+  const tryClearPush = async (jwt: string): Promise<boolean> => {
+    if (!jwt) return false;
+    try {
+      httpClient.setAuth(jwt);
+      await Promise.race([
+        httpClient.mutation(api.users.savePushToken, { expoPushToken: null }),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('PUSH_CLEAR_TIMEOUT')), 2500)),
+      ]);
+      return true;
+    } catch {
+      return false;
     }
+  };
+
+  // 若静置超过 5 分钟导致旧 Access Token 已过期，先刷新换取有效 JWT 解绑推送，再吊销最新 Refresh Token
+  const cleared = await tryClearPush(activeAccess);
+  if (!cleared) {
     try {
       httpClient.clearAuth();
-      await Promise.race([
-        httpClient.mutation(api.auth.signOut, { refreshToken: existing.refreshToken }),
-        new Promise<void>((resolve) => setTimeout(resolve, 4000)),
-      ]);
+      const refreshed = (await Promise.race([
+        httpClient.mutation(api.auth.refreshSession, { refreshToken: activeRefresh }),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('REVOKE_REFRESH_TIMEOUT')), 4000)),
+      ])) as
+        | {
+            accessToken?: string;
+            refreshToken?: string;
+            tokens?: { accessToken?: string; refreshToken?: string };
+          }
+        | null;
+      const nextAccess = refreshed?.tokens?.accessToken ?? refreshed?.accessToken;
+      const nextRefresh = refreshed?.tokens?.refreshToken ?? refreshed?.refreshToken;
+      if (nextRefresh) activeRefresh = nextRefresh;
+      if (nextAccess) {
+        activeAccess = nextAccess;
+        await tryClearPush(activeAccess);
+      }
     } catch {}
   }
-  await removeAccountTokens(userId);
+
+  try {
+    httpClient.clearAuth();
+    await Promise.race([
+      httpClient.mutation(api.auth.signOut, { refreshToken: activeRefresh }),
+      new Promise<void>((resolve) => setTimeout(resolve, 4000)),
+    ]);
+  } catch {}
 }

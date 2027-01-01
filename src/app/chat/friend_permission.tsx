@@ -6,7 +6,7 @@ import { useLocalSearchParams } from 'expo-router';
 import { useQuery } from 'convex/react';
 
 import { api } from '../../../convex/_generated/api';
-import { enqueueOutboxOp } from '../../services/offlineOutbox';
+import { enqueueOutboxOp, useOutboxFriendMetaOverlay } from '../../services/offlineOutbox';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
@@ -40,6 +40,7 @@ export default function FriendPermissionScreen() {
   const storageKey = `@friend_permission_${user?.id || 'guest'}_${id || 'default'}`;
   const liveFriends = useQuery(api.friends.listFriends, user && id ? {} : 'skip');
   const liveFriend = liveFriends?.find((f) => f.id === id) ?? null;
+  const metaOverlay = useOutboxFriendMetaOverlay(user?.id, id);
   const [localOverride, setLocalOverride] = useState<{ key: string; value: string } | null>(null);
   const [diskVal, setDiskVal] = useState<{ key: string; value: string } | null>(null);
 
@@ -59,12 +60,20 @@ export default function FriendPermissionScreen() {
     };
   }, [storageKey]);
 
+  const outboxVal =
+    metaOverlay &&
+    (metaOverlay.hideMyMoments !== undefined || metaOverlay.hideTheirMoments !== undefined)
+      ? metaOverlay.hideMyMoments || metaOverlay.hideTheirMoments
+        ? 'chat'
+        : 'all'
+      : null;
   const cloudVal = liveFriend
     ? liveFriend.hideMyMoments || liveFriend.hideTheirMoments
       ? 'chat'
       : 'all'
     : null;
   const selected =
+    outboxVal ??
     (localOverride && localOverride.key === storageKey ? localOverride.value : null) ??
     cloudVal ??
     (diskVal && diskVal.key === storageKey ? diskVal.value : 'all');

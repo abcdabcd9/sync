@@ -75,11 +75,33 @@ interface SwipeableFavRowProps {
 function FavoriteThumbnail({ item, dark }: { item: FavoriteItem; dark: boolean }) {
   const palette = dark ? chatColors.dark : chatColors.light;
   const isMedia = item.type === 'image' || item.type === 'video';
+  const mediaKey = item.msgId || item.id;
+  const mediaKind = item.type === 'video' ? 'thumb' : 'image';
   const rawThumb = item.type === 'video' ? (item.thumbnailUrl || item.mediaUrl) : item.mediaUrl;
-  const localMem = isMedia ? getMemoryLocalMedia(item.id, item.type === 'video' ? 'thumb' : 'image') : null;
-  const { url: signedUrl } = useSignedMediaUrl(isMedia && !localMem ? rawThumb : null);
+  const localMem = isMedia ? getMemoryLocalMedia(mediaKey, mediaKind) : null;
+  const [diskLocalState, setDiskLocalState] = useState<{ key: string; uri: string | null }>({
+    key: mediaKey,
+    uri: localMem,
+  });
+
+  useEffect(() => {
+    if (!isMedia || localMem) return undefined;
+    let cancelled = false;
+    resolveLocalMedia(mediaKey, mediaKind)
+      .then((uri) => {
+        if (!cancelled && uri) setDiskLocalState({ key: mediaKey, uri });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isMedia, localMem, mediaKey, mediaKind]);
+
+  const resolvedLocal =
+    localMem || (diskLocalState.key === mediaKey ? diskLocalState.uri : null);
+  const { url: signedUrl } = useSignedMediaUrl(isMedia && !resolvedLocal ? rawThumb : null);
   const thumbUri =
-    (localMem ? normalizeFileUri(localMem) : null) ||
+    (resolvedLocal ? normalizeFileUri(resolvedLocal) : null) ||
     (isLocalUri(rawThumb) ? normalizeFileUri(rawThumb) : null) ||
     signedUrl ||
     (typeof rawThumb === 'string' && /^https?:\/\//i.test(rawThumb) ? rawThumb : null);
@@ -325,6 +347,28 @@ export default function ChatFavoritesScreen() {
   const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
   const audioPlayer = useAudioPlayer(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const playSeqRef = useRef(0);
+  const prevFavOwnerRef = useRef(user?.id ?? null);
+
+  useEffect(() => {
+    const nextOwner = user?.id ?? null;
+    if (prevFavOwnerRef.current === nextOwner) return;
+    prevFavOwnerRef.current = nextOwner;
+    playSeqRef.current += 1;
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    try { audioPlayer.pause(); } catch {}
+    queueMicrotask(() => {
+      setSelectMode(false);
+      setSelectedIds([]);
+      setSwipedId(null);
+      setUndoStack(null);
+      setPreviewMedia(null);
+      setPlayingAudioId(null);
+    });
+  }, [user?.id, audioPlayer]);
 
   useEffect(
     () => () => {
@@ -386,18 +430,23 @@ export default function ChatFavoritesScreen() {
   const handleToggleFavAudio = useCallback(
     async (item: FavoriteItem) => {
       if (playingAudioId === item.id) {
+        playSeqRef.current += 1;
         try { audioPlayer.pause(); } catch {}
         setPlayingAudioId(null);
         return;
       }
+      const seq = ++playSeqRef.current;
       haptic.light();
-      let uri = await resolveLocalMedia(item.id, 'audio').catch(() => null);
+      const mediaKey = item.msgId || item.id;
+      let uri = await resolveLocalMedia(mediaKey, 'audio').catch(() => null);
+      if (seq !== playSeqRef.current) return;
       if (!uri && isLocalUri(item.mediaUrl)) uri = normalizeFileUri(item.mediaUrl);
       if (!uri && item.mediaUrl) {
         uri = /^https?:\/\//i.test(item.mediaUrl)
           ? item.mediaUrl
           : await getSignedUrl(item.mediaUrl).catch(() => null);
       }
+      if (seq !== playSeqRef.current) return;
       if (!uri) {
         Alert.alert('无法播放', '语音文件不可用，请检查网络或回到原会话查看。');
         return;
@@ -410,12 +459,14 @@ export default function ChatFavoritesScreen() {
           interruptionMode: 'mixWithOthers',
           shouldRouteThroughEarpiece: false,
         }).catch(() => {});
+        if (seq !== playSeqRef.current) return;
         setPlayingAudioId(item.id);
         audioPlayer.replace(uri);
         await audioPlayer.seekTo(0).catch(() => {});
+        if (seq !== playSeqRef.current) return;
         audioPlayer.play();
       } catch {
-        setPlayingAudioId(null);
+        if (seq === playSeqRef.current) setPlayingAudioId(null);
       }
     },
     [audioPlayer, playingAudioId],
@@ -426,7 +477,7 @@ export default function ChatFavoritesScreen() {
       if (item.type === 'image' || item.type === 'video') {
         haptic.light();
         setPreviewMedia({
-          id: item.id,
+          id: item.msgId || item.id,
           type: item.type,
           mediaUrl: item.mediaUrl,
           thumbnailUrl: item.thumbnailUrl,

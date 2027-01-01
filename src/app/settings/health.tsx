@@ -21,7 +21,7 @@ import { useAuth } from '../../hooks/useAuth';
 import { useQuery } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
-import { convexClient } from '../../services/convex';
+import { enqueueOutboxOp, useOutboxPartnerAuthOverlay } from '../../services/offlineOutbox';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
 import FigmaSwitch from '../../components/ui/FigmaSwitch';
@@ -116,9 +116,24 @@ export default function HealthSettingsScreen() {
     api.health.getMyAuthorization,
     user && partnerId ? { granteeId: partnerId as Id<'users'> } : 'skip',
   );
+  const authOverlay = useOutboxPartnerAuthOverlay(user?.id, partnerId);
 
   const prefsKey = `@health_v2_prefs_${user?.id || 'guest'}`;
-  const [prefs, setPrefs] = useState<HealthPrefsState>(DEFAULT_HEALTH_PREFS);
+  const [prefsState, setPrefsState] = useState<{ key: string; data: HealthPrefsState }>({
+    key: prefsKey,
+    data: DEFAULT_HEALTH_PREFS,
+  });
+  const prefs = prefsState.key === prefsKey ? prefsState.data : DEFAULT_HEALTH_PREFS;
+  const setPrefs = React.useCallback(
+    (updater: HealthPrefsState | ((prev: HealthPrefsState) => HealthPrefsState)) => {
+      setPrefsState((prev) => {
+        const base = prev.key === prefsKey ? prev.data : DEFAULT_HEALTH_PREFS;
+        const next = typeof updater === 'function' ? updater(base) : updater;
+        return { key: prefsKey, data: next };
+      });
+    },
+    [prefsKey],
+  );
   const [activeSubModal, setActiveSubModal] = useState<HealthSubModal>(null);
 
   const [localMotto, setLocalMotto] = useState(motto);
@@ -132,6 +147,12 @@ export default function HealthSettingsScreen() {
 
   useEffect(() => {
     let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) {
+        setActiveSubModal(null);
+        setEditingMeal(null);
+      }
+    });
     (async () => {
       try {
         const raw = await AsyncStorage.getItem(prefsKey);
@@ -156,7 +177,21 @@ export default function HealthSettingsScreen() {
     return () => {
       cancelled = true;
     };
-  }, [prefsKey]);
+  }, [prefsKey, setPrefs]);
+
+  const effectiveSharingMap = React.useMemo<Record<string, boolean>>(() => {
+    const result: Record<string, boolean> = {};
+    for (const mod of HEALTH_MODULE_LABELS) {
+      if (authOverlay && partnerId) {
+        result[mod.key] = authOverlay.active && authOverlay.allowedCategories.includes(mod.key);
+      } else if (cloudAuth && partnerId) {
+        result[mod.key] = cloudAuth.active && cloudAuth.allowedCategories.includes(mod.key);
+      } else {
+        result[mod.key] = Boolean(prefs.sharingPerms[mod.key]);
+      }
+    }
+    return result;
+  }, [authOverlay, cloudAuth, partnerId, prefs.sharingPerms]);
 
   const updatePrefs = (updater: (prev: HealthPrefsState) => HealthPrefsState) => {
     setPrefs((prev) => {
@@ -211,11 +246,7 @@ export default function HealthSettingsScreen() {
   const isMottoOverLimit = localMotto.trim().length > MOTTO_MAX;
   const enabledSummaryCount = Object.values(prefs.summaryItems).filter(Boolean).length;
   const enabledReminderCount = Object.values(prefs.reminders).filter(Boolean).length;
-  const enabledSharingCount = cloudAuth
-    ? cloudAuth.active
-      ? cloudAuth.allowedCategories.length
-      : 0
-    : Object.values(prefs.sharingPerms).filter(Boolean).length;
+  const enabledSharingCount = Object.values(effectiveSharingMap).filter(Boolean).length;
 
   const personalEntries: readonly {
     key: Exclude<HealthSubModal, null>;
@@ -624,38 +655,29 @@ export default function HealthSettingsScreen() {
                       </Text>
                     </View>
                     <FigmaSwitch
-                      value={
-                        cloudAuth && partnerId
-                          ? cloudAuth.active && cloudAuth.allowedCategories.includes(m.key)
-                          : Boolean(prefs.sharingPerms[m.key])
-                      }
+                      value={Boolean(effectiveSharingMap[m.key])}
                       onValueChange={(v) => {
                         haptic.selection();
-                        const nextPerms: Record<string, boolean> = {};
-                        for (const mod of HEALTH_MODULE_LABELS) {
-                          const cur =
-                            cloudAuth && partnerId
-                              ? cloudAuth.active && cloudAuth.allowedCategories.includes(mod.key)
-                              : Boolean(prefs.sharingPerms[mod.key]);
-                          nextPerms[mod.key] = mod.key === m.key ? v : cur;
-                        }
+                        const nextPerms: Record<string, boolean> = {
+                          ...effectiveSharingMap,
+                          [m.key]: v,
+                        };
                         updatePrefs((prev) => ({
                           ...prev,
                           sharingPerms: nextPerms,
                         }));
-                        if (partnerId && convexClient) {
+                        if (partnerId && user?.id) {
                           const allowedCategories = Object.entries(nextPerms)
                             .filter(([, enabled]) => Boolean(enabled))
                             .map(([k]) => k);
-                          convexClient
-                            .mutation(api.health.setPartnerAuthorization, {
-                              granteeId: partnerId as Id<'users'>,
+                          enqueueOutboxOp(user.id, {
+                            kind: 'health.setPartnerAuthorization',
+                            payload: {
+                              granteeId: partnerId,
                               active: allowedCategories.length > 0,
                               allowedCategories,
-                            })
-                            .catch(() => {
-                              Alert.alert('同步失败', '共享权限未能保存到云端，请检查网络后重试。');
-                            });
+                            },
+                          });
                         }
                       }}
                       activeColor={palette.success}

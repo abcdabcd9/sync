@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router } from 'expo-router';
@@ -6,6 +6,7 @@ import { useMutation, useQuery } from 'convex/react';
 
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
+import { convexClient } from '../../services/convex';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { useOutboxAllFriendMetaOverlay } from '../../services/offlineOutbox';
@@ -89,6 +90,27 @@ export default function ChatContactsScreen() {
   }, [user?.id]);
 
   const activeCachedRows = user?.id && cachedFriends?.ownerId === user.id ? cachedFriends.rows : null;
+
+  // 实时好友列表更新时，顺带写回本地快照（包含 is_starred），保证断网冷启动也能完整展示
+  useEffect(() => {
+    const uid = user?.id;
+    if (!uid || !friendsRaw) return;
+    AsyncStorage.setItem(
+      `@friends_list_${uid}`,
+      JSON.stringify(
+        friendsRaw.map((f) => ({
+          id: String(f.id),
+          sync_id: f.syncId,
+          nickname: f.nickname,
+          username: f.username,
+          remark: f.remark ?? null,
+          avatar_url: f.avatarUrl ?? null,
+          is_starred: Boolean(f.isStarred),
+        })),
+      ),
+    ).catch(() => {});
+  }, [user?.id, friendsRaw]);
+
   // 本地优先：有磁盘缓存时离线也能 0 骨架屏秒开联系人列表
   const loading = Boolean(user) && friendsRaw === undefined && activeCachedRows === null;
   const friends = useMemo(() => {
@@ -116,15 +138,32 @@ export default function ChatContactsScreen() {
       .sort((a, b) => Number(Boolean(b.isStarred)) - Number(Boolean(a.isStarred)));
   }, [friendsRaw, activeCachedRows, pendingMeta]);
   const requests = useMemo(() => requestsRaw ?? [], [requestsRaw]);
+  const busyReqIdsRef = useRef<Set<string>>(new Set());
 
   const handleAcceptRequest = useCallback(
     async (requestId: Id<'friendRequests'>) => {
       if (!user) return;
+      const key = String(requestId);
+      if (busyReqIdsRef.current.has(key)) return;
+      if (!convexClient?.connectionState().isWebSocketConnected) {
+        Alert.alert('当前处于离线状态', '处理好友请求需要联网，请恢复网络后重试。');
+        return;
+      }
+      busyReqIdsRef.current.add(key);
+      let timer: ReturnType<typeof setTimeout> | null = null;
       try {
         haptic.success();
-        await respondRequest({ requestId, accept: true });
+        await Promise.race([
+          respondRequest({ requestId, accept: true }),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('ACCEPT_REQ_TIMEOUT')), 8000);
+          }),
+        ]);
       } catch {
-        Alert.alert('操作失败', '同意好友请求失败，请稍后重试。');
+        Alert.alert('操作失败', '同意好友请求失败，请检查网络后重试。');
+      } finally {
+        if (timer) clearTimeout(timer);
+        busyReqIdsRef.current.delete(key);
       }
     },
     [user, respondRequest],
@@ -133,11 +172,27 @@ export default function ChatContactsScreen() {
   const handleRejectRequest = useCallback(
     async (requestId: Id<'friendRequests'>) => {
       if (!user) return;
+      const key = String(requestId);
+      if (busyReqIdsRef.current.has(key)) return;
+      if (!convexClient?.connectionState().isWebSocketConnected) {
+        Alert.alert('当前处于离线状态', '处理好友请求需要联网，请恢复网络后重试。');
+        return;
+      }
+      busyReqIdsRef.current.add(key);
+      let timer: ReturnType<typeof setTimeout> | null = null;
       try {
         haptic.light();
-        await respondRequest({ requestId, accept: false });
+        await Promise.race([
+          respondRequest({ requestId, accept: false }),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('REJECT_REQ_TIMEOUT')), 8000);
+          }),
+        ]);
       } catch {
-        Alert.alert('操作失败', '拒绝好友请求失败，请稍后重试。');
+        Alert.alert('操作失败', '拒绝好友请求失败，请检查网络后重试。');
+      } finally {
+        if (timer) clearTimeout(timer);
+        busyReqIdsRef.current.delete(key);
       }
     },
     [user, respondRequest],

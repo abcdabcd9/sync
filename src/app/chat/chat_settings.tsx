@@ -43,26 +43,41 @@ export default function ChatSettingsScreen() {
   const liveFriend = liveFriends?.find((f) => f.id === targetId) ?? null;
   const metaOverlay = useOutboxFriendMetaOverlay(user?.id, targetId);
 
-  const [profile, setProfile] = useState<{
-    id: string;
-    nickname: string | null;
-    username: string | null;
-    sync_id: string | null;
-    avatar_url: string | null;
-  } | null>(null);
+  const profileScopeKey = `${user?.id ?? 'guest'}::${targetId ?? ''}`;
+  const [profileState, setProfileState] = useState<{
+    scope: string;
+    data: {
+      id: string;
+      nickname: string | null;
+      username: string | null;
+      sync_id: string | null;
+      avatar_url: string | null;
+    } | null;
+  }>({ scope: profileScopeKey, data: null });
+  const profile = profileState.scope === profileScopeKey ? profileState.data : null;
 
   useEffect(() => {
     let cancelled = false;
-    if (!targetId || !convexClient) return () => { cancelled = true; };
+    if (!user?.id || !targetId || !convexClient || !convexClient.connectionState().isWebSocketConnected) {
+      return () => { cancelled = true; };
+    }
+    const scopeSnap = profileScopeKey;
     (async () => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
       try {
-        const rows = await convexClient.query(api.users.getProfilesByIds, {
-          ids: [targetId as Id<'users'>],
-        });
+        const rows = await Promise.race([
+          convexClient.query(api.users.getProfilesByIds, {
+            ids: [targetId as Id<'users'>],
+          }),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('PROFILE_QUERY_TIMEOUT')), 6000);
+          }),
+        ]);
         const hit = rows?.[0];
         if (!cancelled) {
-          setProfile(
-            hit
+          setProfileState({
+            scope: scopeSnap,
+            data: hit
               ? {
                   id: hit.id,
                   nickname: hit.nickname,
@@ -71,14 +86,16 @@ export default function ChatSettingsScreen() {
                   avatar_url: hit.avatarUrl,
                 }
               : null,
-          );
+          });
         }
       } catch {
-        if (!cancelled) setProfile(null);
+        if (!cancelled) setProfileState({ scope: scopeSnap, data: null });
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     })();
     return () => { cancelled = true; };
-  }, [targetId]);
+  }, [user?.id, targetId, profileScopeKey]);
 
   const liveRemark = metaOverlay?.remark !== undefined ? metaOverlay.remark : (liveFriend?.remark || '');
   const displayName = liveRemark || profile?.nickname || liveFriend?.nickname || profile?.username || targetName || '好友';
@@ -225,25 +242,11 @@ export default function ChatSettingsScreen() {
               haptic.light();
               const nextMuted = !isMutedEffective;
               if (prefs.isMuted(targetId) !== nextMuted) prefs.toggleMute(targetId);
-              if (!targetId) return;
-              if (!convexClient || !convexClient.connectionState().isWebSocketConnected) {
-                enqueueOutboxOp(user?.id, {
-                  kind: 'friend.updateMeta',
-                  payload: { friendId: targetId, isMuted: nextMuted },
-                });
-                return;
-              }
-              convexClient
-                .mutation(api.friends.updateFriendMeta, {
-                  friendId: targetId as Id<'users'>,
-                  isMuted: nextMuted,
-                })
-                .catch(() => {
-                  enqueueOutboxOp(user?.id, {
-                    kind: 'friend.updateMeta',
-                    payload: { friendId: targetId, isMuted: nextMuted },
-                  });
-                });
+              if (!targetId || !user?.id) return;
+              enqueueOutboxOp(user.id, {
+                kind: 'friend.updateMeta',
+                payload: { friendId: targetId, isMuted: nextMuted },
+              });
             }}
             activeColor={palette.success}
             inactiveColor={isDark ? '#3a3b40' : '#e4e4e9'}

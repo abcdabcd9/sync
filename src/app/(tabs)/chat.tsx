@@ -93,6 +93,7 @@ export default function ChatMainScreen() {
   const [plusMenuVisible, setPlusMenuVisible] = useState(false);
 
   const hiddenBaselineRef = useRef<Record<string, number>>({});
+  const hiddenBaselineOwnerRef = useRef<string>(currentOwnerKey);
   const markHiddenBaseline = useCallback(
     (id: string) => {
       hiddenBaselineRef.current[id] = lastMsgTimes[id] || 0;
@@ -101,7 +102,12 @@ export default function ChatMainScreen() {
   );
 
   useEffect(() => {
-    if (!prefs.loaded || prefs.hidden.length === 0) return;
+    if (hiddenBaselineOwnerRef.current !== currentOwnerKey) {
+      hiddenBaselineOwnerRef.current = currentOwnerKey;
+      hiddenBaselineRef.current = {};
+    }
+    // 必须等列表与偏好均加载完且身份一致后才登记基线，防止冷启动瞬间把基线写成 0 导致隐藏会话自动复活
+    if (loading || isOwnerMismatch || !prefs.loaded || prefs.hidden.length === 0) return;
     prefs.hidden.forEach((id) => {
       const baseline = hiddenBaselineRef.current[id];
       const current = lastMsgTimes[id] || 0;
@@ -115,7 +121,7 @@ export default function ChatMainScreen() {
       }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lastMsgTimes, prefs.loaded, prefs.hidden]);
+  }, [lastMsgTimes, loading, isOwnerMismatch, currentOwnerKey, prefs.loaded, prefs.hidden]);
 
   const openChatRoom = (item: FriendProfile) => {
     haptic.light();
@@ -133,7 +139,7 @@ export default function ChatMainScreen() {
   const handleMarkRead = async (chat: FriendProfile | null) => {
     if (!chat || !user) return;
     haptic.success();
-    await markAgoraConversationRead(chat.id);
+    await markAgoraConversationRead(chat.id, user.id);
     void refresh();
   };
 
@@ -164,7 +170,7 @@ export default function ChatMainScreen() {
           onPress: async () => {
             if (!user?.id) return;
             try {
-              await deleteAgoraConversation(chat.id);
+              await deleteAgoraConversation(chat.id, user.id);
 
               await AsyncStorage.multiRemove([
                 `@chatMessages_${user.id}_${chat.id}`,

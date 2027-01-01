@@ -16,6 +16,7 @@ import { isRtcCallActive } from '../../services/agoraRtc';
 import { sendPushNotification } from '../../services/pushService';
 import { uploadMediaFile } from './useMediaUpload';
 import { persistMedia, resolveLocalMedia } from '../../services/mediaCache';
+import { useOwnerKey } from '../useOwnerKey';
 
 /** 录音选项：与迁移前 JS 完全一致（HIGH_QUALITY 展开 + 开启电平计量）。 */
 export const AUDIO_OPTIONS = {
@@ -74,6 +75,7 @@ export function useAudioRecorder({
 }: AudioRecorderOptions): AudioRecorderApi {
   const [isRecording, setIsRecording] = useState(false);
   const [recordingDuration, setRecordingDuration] = useState(0);
+  const { ownerKey, isOwnerKeyCurrent } = useOwnerKey();
 
   const recordStartTimeRef = useRef(0);
   const recordIntentActiveRef = useRef(false);
@@ -195,6 +197,7 @@ export function useAudioRecorder({
 
     const durationSec = Math.min(60, Math.round((Date.now() - recordStartTimeRef.current) / 1000));
     recordStartTimeRef.current = 0;
+    const ownerKeySnapshot = ownerKey;
 
     setIsRecording(false);
     setRecordingDuration(0);
@@ -207,6 +210,7 @@ export function useAudioRecorder({
         } catch {}
         // 录音完成后立即复位 AVAudioSession，避免后续全屏视频/影院音量偏小或走错通道
         resetAudioSession();
+        if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
 
         const tempUri = recorder.uri;
         if (durationSec < 1 || !tempUri) {
@@ -217,6 +221,7 @@ export function useAudioRecorder({
 
         const msgId = Crypto.randomUUID();
         const localUri = await persistMedia(tempUri, msgId, 'audio');
+        if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
         const stableUploadUri = localUri || tempUri;
 
         saveAndSend({
@@ -232,6 +237,7 @@ export function useAudioRecorder({
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
         const audioResult = await uploadMediaFile(stableUploadUri, 'audio', uid);
+        if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
         if (!audioResult?.path) {
           console.warn('离线/语音上传失败，已标记为待重发');
           patchMessage?.(msgId, { status: 'failed' });
@@ -247,6 +253,7 @@ export function useAudioRecorder({
           mediaUrl: audioResult.path,
           duration: durationSec,
         });
+        if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
 
         if (!sent.ok) {
           console.warn('语音消息发送失败，已标记为待重发:', sent.error);
@@ -261,6 +268,7 @@ export function useAudioRecorder({
             : null) ||
           localUri ||
           (await resolveLocalMedia(finalId, 'audio'));
+        if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
         patchMessage?.(msgId, {
           id: finalId,
           mediaUrl: audioResult.path,
@@ -269,7 +277,7 @@ export function useAudioRecorder({
           status: 'sent',
         });
 
-        void sendPushNotification(tid, '', '[语音消息]', {
+        void sendPushNotification(tid, '', '[语音]', {
           type: 'chat',
           targetId: uid,
         });
@@ -278,7 +286,7 @@ export function useAudioRecorder({
         resetAudioSession();
       }
     })();
-  }, [recorder, user?.id, targetId, saveAndSend, patchMessage, clearDurationTimer, resetAudioSession, onShortRecord]);
+  }, [recorder, user?.id, targetId, ownerKey, isOwnerKeyCurrent, saveAndSend, patchMessage, clearDurationTimer, resetAudioSession, onShortRecord]);
 
   const cancelRecord = useCallback(() => {
     recordSessionIdRef.current += 1;

@@ -15,6 +15,7 @@ import { buildProfileCacheKey } from '../hooks/profile/useProfileCache';
 import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
 import { convexClient } from '../services/convex';
+import { enqueueOutboxOp, useOutboxPartnerAuthOverlay } from '../services/offlineOutbox';
 import { sendPushNotification } from '../services/pushService';
 import FigmaSwitch from '../components/ui/FigmaSwitch';
 import GlassSurface from '../components/ui/GlassSurface';
@@ -225,6 +226,11 @@ export default function BindPartnerScreen() {
 
       // 1️⃣-b 全局伴侣 ID 兜底：再读当前账号的 V2 profile 缓存中的 bound_partner_id（零网络）
       //      🆔 B1-D：key 已改为 @user_profile_cache_v2_${user!.id}，不再读取旧全局 key
+      const currentOwnerKey = `${origin.userId}::${origin.epoch}`;
+      const hasCurrentOwnerBindingNow = () =>
+        pageStateRef.current.ownerKey === currentOwnerKey && !!pageStateRef.current.boundPartnerId;
+      const hasCurrentOwnerFriendsNow = () =>
+        pageStateRef.current.ownerKey === currentOwnerKey && pageStateRef.current.friends.length > 0;
       try {
         const profileCacheKey = buildProfileCacheKey(user!.id);
         const profileRaw = profileCacheKey ? await AsyncStorage.getItem(profileCacheKey) : null;
@@ -232,7 +238,7 @@ export default function BindPartnerScreen() {
           const cachedProfile = JSON.parse(profileRaw);
           // 缓存归属校验：只认当前登录用户自己的资料，避免换号后串数据
           if (cachedProfile && cachedProfile.id === user!.id && cachedProfile.bound_partner_id) {
-            if (!pageStateRef.current.boundPartnerId) {
+            if (!hasCurrentOwnerBindingNow()) {
               commitPageStateRef.current!(origin, { boundPartnerId: cachedProfile.bound_partner_id });
               hasLocalData = true;
             }
@@ -248,7 +254,7 @@ export default function BindPartnerScreen() {
         if (friendsRaw) {
           const cachedFriends = JSON.parse(friendsRaw);
           if (Array.isArray(cachedFriends) && cachedFriends.length > 0) {
-            if (!pageStateRef.current.friends || pageStateRef.current.friends.length === 0) {
+            if (!hasCurrentOwnerFriendsNow()) {
               commitPageStateRef.current!(origin, { friends: cachedFriends });
               hasLocalData = true;
             }
@@ -264,7 +270,7 @@ export default function BindPartnerScreen() {
         if (chatListRaw) {
           const cachedChatList = JSON.parse(chatListRaw);
           if (cachedChatList && Array.isArray(cachedChatList.friends) && cachedChatList.friends.length > 0) {
-            if (!pageStateRef.current.friends || pageStateRef.current.friends.length === 0) {
+            if (!hasCurrentOwnerFriendsNow()) {
               commitPageStateRef.current!(origin, { friends: cachedChatList.friends });
               hasLocalData = true;
             }
@@ -280,12 +286,23 @@ export default function BindPartnerScreen() {
       }
 
       try {
-        if (!convexClient) throw new Error('convex-not-configured');
-        const [me, convexFriends] = await Promise.all([
-          convexClient.query(api.users.getMe, {}),
-          convexClient.query(api.friends.listFriends, {}),
-        ]);
+        if (!convexClient || !convexClient.connectionState().isWebSocketConnected) {
+          throw new Error('offline-skip-cloud');
+        }
+        let loadTimer: ReturnType<typeof setTimeout> | null = null;
+        const [me, convexFriends] = await Promise.race([
+          Promise.all([
+            convexClient.query(api.users.getMe, {}),
+            convexClient.query(api.friends.listFriends, {}),
+          ]),
+          new Promise<never>((_, reject) => {
+            loadTimer = setTimeout(() => reject(new Error('PARTNER_LOAD_TIMEOUT')), 8000);
+          }),
+        ]).finally(() => {
+          if (loadTimer) clearTimeout(loadTimer);
+        });
         if (!isIdentityCurrent(origin)) return;
+        if (me && me.id !== origin.userId) return;
         const currentPartnerId = me?.partnerId ?? null;
 
         commitPageStateRef.current!(origin, { boundPartnerId: currentPartnerId });
@@ -337,6 +354,21 @@ export default function BindPartnerScreen() {
     // 🛡️ B3-06：依赖 authEpoch，同账号新会话必须重新加载并作废旧闭包。
   }, [user, authEpoch, globalPartnerId, isIdentityCurrent]);
 
+  const [pendingInvite, setPendingInvite] = useState<{ friendId: string; friendName: string } | null>(null);
+  const [sharingModalVisible, setSharingModalVisible] = useState(false);
+  const [sharingPerms, setSharingPerms] = useState<Record<string, boolean>>(DEFAULT_SHARING_PERMS);
+  const authOverlay = useOutboxPartnerAuthOverlay(user?.id, visibleBoundPartnerId);
+
+  const effectiveSharingPerms: Record<string, boolean> = (() => {
+    if (!authOverlay) return sharingPerms;
+    const allowed = new Set(authOverlay.allowedCategories ?? []);
+    const next: Record<string, boolean> = {};
+    for (const mod of PARTNER_SHARING_MODULES) {
+      next[mod.key] = authOverlay.active && allowed.has(mod.key);
+    }
+    return next;
+  })();
+
   const handleBindPartner = async (friendId: string, friendName: string) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     Alert.alert('绑定健康搭子', `确定与 [${friendName}] 建立健康守护搭子关系吗？\n绑定后可在「健康共享权限」中按类别控制共享内容。`, [
@@ -344,11 +376,23 @@ export default function BindPartnerScreen() {
       { text: '确认绑定', onPress: async () => {
           const origin = { userId: user?.id ?? null, epoch: authEpoch };
           if (!isIdentityCurrent(origin) || !convexClient) return;
+          if (!convexClient.connectionState().isWebSocketConnected) {
+            Alert.alert('当前处于离线状态', '建立搭子关系需要联网确认，请恢复网络后重试。');
+            return;
+          }
           commitPageStateRef.current!(origin, { loading: true });
 
           try {
-            await convexClient.mutation(api.friends.bindPartner, {
-              partnerId: friendId as Id<'users'>,
+            let bindTimer: ReturnType<typeof setTimeout> | null = null;
+            await Promise.race([
+              convexClient.mutation(api.friends.bindPartner, {
+                partnerId: friendId as Id<'users'>,
+              }),
+              new Promise<never>((_, reject) => {
+                bindTimer = setTimeout(() => reject(new Error('绑定超时，请检查网络后重试')), 8000);
+              }),
+            ]).finally(() => {
+              if (bindTimer) clearTimeout(bindTimer);
             });
           } catch (err) {
             if (!isIdentityCurrent(origin)) return;
@@ -362,17 +406,20 @@ export default function BindPartnerScreen() {
             return;
           }
 
-          // 独立 try/catch 同步健康共享类别：授权请求瞬态失败不影响已成功的搭子绑定态
-          try {
-            const allowedCategories = Object.entries(sharingPerms)
+          // 走离线优先队列同步健康共享类别：授权瞬态失败不影响已成功的搭子绑定态，重连自动补传
+          if (user?.id) {
+            const allowedCategories = Object.entries(effectiveSharingPerms)
               .filter(([, enabled]) => Boolean(enabled))
               .map(([k]) => k);
-            await convexClient.mutation(api.health.setPartnerAuthorization, {
-              granteeId: friendId as Id<'users'>,
-              active: allowedCategories.length > 0,
-              allowedCategories,
+            enqueueOutboxOp(user.id, {
+              kind: 'health.setPartnerAuthorization',
+              payload: {
+                granteeId: friendId,
+                active: allowedCategories.length > 0,
+                allowedCategories,
+              },
             });
-          } catch {}
+          }
 
           if (!isIdentityCurrent(origin)) return;
           commitPageStateRef.current!(origin, { boundPartnerId: friendId });
@@ -400,10 +447,22 @@ export default function BindPartnerScreen() {
       { text: '解除', style: 'destructive', onPress: async () => {
           const origin = { userId: user?.id ?? null, epoch: authEpoch };
           if (!isIdentityCurrent(origin) || !convexClient) return;
+          if (!convexClient.connectionState().isWebSocketConnected) {
+            Alert.alert('当前处于离线状态', '解除搭子关系需要联网确认，请恢复网络后重试。');
+            return;
+          }
           commitPageStateRef.current!(origin, { loading: true });
 
           try {
-            await convexClient.mutation(api.friends.unbindPartner, {});
+            let unbindTimer: ReturnType<typeof setTimeout> | null = null;
+            await Promise.race([
+              convexClient.mutation(api.friends.unbindPartner, {}),
+              new Promise<never>((_, reject) => {
+                unbindTimer = setTimeout(() => reject(new Error('UNBIND_TIMEOUT')), 8000);
+              }),
+            ]).finally(() => {
+              if (unbindTimer) clearTimeout(unbindTimer);
+            });
           } catch (rpcError) {
             if (!isIdentityCurrent(origin)) return;
             console.error('双向解绑失败', rpcError);
@@ -431,10 +490,6 @@ export default function BindPartnerScreen() {
     ]);
   };
 
-  const [pendingInvite, setPendingInvite] = useState<{ friendId: string; friendName: string } | null>(null);
-  const [sharingModalVisible, setSharingModalVisible] = useState(false);
-  const [sharingPerms, setSharingPerms] = useState<Record<string, boolean>>(DEFAULT_SHARING_PERMS);
-
   const prefsStorageKey = `@health_v2_prefs_${user?.id || 'guest'}`;
 
   useEffect(() => {
@@ -460,12 +515,17 @@ export default function BindPartnerScreen() {
       }
       if (!cancelled && visibleBoundPartnerId && convexClient && convexClient.connectionState().isWebSocketConnected) {
         try {
+          let authTimer: ReturnType<typeof setTimeout> | null = null;
           const cloudAuth = await Promise.race([
             convexClient.query(api.health.getMyAuthorization, {
               granteeId: visibleBoundPartnerId as Id<'users'>,
             }),
-            new Promise<never>((_, reject) => setTimeout(() => reject(new Error('AUTH_QUERY_TIMEOUT')), 6000)),
-          ]);
+            new Promise<never>((_, reject) => {
+              authTimer = setTimeout(() => reject(new Error('AUTH_QUERY_TIMEOUT')), 6000);
+            }),
+          ]).finally(() => {
+            if (authTimer) clearTimeout(authTimer);
+          });
           if (!cancelled && cloudAuth) {
             const allowed = new Set(cloudAuth.allowedCategories ?? []);
             const synced: Record<string, boolean> = {};
@@ -492,17 +552,18 @@ export default function BindPartnerScreen() {
         JSON.stringify({ ...parsed, sharingPerms: nextPerms }),
       );
     } catch {}
-    if (visibleBoundPartnerId && convexClient) {
+    if (visibleBoundPartnerId && user?.id) {
       const allowedCategories = Object.entries(nextPerms)
         .filter(([, enabled]) => Boolean(enabled))
         .map(([k]) => k);
-      convexClient
-        .mutation(api.health.setPartnerAuthorization, {
-          granteeId: visibleBoundPartnerId as Id<'users'>,
+      enqueueOutboxOp(user.id, {
+        kind: 'health.setPartnerAuthorization',
+        payload: {
+          granteeId: visibleBoundPartnerId,
           active: allowedCategories.length > 0,
           allowedCategories,
-        })
-        .catch(() => {});
+        },
+      });
     }
   };
 
@@ -512,7 +573,7 @@ export default function BindPartnerScreen() {
         friends={visibleFriends}
         boundPartnerId={visibleBoundPartnerId}
         pendingInvite={visibleBoundPartnerId ? null : pendingInvite}
-        sharingEnabledCount={Object.values(sharingPerms).filter(Boolean).length}
+        sharingEnabledCount={Object.values(effectiveSharingPerms).filter(Boolean).length}
         loading={visibleLoading}
         onBack={() => router.back()}
         onBindPartner={handleBindPartner}
@@ -526,7 +587,7 @@ export default function BindPartnerScreen() {
       {/* Figma P2.5 `401:19307` 搭子空间 / 健康共享权限 */}
       <PartnerSharingPermsModal
         visible={sharingModalVisible}
-        perms={sharingPerms}
+        perms={effectiveSharingPerms}
         onClose={() => setSharingModalVisible(false)}
         onSave={async (next) => {
           await handleSaveSharingPerms(next);

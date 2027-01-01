@@ -55,12 +55,21 @@ const handleDownloadMedia = async (
 
     let localUri = url;
     let tempFile: File | null = null;
-    // Convex Storage 下载链接不含扩展名，按 mediaType 精确回退 mp4/jpg 避免系统相册导入失败
+    // Convex Storage 下载链接不含扩展名，按 mediaType 精确回退 mp4/jpg 避免系统相册导入失败；加 20s 超时防止断网挂死
     if (url.startsWith('http')) {
       const fileExt = inferFileExt(url, mediaType === 'video' ? 'mp4' : 'jpg');
       const target = new File(Paths.cache, `temp_dl_${Date.now()}.${fileExt}`);
-
-      tempFile = await File.downloadFileAsync(url, target, { idempotent: true });
+      let dlTimer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        tempFile = await Promise.race([
+          File.downloadFileAsync(url, target, { idempotent: true }),
+          new Promise<never>((_, reject) => {
+            dlTimer = setTimeout(() => reject(new Error('DOWNLOAD_TIMEOUT')), 20_000);
+          }),
+        ]);
+      } finally {
+        if (dlTimer) clearTimeout(dlTimer);
+      }
       localUri = tempFile.uri;
     }
 
@@ -162,9 +171,10 @@ const VideoPlayerCore = ({ url, posterUrl, isActive, showToast, onSeekingChange 
     Animated.timing(controlsOpacity, { toValue: 0, duration: 150, useNativeDriver: true }).start(() => setShowControls(false));
   }, [isActive, player, controlsOpacity]);
 
-  // ⚡ 监听播放器状态：真正开始播放（playing === true）时才隐藏封面
+  // ⚡ 监听播放器状态：同步原生播放/暂停态并在真正起播时隐藏封面
   useEffect(() => {
     const sub = player.addListener('playingChange', ({ isPlaying: playing }) => {
+      setIsPlaying(playing);
       if (playing) setPosterVisible(false);
     });
     return () => {
@@ -719,12 +729,13 @@ export default function InteractiveMediaViewer({ mediaList, initialIndex, onClos
     Animated.spring(entryAnim, { toValue: 1, friction: 9, tension: 80, useNativeDriver: true }).start();
   }, [entryAnim]);
 
+  const halfHeight = Math.max(1, screenHeight / 2);
   const bgOpacity = Animated.multiply(
-    pan.y.interpolate({ inputRange: [-screenHeight/2, 0, screenHeight/2], outputRange: [0, 1, 0], extrapolate: 'clamp' }),
+    pan.y.interpolate({ inputRange: [-halfHeight, 0, halfHeight], outputRange: [0, 1, 0], extrapolate: 'clamp' }),
     entryAnim
   );
 
-  const dragScale = pan.y.interpolate({ inputRange: [-screenHeight/2, 0, screenHeight/2], outputRange: [0.75, 1, 0.75], extrapolate: 'clamp' });
+  const dragScale = pan.y.interpolate({ inputRange: [-halfHeight, 0, halfHeight], outputRange: [0.75, 1, 0.75], extrapolate: 'clamp' });
   const entryScale = entryAnim.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1] });
   
   const [isZoomed, setIsZoomed] = useState(false);
@@ -805,7 +816,8 @@ export default function InteractiveMediaViewer({ mediaList, initialIndex, onClos
 
   const [onViewableItemsChanged] = useState(
     () => ({ viewableItems }: Parameters<NonNullable<ComponentProps<typeof FlatList<BubbleMessage>>['onViewableItemsChanged']>>[0]) => {
-      if (viewableItems.length > 0) setCurrentIndex(viewableItems[0]!.index!);
+      const idx = viewableItems[0]?.index;
+      if (typeof idx === 'number') setCurrentIndex(idx);
     }
   );
   const [viewabilityConfig] = useState(() => ({ itemVisiblePercentThreshold: 50 }));

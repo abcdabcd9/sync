@@ -3,6 +3,7 @@ import { useCallback } from 'react';
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
 import { convexClient } from '../../services/convex';
+import { enqueueOutboxOp } from '../../services/offlineOutbox';
 
 export interface FriendActionsUser {
   id?: string | null;
@@ -36,38 +37,47 @@ export function useFriendActions(user: FriendActionsUser | null | undefined): Fr
       if (!friendId) return { ok: false, error: '缺少好友 ID' };
       if (friendId === user.id) return { ok: false, error: '不能删除自己' };
       if (!convexClient) return { ok: false, error: '服务未连接' };
+      if (!convexClient.connectionState().isWebSocketConnected) {
+        return { ok: false, error: '当前处于离线状态，删除好友需要联网确认' };
+      }
 
+      let timer: ReturnType<typeof setTimeout> | null = null;
       try {
-        await convexClient.mutation(api.friends.removeFriend, {
-          friendId: friendId as Id<'users'>,
-        });
+        await Promise.race([
+          convexClient.mutation(api.friends.removeFriend, {
+            friendId: friendId as Id<'users'>,
+          }),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('网络响应超时，请稍后重试')), 8000);
+          }),
+        ]);
         return { ok: true };
       } catch (e) {
         return { ok: false, error: errMessage(e, '删除失败') };
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     },
     [user]
   );
 
   /**
-   * 更新好友备注（仅更新「我 → 对方」的个人视角元信息）
+   * 更新好友备注（离线优先：立即入队并触发本地覆盖层，联网后自动回放上云）
    */
   const updateRemark = useCallback(
     async (friendId: string, remark: string | null | undefined): Promise<FriendActionResult> => {
       if (!user?.id) return { ok: false, error: '未登录' };
       if (!friendId) return { ok: false, error: '缺少好友 ID' };
       if (friendId === user.id) return { ok: false, error: '不能给自己设备注' };
-      if (!convexClient) return { ok: false, error: '服务未连接' };
 
-      try {
-        await convexClient.mutation(api.friends.updateFriendMeta, {
-          friendId: friendId as Id<'users'>,
+      enqueueOutboxOp(user.id, {
+        kind: 'friend.updateMeta',
+        payload: {
+          friendId,
           remark: remark ? remark.trim() : '',
-        });
-        return { ok: true };
-      } catch (e) {
-        return { ok: false, error: errMessage(e, '更新失败') };
-      }
+        },
+      });
+      return { ok: true };
     },
     [user]
   );

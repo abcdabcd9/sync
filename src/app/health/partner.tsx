@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Platform,
   Pressable,
@@ -8,6 +8,7 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -16,6 +17,7 @@ import { useQuery } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
 import { useAppTheme } from '../../context/ThemeContext';
+import { useAuth } from '../../hooks/useAuth';
 import { useHealthData } from '../../hooks/useHealthData';
 import { getLocalDateKey } from '../../hooks/health/useHealthV2Store';
 import { haptic } from '../../constants/haptics';
@@ -67,15 +69,54 @@ export default function PartnerHealthDetailScreen() {
   const geo = getHealthLayoutGeometry(layout, width);
   const horizontalInset = Math.max(geo.inset, insets.left + 12, insets.right + 12);
 
+  const { user } = useAuth()!;
   const { maxWater, partnerId } = useHealthData()!;
   const todayKey = getLocalDateKey();
   const partnerRemote = useQuery(
     api.health.getPartnerDay,
-    partnerId ? { partnerId: partnerId as Id<'users'>, date: todayKey } : 'skip',
+    user && partnerId ? { partnerId: partnerId as Id<'users'>, date: todayKey } : 'skip',
   );
-  const allowedSet = new Set(partnerRemote?.allowedCategories ?? []);
-  const isAuthorized = Boolean(partnerId && partnerRemote?.authorized);
-  const remoteRec = isAuthorized ? partnerRemote?.record ?? null : null;
+
+  const cacheKey =
+    user?.id && partnerId ? `@partner_health_detail_v1_${user.id}_${partnerId}_${todayKey}` : null;
+  const [cachedRemoteState, setCachedRemoteState] = useState<{
+    key: string;
+    data: typeof partnerRemote;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!cacheKey) return undefined;
+    let cancelled = false;
+    AsyncStorage.getItem(cacheKey)
+      .then((raw) => {
+        if (cancelled || !raw) return;
+        const parsed = JSON.parse(raw) as typeof partnerRemote;
+        if (parsed && typeof parsed === 'object') {
+          setCachedRemoteState({ key: cacheKey, data: parsed });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [cacheKey]);
+
+  useEffect(() => {
+    if (!cacheKey || partnerRemote === undefined) return;
+    if (partnerRemote.viewerId && user?.id && partnerRemote.viewerId !== user.id) return;
+    AsyncStorage.setItem(cacheKey, JSON.stringify(partnerRemote)).catch(() => {});
+  }, [cacheKey, partnerRemote, user?.id]);
+
+  const effectiveRemote =
+    partnerRemote !== undefined
+      ? partnerRemote
+      : cacheKey && cachedRemoteState?.key === cacheKey
+        ? cachedRemoteState.data
+        : undefined;
+
+  const allowedSet = new Set(effectiveRemote?.allowedCategories ?? []);
+  const isAuthorized = Boolean(partnerId && effectiveRemote?.authorized);
+  const remoteRec = isAuthorized ? effectiveRemote?.record ?? null : null;
 
   const safeMaxWater = Math.max(1, remoteRec?.waterGoalMl || maxWater || 2000);
   const waterAllowed = isAuthorized && allowedSet.has('water');

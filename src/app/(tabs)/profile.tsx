@@ -41,8 +41,39 @@ export default function ProfileScreen() {
   const { count: favoritesCount } = useChatFavorites(user);
   const { watchList } = useWatchHistory(user?.id);
 
-  const [localAvatarUri, setLocalAvatarUri] = useState<string | null>(null);
-  const [localCoverUri, setLocalCoverUri] = useState<string | null>(null);
+  const userId = user?.id ?? null;
+  const activeUserIdRef = useRef<string | null>(userId);
+  useEffect(() => {
+    activeUserIdRef.current = userId;
+    lastCloudRefreshAtRef.current = 0;
+  }, [userId]);
+
+  const [localMediaState, setLocalMediaState] = useState<{
+    owner: string | null;
+    avatarUri: string | null;
+    coverUri: string | null;
+  }>({ owner: userId, avatarUri: null, coverUri: null });
+  const localAvatarUri = localMediaState.owner === userId ? localMediaState.avatarUri : null;
+  const localCoverUri = localMediaState.owner === userId ? localMediaState.coverUri : null;
+  const setLocalAvatarUri = useCallback(
+    (uri: string | null) =>
+      setLocalMediaState((prev) => ({
+        owner: userId,
+        avatarUri: uri,
+        coverUri: prev.owner === userId ? prev.coverUri : null,
+      })),
+    [userId],
+  );
+  const setLocalCoverUri = useCallback(
+    (uri: string | null) =>
+      setLocalMediaState((prev) => ({
+        owner: userId,
+        avatarUri: prev.owner === userId ? prev.avatarUri : null,
+        coverUri: uri,
+      })),
+    [userId],
+  );
+
   const [coverSheetOpen, setCoverSheetOpen] = useState(false);
   const [coverPickerOpen, setCoverPickerOpen] = useState(false);
   const [friendsCountState, setFriendsCountState] = useState<{
@@ -50,13 +81,10 @@ export default function ProfileScreen() {
     count: number;
   }>({ ownerKey, count: 0 });
 
-  const [partnerInfo, setPartnerInfo] = useState<{
-    ownerKey: string;
-    partnerId: string;
-    name: string;
-  } | null>(null);
-
-  const partnerId = liveMe?.partnerId ?? health?.partnerId ?? profile?.bound_partner_id ?? null;
+  const partnerId =
+    liveMe !== undefined
+      ? (liveMe?.partnerId ?? null)
+      : (health?.partnerId ?? profile?.bound_partner_id ?? null);
   const partnerProfiles = useQuery(
     api.users.getProfilesByIds,
     user && partnerId ? { ids: [partnerId as Id<'users'>] } : 'skip',
@@ -69,6 +97,7 @@ export default function ProfileScreen() {
     if (!uid) return;
     try {
       const raw = await AsyncStorage.getItem(`@friends_list_${uid}`);
+      if (activeUserIdRef.current !== uid) return;
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
@@ -79,29 +108,40 @@ export default function ProfileScreen() {
       // 本地缓存缺失时继续走轻量云端 count
     }
     try {
-      if (convexClient) {
-        const list = await convexClient.query(api.friends.listFriends, {});
-        setFriendsCountState({ ownerKey: ownerSnapshot, count: list.length });
-        AsyncStorage.setItem(
-          `@friends_list_${uid}`,
-          JSON.stringify(
-            list.map((f) => ({
-              id: f.id,
-              sync_id: f.syncId,
-              nickname: f.nickname,
-              username: f.username,
-              avatar_url: f.avatarUrl,
-              remark: f.remark,
-            })),
-          ),
-        ).catch(() => {});
+      if (convexClient && convexClient.connectionState().isWebSocketConnected) {
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        try {
+          const list = await Promise.race([
+            convexClient.query(api.friends.listFriends, {}),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error('FRIENDS_COUNT_TIMEOUT')), 6000);
+            }),
+          ]);
+          if (activeUserIdRef.current !== uid) return;
+          setFriendsCountState({ ownerKey: ownerSnapshot, count: list.length });
+          AsyncStorage.setItem(
+            `@friends_list_${uid}`,
+            JSON.stringify(
+              list.map((f) => ({
+                id: f.id,
+                sync_id: f.syncId,
+                nickname: f.nickname,
+                username: f.username,
+                avatar_url: f.avatarUrl,
+                remark: f.remark,
+                is_starred: Boolean(f.isStarred),
+              })),
+            ),
+          ).catch(() => {});
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
       }
     } catch {
       // 离线保留缓存计数
     }
   }, [user?.id, ownerKey]);
 
-  const userId = user?.id ?? null;
   const lastCloudRefreshAtRef = useRef(0);
 
   useFocusEffect(
@@ -120,12 +160,12 @@ export default function ProfileScreen() {
         if (userId) {
           AsyncStorage.getItem(`@profile_avatar_${userId}`)
             .then((uri) => {
-              if (!cancelled) setLocalAvatarUri(uri || null);
+              if (!cancelled && activeUserIdRef.current === userId) setLocalAvatarUri(uri || null);
             })
             .catch(() => {});
           AsyncStorage.getItem(`@profile_cover_${userId}`)
             .then((uri) => {
-              if (!cancelled) setLocalCoverUri(uri || null);
+              if (!cancelled && activeUserIdRef.current === userId) setLocalCoverUri(uri || null);
             })
             .catch(() => {});
         } else {
@@ -137,37 +177,13 @@ export default function ProfileScreen() {
         cancelled = true;
         cancelAnimationFrame(frame);
       };
-    }, [refresh, refreshFriendsCount, userId]),
+    }, [refresh, refreshFriendsCount, userId, setLocalAvatarUri, setLocalCoverUri]),
   );
-
-  useEffect(() => {
-    if (!user?.id || !partnerId || !convexClient) return undefined;
-    let cancelled = false;
-    (async () => {
-      try {
-        const rows = await convexClient.query(api.users.getProfilesByIds, {
-          ids: [partnerId as Id<'users'>],
-        });
-        if (cancelled) return;
-        const data = rows?.[0];
-        const resolved = (data?.nickname || data?.username || '').trim();
-        if (resolved) {
-          setPartnerInfo({ ownerKey, partnerId, name: resolved });
-        }
-      } catch {
-        // 离线保留缓存名称，静默降级
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [user?.id, partnerId, ownerKey]);
 
   const resolvedPartnerName =
     (livePartner?.nickname || livePartner?.username || '').trim() ||
-    (partnerInfo && partnerInfo.ownerKey === ownerKey && partnerInfo.partnerId === partnerId
-      ? partnerInfo.name
-      : profile?.bound_partner_nickname || null);
+    profile?.bound_partner_nickname ||
+    null;
   const resolvedPartnerAvatarUrl = livePartner?.avatarUrl ?? null;
 
   const friendsCount = Array.isArray(liveFriends)
@@ -211,7 +227,7 @@ export default function ProfileScreen() {
     } catch {
       Alert.alert('更换失败', '请稍后重试选择图片。');
     }
-  }, [userId]);
+  }, [userId, setLocalCoverUri]);
 
   const handleCoverAssetsPicked = useCallback(async (assets: PickedMediaAsset[]) => {
     const picked = assets[0];

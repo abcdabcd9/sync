@@ -69,6 +69,7 @@ export async function resolveAddress(
 }
 
 export interface PendingChatLocation {
+  ownerId?: string | null;
   targetId: string;
   lat: string;
   lng: string;
@@ -88,8 +89,14 @@ export function setPendingChatLocation(loc: PendingChatLocation): void {
   }
 }
 
-export function getPendingChatLocation(targetId: string | undefined): PendingChatLocation | null {
+export function getPendingChatLocation(
+  targetId: string | undefined,
+  ownerId?: string | null,
+): PendingChatLocation | null {
   if (!targetId || !pendingChatLocation) return null;
+  if (ownerId && pendingChatLocation.ownerId && pendingChatLocation.ownerId !== ownerId) {
+    return null;
+  }
   return pendingChatLocation.targetId === targetId ? pendingChatLocation : null;
 }
 

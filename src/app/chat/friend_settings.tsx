@@ -1,5 +1,5 @@
 import type { FriendSettingsParams } from '../../types/navigation';
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Platform, Alert, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -41,8 +41,11 @@ export default function FriendSettingsScreen() {
   const liveFriend = liveFriends?.find((f) => String(f.id) === String(id)) ?? null;
   const metaOverlay = useOutboxFriendMetaOverlay(user?.id, id);
 
-  // 本地优先：离线编辑与云端实时值自动融合，不依赖静态路由快照
-  const [localRemarkOverride, setLocalRemarkOverride] = useState<string | null>(null);
+  // 本地优先：离线编辑与云端实时值自动融合，按当前账号+好友作用域隔离，不串号
+  const remarkScopeKey = `${user?.id ?? 'guest'}_${id ?? ''}`;
+  const [localRemarkState, setLocalRemarkState] = useState<{ scope: string; value: string } | null>(null);
+  const localRemarkOverride =
+    localRemarkState && localRemarkState.scope === remarkScopeKey ? localRemarkState.value : null;
   const currentRemark =
     localRemarkOverride ??
     metaOverlay?.remark ??
@@ -60,12 +63,13 @@ export default function FriendSettingsScreen() {
 
   const [remarkEditing, setRemarkEditing] = useState(false);
   const [remarkDraft, setRemarkDraft] = useState(remark || '');
+  const isDeletingRef = useRef(false);
 
   // ===== 1. 设置朋友资料（备注，本地优先立刻生效 + 离线队列后台静默同步）=====
   const handleSaveRemark = async () => {
     const nextRemark = remarkDraft.trim();
     haptic.success();
-    setLocalRemarkOverride(nextRemark);
+    setLocalRemarkState({ scope: remarkScopeKey, value: nextRemark });
     setRemarkDraft(nextRemark);
     setRemarkEditing(false);
     if (user?.id && id) {
@@ -177,6 +181,7 @@ export default function FriendSettingsScreen() {
 
   // ===== 8. 删除好友 =====
   const handleDeleteFriend = () => {
+    if (isDeletingRef.current) return;
     haptic.warning();
     Alert.alert(
       '删除好友',
@@ -187,21 +192,57 @@ export default function FriendSettingsScreen() {
           text: '删除',
           style: 'destructive',
           onPress: async () => {
-            const res = await deleteFriend(id);
-            if (res.ok) {
-              if (user?.id && id) {
-                void deleteAgoraConversation(String(id));
-                cleanupFriendChatPrefs(user.id, String(id));
-                AsyncStorage.multiRemove([
-                  `@chatMessages_${user.id}_${id}`,
-                  `@deletedMsgIds_${user.id}_${id}`,
-                ]).catch(() => {});
+            if (isDeletingRef.current) return;
+            isDeletingRef.current = true;
+            try {
+              const res = await deleteFriend(id);
+              if (res.ok) {
+                if (user?.id && id) {
+                  void deleteAgoraConversation(String(id), user.id);
+                  cleanupFriendChatPrefs(user.id, String(id));
+                  AsyncStorage.multiRemove([
+                    `@chatMessages_${user.id}_${id}`,
+                    `@deletedMsgIds_${user.id}_${id}`,
+                  ]).catch(() => {});
+                  // 立刻从好友列表与搭子页本地缓存移除，避免返回瞬间闪烁残留
+                  AsyncStorage.getItem(`@friends_list_${user.id}`)
+                    .then((raw) => {
+                      if (!raw) return;
+                      const parsed = JSON.parse(raw);
+                      if (Array.isArray(parsed)) {
+                        const filtered = parsed.filter((f: { id?: string }) => String(f?.id) !== String(id));
+                        return AsyncStorage.setItem(`@friends_list_${user.id}`, JSON.stringify(filtered));
+                      }
+                    })
+                    .catch(() => {});
+                  AsyncStorage.getItem(`@partner_page_data_${user.id}`)
+                    .then((raw) => {
+                      if (!raw) return;
+                      const parsed = JSON.parse(raw) as { friends?: { id?: string }[]; boundPartnerId?: string | null };
+                      if (parsed && typeof parsed === 'object') {
+                        const nextFriends = Array.isArray(parsed.friends)
+                          ? parsed.friends.filter((f) => String(f?.id) !== String(id))
+                          : [];
+                        const nextPartner =
+                          parsed.boundPartnerId && String(parsed.boundPartnerId) === String(id)
+                            ? null
+                            : parsed.boundPartnerId ?? null;
+                        return AsyncStorage.setItem(
+                          `@partner_page_data_${user.id}`,
+                          JSON.stringify({ ...parsed, friends: nextFriends, boundPartnerId: nextPartner }),
+                        );
+                      }
+                    })
+                    .catch(() => {});
+                }
+                haptic.success();
+                router.replace('/(tabs)/chat');
+              } else {
+                haptic.error();
+                Alert.alert('删除失败', res.error || '请稍后重试。');
               }
-              haptic.success();
-              router.replace('/(tabs)/chat');
-            } else {
-              haptic.error();
-              Alert.alert('删除失败', res.error || '请稍后重试。');
+            } finally {
+              isDeletingRef.current = false;
             }
           },
         },

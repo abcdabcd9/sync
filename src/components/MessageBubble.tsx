@@ -226,25 +226,66 @@ export default React.memo(function MessageBubble({
   const needsMedia = msgType === 'image' || msgType === 'video' || msgType === 'audio';
 
   const mediaKind = msgType === 'audio' ? 'audio' : msgType === 'video' ? 'video' : 'image';
-  const [sandboxUri, setSandboxUri] = useState(() => getMemoryLocalMedia(item.id, mediaKind));
-  const [sandboxThumbUri, setSandboxThumbUri] = useState(() => getMemoryLocalMedia(item.id, 'thumb'));
-  const [invitePosterFailed, setInvitePosterFailed] = useState(false);
+  const [sandboxMediaState, setSandboxMediaState] = useState<{
+    id: string;
+    uri: string | null;
+    thumbUri: string | null;
+    localBroken: boolean;
+    thumbBroken: boolean;
+  }>(() => ({
+    id: item.id,
+    uri: getMemoryLocalMedia(item.id, mediaKind),
+    thumbUri: getMemoryLocalMedia(item.id, 'thumb'),
+    localBroken: false,
+    thumbBroken: false,
+  }));
+  const sandboxUri =
+    sandboxMediaState.id === item.id
+      ? sandboxMediaState.localBroken
+        ? null
+        : sandboxMediaState.uri
+      : getMemoryLocalMedia(item.id, mediaKind);
+  const sandboxThumbUri =
+    sandboxMediaState.id === item.id
+      ? sandboxMediaState.thumbBroken
+        ? null
+        : sandboxMediaState.thumbUri
+      : getMemoryLocalMedia(item.id, 'thumb');
+  const localBroken = sandboxMediaState.id === item.id && sandboxMediaState.localBroken;
+  const thumbBroken = sandboxMediaState.id === item.id && sandboxMediaState.thumbBroken;
+  const [invitePosterFailedId, setInvitePosterFailedId] = useState<string | null>(null);
+  const invitePosterFailed = invitePosterFailedId === item.id;
 
   useEffect(() => {
     if (!needsMedia || !item.id) return;
     let cancelled = false;
-    if (!sandboxUri) {
-      resolveLocalMedia(item.id, mediaKind).then((uri) => {
-        if (!cancelled && uri) setSandboxUri(uri);
+    const msgId = item.id;
+    const memUri = getMemoryLocalMedia(msgId, mediaKind);
+    const memThumb = getMemoryLocalMedia(msgId, 'thumb');
+    if (!memUri) {
+      resolveLocalMedia(msgId, mediaKind).then((uri) => {
+        if (!cancelled && uri) {
+          setSandboxMediaState((prev) =>
+            prev.id === msgId
+              ? { ...prev, uri }
+              : { id: msgId, uri, thumbUri: memThumb, localBroken: false, thumbBroken: false },
+          );
+        }
       }).catch(() => {});
     }
-    if (!sandboxThumbUri && (msgType === 'video' || msgType === 'image')) {
-      resolveLocalMedia(item.id, 'thumb').then((uri) => {
-        if (!cancelled && uri) setSandboxThumbUri(uri);
+    if (!memThumb && (msgType === 'video' || msgType === 'image')) {
+      resolveLocalMedia(msgId, 'thumb').then((uri) => {
+        if (!cancelled && uri) {
+          setSandboxMediaState((prev) =>
+            prev.id === msgId
+              ? { ...prev, thumbUri: uri }
+              : { id: msgId, uri: memUri, thumbUri: uri, localBroken: false, thumbBroken: false },
+          );
+        }
       }).catch(() => {});
     }
     return () => { cancelled = true; };
-  }, [needsMedia, item.id, mediaKind, msgType, sandboxUri, sandboxThumbUri]);
+  }, [needsMedia, item.id, mediaKind, msgType]);
 
   const rawAudioPath = (() => {
     if (msgType !== 'audio' && item.subtype !== 'SYNC_AUDIO') return null;
@@ -264,13 +305,15 @@ export default React.memo(function MessageBubble({
   const isHttpUrl = (v: unknown): v is string =>
     typeof v === 'string' && /^https?:\/\//i.test(v.trim());
 
-  const rawDisplayUri = sandboxUri || item.localUri || item.uri || null;
+  const rawDisplayUri = localBroken ? null : (sandboxUri || item.localUri || item.uri || null);
   const displayUri = (isLocalUri(rawDisplayUri) ? normalizeFileUri(rawDisplayUri) : null)
     || signedMediaUrl
     || (isHttpUrl(item.mediaUrl) ? item.mediaUrl : null)
     || null;
 
-  const rawDisplayThumbUri = sandboxThumbUri || item.localThumbUri || sandboxUri || item.localUri || item.uri || null;
+  const rawDisplayThumbUri = thumbBroken
+    ? (localBroken ? null : (sandboxUri || item.localUri || item.uri || null))
+    : (sandboxThumbUri || item.localThumbUri || (localBroken ? null : (sandboxUri || item.localUri || item.uri || null)));
   const displayThumbUri = (isLocalUri(rawDisplayThumbUri) ? normalizeFileUri(rawDisplayThumbUri) : null)
     || signedThumbUrl
     || (isHttpUrl(item.thumbnailUrl) ? item.thumbnailUrl : null)
@@ -279,7 +322,7 @@ export default React.memo(function MessageBubble({
     || null;
 
   // 本地沙盒缩略图优先于远程签名图，彻底消除离线白屏与签名返回瞬间的闪烁切换
-  const rawVideoPosterLocal = sandboxThumbUri || item.localThumbUri || null;
+  const rawVideoPosterLocal = thumbBroken ? null : (sandboxThumbUri || item.localThumbUri || null);
   const videoPosterUri = (isLocalUri(rawVideoPosterLocal) ? normalizeFileUri(rawVideoPosterLocal) : null)
     || signedThumbUrl
     || getMemoryCachedSignedUrl(item.thumbnailUrl)
@@ -675,7 +718,7 @@ export default React.memo(function MessageBubble({
                       contentFit="cover"
                       cachePolicy="memory-disk"
                       transition={0}
-                      onError={() => setInvitePosterFailed(true)}
+                      onError={() => setInvitePosterFailedId(item.id)}
                     />
                     {isCinemaEnded ? (
                       <View
@@ -866,7 +909,19 @@ export default React.memo(function MessageBubble({
                   contentFit="cover"
                   cachePolicy="memory-disk"
                   transition={0}
-                  onError={retryMediaUrl}
+                  onError={() => {
+                    if (isLocalUri(displayUri)) {
+                      setSandboxMediaState((prev) => ({
+                        id: item.id,
+                        uri: null,
+                        thumbUri: prev.id === item.id ? prev.thumbUri : sandboxThumbUri,
+                        localBroken: true,
+                        thumbBroken: prev.id === item.id ? prev.thumbBroken : false,
+                      }));
+                    } else {
+                      retryMediaUrl();
+                    }
+                  }}
                 />
               )}
               {msgType === 'video' && (
@@ -879,7 +934,19 @@ export default React.memo(function MessageBubble({
                       contentFit="cover"
                       cachePolicy="memory-disk"
                       transition={0}
-                      onError={retryThumbUrl}
+                      onError={() => {
+                        if (isLocalUri(videoPosterUri)) {
+                          setSandboxMediaState((prev) => ({
+                            id: item.id,
+                            uri: prev.id === item.id ? prev.uri : sandboxUri,
+                            thumbUri: null,
+                            localBroken: prev.id === item.id ? prev.localBroken : false,
+                            thumbBroken: true,
+                          }));
+                        } else {
+                          retryThumbUrl();
+                        }
+                      }}
                     />
                   )}
                   <View style={styles.playIconOverlay}><Ionicons name="play-circle" size={54} color="rgba(255, 255, 255, 0.85)" /></View>

@@ -174,6 +174,10 @@ export function BrowserSessionProvider({
   }, [pendingResume]);
   // 🕘 上次访问网址（持久化到 AsyncStorage）
   const [lastUrl, setLastUrlState] = useState<string | null>(null);
+  const lastUrlRef = useRef<string | null>(null);
+  useEffect(() => {
+    lastUrlRef.current = lastUrl;
+  }, [lastUrl]);
   // 🔁 交接序号：同一 URL 连续点击也能触发消费方 effect
   const [pendingSeq, setPendingSeq] = useState(0);
   // ⚙️ 待应用的浏览器设置（独立设置页写入，浏览器页消费后清空）
@@ -327,7 +331,7 @@ export function BrowserSessionProvider({
     (task: PendingResumeInput) => {
       if (!task || typeof task !== 'object') return;
       if (lastUrlOwnerRef.current !== userId || authEpochRef.current !== authEpoch) return;
-      setPendingResumeState({
+      const nextTask: PendingResumeTask = {
         taskId: createResumeTaskId(),
         // ① 观看记录身份（与 CDN 无关的「哪一集」）：续播授权的主依据
         recordKey: task.recordKey || '',
@@ -340,7 +344,9 @@ export function BrowserSessionProvider({
         episodeLabel: task.episodeLabel || '',
         createdAt: Date.now(),
         status: RESUME_TASK_STATUS.PENDING as PendingResumeStatus,
-      });
+      };
+      pendingResumeRef.current = nextTask;
+      setPendingResumeState(nextTask);
     },
     [userId, authEpoch]
   );
@@ -351,6 +357,14 @@ export function BrowserSessionProvider({
   const updatePendingResumeStatus = useCallback(
     (taskId: string, status: PendingResumeStatus) => {
       if (!taskId) return;
+      const cur = pendingResumeRef.current;
+      if (cur && cur.taskId === taskId) {
+        if (status === RESUME_TASK_STATUS.APPLIED || status === RESUME_TASK_STATUS.ABORTED) {
+          pendingResumeRef.current = null;
+        } else if (cur.status !== status) {
+          pendingResumeRef.current = { ...cur, status };
+        }
+      }
       setPendingResumeState((prev) => {
         if (!prev || prev.taskId !== taskId) return prev;
         if (status === RESUME_TASK_STATUS.APPLIED || status === RESUME_TASK_STATUS.ABORTED) {
@@ -394,11 +408,12 @@ export function BrowserSessionProvider({
       // 🛡️ 迟到回调：owner 或会话代际已变化则整条丢弃（覆盖 A→B→A）
       if (lastUrlOwnerRef.current !== ownerAtCreate || authEpochRef.current !== epochAtCreate)
         return;
-      if (lastUrl === url) return;
+      if (lastUrlRef.current === url) return;
+      lastUrlRef.current = url;
       setLastUrlState(url);
       AsyncStorage.setItem(key, url).catch(() => {});
     },
-    [userId, authEpoch, lastUrl]
+    [userId, authEpoch]
   );
 
   const value = useMemo<BrowserSessionContextValue>(() => ({

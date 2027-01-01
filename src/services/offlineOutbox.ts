@@ -42,6 +42,18 @@ export type HealthPlanPrefsPayload = {
   motto?: string;
 };
 
+export type PartnerAuthPayload = {
+  granteeId: string;
+  active: boolean;
+  allowedCategories: string[];
+};
+
+export type ComplaintPayload = {
+  targetUserId?: string;
+  reason: string;
+  detail?: string;
+};
+
 export type OutboxOp =
   | {
       id: string;
@@ -61,6 +73,20 @@ export type OutboxOp =
       id: string;
       kind: 'health.patchPlanPrefs';
       payload: HealthPlanPrefsPayload;
+      createdAt: number;
+      attempts: number;
+    }
+  | {
+      id: string;
+      kind: 'health.setPartnerAuthorization';
+      payload: PartnerAuthPayload;
+      createdAt: number;
+      attempts: number;
+    }
+  | {
+      id: string;
+      kind: 'social.submitComplaint';
+      payload: ComplaintPayload;
       createdAt: number;
       attempts: number;
     }
@@ -143,6 +169,8 @@ export type NewOutboxOp =
   | { kind: 'profile.update'; payload: ProfileUpdatePayload }
   | { kind: 'friend.updateMeta'; payload: FriendMetaPayload }
   | { kind: 'health.patchPlanPrefs'; payload: HealthPlanPrefsPayload }
+  | { kind: 'health.setPartnerAuthorization'; payload: PartnerAuthPayload }
+  | { kind: 'social.submitComplaint'; payload: ComplaintPayload }
   | { kind: 'social.setMomentLike'; payload: { momentId: string; liked: boolean } }
   | {
       kind: 'social.createMoment';
@@ -176,6 +204,8 @@ interface OwnerState {
   ops: OutboxOp[];
   flushing: boolean;
   retryTimer: ReturnType<typeof setTimeout> | null;
+  cancelledMomentIds: Set<string>;
+  cancelledNoteIds: Set<string>;
 }
 
 let activeOwnerId: string | null = null;
@@ -200,7 +230,15 @@ function getStorageKey(userId: string): string {
 function getOrCreateState(userId: string): OwnerState {
   let st = ownerStates.get(userId);
   if (!st) {
-    st = { loaded: false, loadingPromise: null, ops: [], flushing: false, retryTimer: null };
+    st = {
+      loaded: false,
+      loadingPromise: null,
+      ops: [],
+      flushing: false,
+      retryTimer: null,
+      cancelledMomentIds: new Set<string>(),
+      cancelledNoteIds: new Set<string>(),
+    };
     ownerStates.set(userId, st);
   }
   return st;
@@ -229,9 +267,21 @@ async function hydrateOwner(userId: string): Promise<OwnerState> {
       if (raw) {
         const parsed = JSON.parse(raw) as unknown;
         if (Array.isArray(parsed)) {
-          const diskOps = parsed.filter(
-            (x): x is OutboxOp => Boolean(x && typeof x === 'object' && typeof (x as OutboxOp).kind === 'string'),
-          );
+          const diskOps = parsed.filter((x): x is OutboxOp => {
+            if (!x || typeof x !== 'object' || typeof (x as OutboxOp).kind !== 'string') return false;
+            const op = x as OutboxOp;
+            if (op.kind === 'social.createMoment' && st.cancelledMomentIds.has(op.payload.localId)) {
+              return false;
+            }
+            if (
+              op.kind === 'social.upsertPrivateNote' &&
+              !op.payload.noteId &&
+              st.cancelledNoteIds.has(op.payload.localId)
+            ) {
+              return false;
+            }
+            return true;
+          });
           // 保留水合完成前已经入队的新操作，排在磁盘旧操作之后
           const merged = [...diskOps];
           for (const op of st.ops) {
@@ -279,6 +329,23 @@ function mergeIntoQueue(queue: OutboxOp[], incoming: OutboxOp): void {
       queue[idx] = { ...incoming, payload: { ...prev.payload, ...incoming.payload } };
       return;
     }
+  } else if (incoming.kind === 'health.setPartnerAuthorization') {
+    const idx = queue.findIndex(
+      (o) =>
+        o.kind === 'health.setPartnerAuthorization' &&
+        o.payload.granteeId === incoming.payload.granteeId,
+    );
+    if (idx >= 0) {
+      queue[idx] = incoming;
+      return;
+    }
+  } else if (incoming.kind === 'social.deleteMoment') {
+    for (let i = queue.length - 1; i >= 0; i -= 1) {
+      const o = queue[i];
+      if (o?.kind === 'social.setMomentLike' && o.payload.momentId === incoming.payload.momentId) {
+        queue.splice(i, 1);
+      }
+    }
   } else if (incoming.kind === 'social.setMomentLike') {
     const idx = queue.findIndex(
       (o) => o.kind === 'social.setMomentLike' && o.payload.momentId === incoming.payload.momentId,
@@ -286,6 +353,16 @@ function mergeIntoQueue(queue: OutboxOp[], incoming: OutboxOp): void {
     if (idx >= 0) {
       queue[idx] = incoming;
       return;
+    }
+  } else if (incoming.kind === 'social.deletePrivateNote') {
+    for (let i = queue.length - 1; i >= 0; i -= 1) {
+      const o = queue[i];
+      if (
+        o?.kind === 'social.upsertPrivateNote' &&
+        (o.payload.noteId === incoming.payload.noteId || o.payload.localId === incoming.payload.noteId)
+      ) {
+        queue.splice(i, 1);
+      }
     }
   } else if (incoming.kind === 'social.upsertPrivateNote') {
     const idx = queue.findIndex(
@@ -326,6 +403,18 @@ function isTerminalServerError(err: unknown): boolean {
   }
   const msg = String(raw?.message ?? '');
   return /FORBIDDEN|NOT_FOUND|无权|不存在/i.test(msg);
+}
+
+function isTerminalLocalMediaError(err: unknown): boolean {
+  const msg = String((err as { message?: unknown } | null)?.message ?? '');
+  if (/无法读取本地文件|本地文件为空|ENOENT|No such file|does not exist|unsupported URL/i.test(msg)) {
+    return true;
+  }
+  const httpMatch = msg.match(/\bHTTP\s+(4\d\d)\b/i);
+  if (httpMatch && httpMatch[1] !== '408' && httpMatch[1] !== '429') {
+    return true;
+  }
+  return false;
 }
 
 function isOutboxOnline(): boolean {
@@ -382,13 +471,38 @@ async function executeOp(op: OutboxOp, userId: string, startEpoch: number): Prom
       let avatarStorageId: Id<'_storage'> | undefined;
       let coverStorageId: Id<'_storage'> | undefined;
       if (p.avatarLocalUri) {
-        const up = await uploadLocalUriToConvex(p.avatarLocalUri, 'avatar', 'image/jpeg');
-        avatarStorageId = up.storageId;
+        try {
+          const up = await uploadLocalUriToConvex(p.avatarLocalUri, 'avatar', 'image/jpeg');
+          avatarStorageId = up.storageId;
+        } catch (err) {
+          if (isTerminalLocalMediaError(err)) {
+            delete p.avatarLocalUri;
+          } else {
+            throw err;
+          }
+        }
       }
       if (p.coverLocalUri && !p.clearCover) {
-        const up = await uploadLocalUriToConvex(p.coverLocalUri, 'cover', 'image/jpeg');
-        coverStorageId = up.storageId;
+        try {
+          const up = await uploadLocalUriToConvex(p.coverLocalUri, 'cover', 'image/jpeg');
+          coverStorageId = up.storageId;
+        } catch (err) {
+          if (isTerminalLocalMediaError(err)) {
+            delete p.coverLocalUri;
+          } else {
+            throw err;
+          }
+        }
       }
+      const hasMutationFields =
+        p.nickname !== undefined ||
+        p.bio !== undefined ||
+        p.allowSearch !== undefined ||
+        p.allowFriendRequest !== undefined ||
+        Boolean(avatarStorageId) ||
+        Boolean(coverStorageId) ||
+        Boolean(p.clearCover);
+      if (!hasMutationFields) return;
       guardBeforeMutation();
       await runWithTimeout(
         convexClient.mutation(api.users.updateProfile, {
@@ -429,6 +543,32 @@ async function executeOp(op: OutboxOp, userId: string, startEpoch: number): Prom
         convexClient.mutation(api.health.patchMyPlanPrefs, op.payload),
         8000,
         'OUTBOX_HEALTH_PREFS',
+      );
+      return;
+    }
+    case 'health.setPartnerAuthorization': {
+      guardBeforeMutation();
+      await runWithTimeout(
+        convexClient.mutation(api.health.setPartnerAuthorization, {
+          granteeId: op.payload.granteeId as Id<'users'>,
+          active: op.payload.active,
+          allowedCategories: op.payload.allowedCategories,
+        }),
+        8000,
+        'OUTBOX_PARTNER_AUTH',
+      );
+      return;
+    }
+    case 'social.submitComplaint': {
+      guardBeforeMutation();
+      await runWithTimeout(
+        convexClient.mutation(api.social.submitComplaint, {
+          ...(op.payload.targetUserId ? { targetUserId: op.payload.targetUserId as Id<'users'> } : {}),
+          reason: op.payload.reason,
+          ...(op.payload.detail ? { detail: op.payload.detail } : {}),
+        }),
+        8000,
+        'OUTBOX_COMPLAINT',
       );
       return;
     }
@@ -678,7 +818,7 @@ export async function flushOutboxNow(targetUserId?: string | null): Promise<void
         if (msg === 'OWNER_CHANGED' || msg === 'OFFLINE_NO_NETWORK') {
           break;
         }
-        if (isTerminalServerError(err)) {
+        if (isTerminalServerError(err) || isTerminalLocalMediaError(err) || head.attempts >= 8) {
           const idx = st.ops.findIndex((o) => o.id === head.id);
           if (idx >= 0) {
             st.ops.splice(idx, 1);
@@ -706,6 +846,7 @@ export function cancelPendingMomentCreate(
 ): void {
   if (!userId || !localId) return;
   const st = getOrCreateState(userId);
+  st.cancelledMomentIds.add(localId);
   const next = st.ops.filter(
     (op) => !(op.kind === 'social.createMoment' && op.payload.localId === localId),
   );
@@ -714,6 +855,37 @@ export function cancelPendingMomentCreate(
     void persistOps(userId, st.ops);
     notifyListeners();
   }
+}
+
+/** 取消一条尚未上传的离线新建私密笔记（避免联网后复活） */
+export function cancelPendingNoteCreate(
+  userId: string | null | undefined,
+  localId: string,
+): void {
+  if (!userId || !localId) return;
+  const st = getOrCreateState(userId);
+  st.cancelledNoteIds.add(localId);
+  const next = st.ops.filter(
+    (op) => !(op.kind === 'social.upsertPrivateNote' && !op.payload.noteId && op.payload.localId === localId),
+  );
+  if (next.length !== st.ops.length) {
+    st.ops = next;
+    void persistOps(userId, st.ops);
+    notifyListeners();
+  }
+}
+
+/** 读取离线队列中待同步的饮水目标与寄语覆盖层（防止冷启动水合被云端旧值覆盖） */
+export function getPendingHealthPlanPrefs(
+  userId: string | null | undefined,
+): HealthPlanPrefsPayload | null {
+  if (!userId) return null;
+  const st = ownerStates.get(userId);
+  if (!st) return null;
+  const found = st.ops.find(
+    (o): o is Extract<OutboxOp, { kind: 'health.patchPlanPrefs' }> => o.kind === 'health.patchPlanPrefs',
+  );
+  return found ? found.payload : null;
 }
 
 /** 返回该账号当前在离线队列中待删除的远端动态 ID 集合（用于离线删帖立即隐藏） */
@@ -826,6 +998,20 @@ export function useOutboxPrivateNoteOverlay(userId: string | null | undefined): 
     }
   }
   return { upserts, deletedIds };
+}
+
+/** 健康搭子共享授权待同步覆盖层（断网切换开关 0 闪回） */
+export function useOutboxPartnerAuthOverlay(
+  userId: string | null | undefined,
+  granteeId: string | null | undefined,
+): PartnerAuthPayload | null {
+  const ops = useOutboxOps(userId);
+  if (!granteeId) return null;
+  const found = ops.find(
+    (o): o is Extract<OutboxOp, { kind: 'health.setPartnerAuthorization' }> =>
+      o.kind === 'health.setPartnerAuthorization' && o.payload.granteeId === granteeId,
+  );
+  return found ? found.payload : null;
 }
 
 /** 当前账号尚未同步上云的操作数 */

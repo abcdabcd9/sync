@@ -157,7 +157,9 @@ export default function StorageSettingsScreen() {
                     k.startsWith(`@deletedMsgIds_${uid}_`) ||
                     k === `@user_profile_cache_v2_${uid}` ||
                     k === `@friends_list_${uid}` ||
-                    k === `@chat_list_cache_${uid}` ||
+                    k === `@chatList_${uid}` ||
+                    k === `@sync_moments_remote_v1_${uid}` ||
+                    k === `@sync_private_cloud_notes_v1_${uid}` ||
                     k.startsWith('@partner_health_') ||
                     k.startsWith('@cinema_web_media_')
                   );
@@ -172,6 +174,7 @@ export default function StorageSettingsScreen() {
               await measure();
               Alert.alert('已清除', '本地可重建缓存已清理，收藏、书签、偏好、待同步队列与其他账号数据均已保留。');
             } catch {
+              setLoading(false);
               haptic.error();
               Alert.alert('清除失败', '请稍后重试。');
             }

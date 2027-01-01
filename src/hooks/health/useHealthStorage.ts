@@ -203,9 +203,17 @@ export function useHealthStorage(
     // 🛡️ 身份或会话代际已切换 → 丢弃本次读取结果，绝不写回新账号/新会话状态
     if (userIdRef.current !== loadUserId || sessionEpochRef.current !== loadEpoch) return;
 
-    if (savedMaxWater) setMaxWater(Number(savedMaxWater));
+    if (savedMaxWater) {
+      const n = Number(savedMaxWater);
+      if (Number.isFinite(n) && n > 0) setMaxWater(n);
+    }
     if (savedMotto) setMotto(savedMotto);
-    if (savedGuides) setMealGuides(JSON.parse(savedGuides));
+    if (savedGuides) {
+      try {
+        const parsed = JSON.parse(savedGuides);
+        if (parsed && typeof parsed === 'object') setMealGuides(parsed);
+      } catch {}
+    }
 
     // ---- 跨天清零：streak 断档检测 ----
     let currentStreak = savedStreak ? Number(savedStreak) : 0;
@@ -262,8 +270,16 @@ export function useHealthStorage(
         );
       }
       setLastActiveDate(savedActive || todayStr);
-      if (savedWater) setWaterAmount(Number(savedWater));
-      if (savedMeals) setMealsStatus(JSON.parse(savedMeals));
+      if (savedWater) {
+        const n = Number(savedWater);
+        if (Number.isFinite(n) && n >= 0) setWaterAmount(n);
+      }
+      if (savedMeals) {
+        try {
+          const parsed = JSON.parse(savedMeals);
+          if (parsed && typeof parsed === 'object') setMealsStatus(parsed);
+        } catch {}
+      }
       // 首次安装（无活跃日期）→ 补写今天的活跃日期，供下次跨天检测使用
       if (!savedActive) {
         await AsyncStorage.setItem(k.active, todayStr);
@@ -483,9 +499,10 @@ export function useHealthStorage(
   //    既能在读取新账号数据前完成重置，又避免级联渲染告警。
   //    ⚠️ 渲染期只允许 setState，不允许写 ref（react-hooks/refs）。
   //       isLoadedRef 的同步置位由 load() 在读取前负责（见 load 内 !k 分支）。
-  const [prevUserId, setPrevUserId] = useState<string | null>(userId);
-  if (prevUserId !== userId) {
-    setPrevUserId(userId);
+  const identityKey = `${userId ?? ''}::${authEpoch}`;
+  const [prevIdentityKey, setPrevIdentityKey] = useState<string>(identityKey);
+  if (prevIdentityKey !== identityKey) {
+    setPrevIdentityKey(identityKey);
     setIsLoaded(false);
     setWaterAmount(0);
     setMealsStatus(EMPTY_MEALS);

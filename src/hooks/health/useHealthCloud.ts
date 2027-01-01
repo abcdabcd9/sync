@@ -38,6 +38,51 @@ function fromConvexMeals(
 const EMPTY_MEALS: MealsStatus = { '早餐': false, '午餐': false, '晚餐': false };
 const DEBOUNCE_MS = 1500;
 
+/** 供 AuthProvider 在切号/登出前主动刷出当前账号的饮水/三餐待同步队列 */
+let activeHealthCloudFlusher: { ownerId: string; flush: () => Promise<void> } | null = null;
+
+export async function flushHealthCloudForOwner(ownerId: string | null | undefined): Promise<void> {
+  if (!ownerId) return;
+  if (activeHealthCloudFlusher && activeHealthCloudFlusher.ownerId === ownerId) {
+    try {
+      await activeHealthCloudFlusher.flush();
+      return;
+    } catch {}
+  }
+  // 兜底：若 Provider 未挂载但磁盘尚有该账号的待同步健康记录，直接刷上云
+  if (!convexClient || !convexClient.connectionState().isWebSocketConnected) return;
+  const store = await readPendingStore(ownerId);
+  const dates = Object.keys(store);
+  if (dates.length === 0) return;
+  let mutated = false;
+  for (const date of dates) {
+    const entry = store[date];
+    if (!entry || entry.ownerId !== ownerId) continue;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        convexClient.mutation(api.health.upsertMyDay, {
+          date: entry.recordDate,
+          waterMl: entry.water,
+          meals: toConvexMeals(entry.meals),
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('HEALTH_FLUSHER_TIMEOUT')), 4000);
+        }),
+      ]);
+      delete store[date];
+      mutated = true;
+    } catch {
+      // 保留待下次重试
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  if (mutated) {
+    await writePendingStore(ownerId, store);
+  }
+}
+
 // ============================================================================
 // 🛡️ TASK-P0.3 / B4 — 健康数据同步可靠性（Pending 持久化 + 版本化提交）
 //
@@ -618,9 +663,12 @@ export function useHealthCloud(
       const submittedOpId = payload.opId ?? null;
       const ok = await commit(payload);
       if (!ok) continue;
-      // 🛡️ 重新读取当前 pending，只有「仍是同一操作实例」才删除。
+      // 🛡️ 重新读取当前 pending，只有「仍是同一操作实例」才删除（兼容无 opId 的旧磁盘条目）。
       const current = map.get(key);
-      if (current && submittedOpId !== null && (current.opId ?? null) === submittedOpId) {
+      if (
+        current &&
+        (submittedOpId !== null ? (current.opId ?? null) === submittedOpId : current === payload)
+      ) {
         map.delete(key);
         mutated = true;
       }
@@ -642,6 +690,18 @@ export function useHealthCloud(
     }
     await tryFlushPending();
   }, [tryFlushPending]);
+
+  useEffect(() => {
+    const ownerId = user?.id ?? null;
+    if (!ownerId) return undefined;
+    const entry = { ownerId, flush: flushNow };
+    activeHealthCloudFlusher = entry;
+    return () => {
+      if (activeHealthCloudFlusher === entry) {
+        activeHealthCloudFlusher = null;
+      }
+    };
+  }, [user?.id, flushNow]);
 
   /**
    * 本地健康数据变更 → 入队 pending → 防抖提交。
@@ -743,9 +803,15 @@ export function useHealthCloud(
   }, [user, enqueuePending, scheduleFlush]);
 
   const fetchMyRecord = useCallback(async (date: string): Promise<(HealthRecordLike & { max_water?: number; motto?: string }) | null> => {
-    if (!user || !convexClient) return null;
+    if (!user || !convexClient || !convexClient.connectionState().isWebSocketConnected) return null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const res = await convexClient.query(api.health.getMyDay, { date });
+      const res = await Promise.race([
+        convexClient.query(api.health.getMyDay, { date }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('FETCH_MY_DAY_TIMEOUT')), 6000);
+        }),
+      ]);
       if (!res?.record && !res?.plans) return null;
       return {
         record_date: res.record?.date ?? date,
@@ -757,41 +823,56 @@ export function useHealthCloud(
     } catch (e) {
       console.warn('⚠️ 拉取本人健康记录失败(离线状态)', (e as { message?: string } | null)?.message || e);
       return null;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }, [user]);
 
   /**
-   * ⚡ 核心修复：拉取伴侣的今日记录 (Cache-First 离线秒开架构 + Convex 服务端字段级授权裁剪)
+   * ⚡ 核心修复：拉取伴侣的今日记录 (Cache-First 离线秒开架构 + 按 viewerId 隔离防切号误删)
    */
   const fetchPartnerRecord = useCallback(async (
     pId: string | null | undefined,
     date: string
   ): Promise<HealthRecordLike | null> => {
-    if (!pId) return null;
-    const cacheKey = `@partner_health_${pId}_${date}`;
+    const viewerId = userRef.current?.id ?? null;
+    if (!pId || !viewerId) return null;
+    const cacheKey = `@partner_health_v2_${viewerId}_${pId}_${date}`;
+    const legacyCacheKey = `@partner_health_${pId}_${date}`;
 
     const gen = authGenerationRef.current;
     const epoch = authEpochRef.current;
-    const isStale = (): boolean => gen !== authGenerationRef.current || epoch !== authEpochRef.current;
+    const isStale = (): boolean =>
+      gen !== authGenerationRef.current ||
+      epoch !== authEpochRef.current ||
+      userRef.current?.id !== viewerId;
 
     // 1. 离线缓存优先加载（第 0 帧秒开，断网绝不显示 0）
     try {
-      const cachedStr = await AsyncStorage.getItem(cacheKey);
+      const cachedStr =
+        (await AsyncStorage.getItem(cacheKey)) ?? (await AsyncStorage.getItem(legacyCacheKey));
       if (cachedStr && !isStale()) {
         claimStateOwner();
         setPartnerData(JSON.parse(cachedStr) as PartnerHealthData);
       }
     } catch {}
 
-    // 2. Convex 网络查询（服务端自动校验好友/授权/字段裁剪）
+    // 2. Convex 网络查询（离线直接跳过；服务端自动校验好友/授权/字段裁剪并带 viewerId 防串号）
+    if (!convexClient || !convexClient.connectionState().isWebSocketConnected) return null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      if (!convexClient) return null;
-      const res = await convexClient.query(api.health.getPartnerDay, {
-        partnerId: pId as Id<'users'>,
-        date,
-      });
+      const res = await Promise.race([
+        convexClient.query(api.health.getPartnerDay, {
+          partnerId: pId as Id<'users'>,
+          date,
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('FETCH_PARTNER_DAY_TIMEOUT')), 6000);
+        }),
+      ]);
 
       if (isStale()) return null;
+      if (res && 'viewerId' in res && res.viewerId && res.viewerId !== viewerId) return null;
 
       if (res?.authorized && res.record) {
         const row: HealthRecordLike = {
@@ -815,6 +896,8 @@ export function useHealthCloud(
       }
     } catch (e) {
       console.warn('离线状态，使用本地缓存的搭子健康数据', (e as { message?: string } | null)?.message || e);
+    } finally {
+      if (timer) clearTimeout(timer);
     }
     return null;
   }, [claimStateOwner]);
@@ -847,11 +930,14 @@ export function useHealthCloud(
     setPartnerData({ waterAmount: 0, mealsStatus: EMPTY_MEALS });
 
     if (stalePartnerId) {
-      // 清理该搭子所有日期的本地缓存镜像（键格式：@partner_health_<id>_<date>）
-      const prefix = `@partner_health_${stalePartnerId}_`;
+      const viewerId = userRef.current?.id ?? null;
+      const v2Prefix = viewerId ? `@partner_health_v2_${viewerId}_${stalePartnerId}_` : null;
+      const legacyPrefix = `@partner_health_${stalePartnerId}_`;
       AsyncStorage.getAllKeys()
         .then((keys) => {
-          const stale = keys.filter((k) => k.startsWith(prefix));
+          const stale = keys.filter(
+            (k) => (v2Prefix && k.startsWith(v2Prefix)) || k.startsWith(legacyPrefix),
+          );
           if (stale.length > 0) return AsyncStorage.multiRemove(stale);
           return null;
         })
@@ -878,11 +964,15 @@ export function useHealthCloud(
     pId: string | null | undefined,
     onRevoked?: (() => void) | null
   ): (() => void) => {
-    if (!pId || !convexClient) return () => {};
+    const expectedUserId = userRef.current?.id ?? null;
+    if (!pId || !expectedUserId || !convexClient) return () => {};
 
     const gen = authGenerationRef.current;
     const epoch = authEpochRef.current;
-    const isStale = (): boolean => gen !== authGenerationRef.current || epoch !== authEpochRef.current;
+    const isStale = (): boolean =>
+      gen !== authGenerationRef.current ||
+      epoch !== authEpochRef.current ||
+      userRef.current?.id !== expectedUserId;
 
     try {
       const watch = convexClient.watchQuery(api.users.getMe, {});
@@ -896,7 +986,10 @@ export function useHealthCloud(
           return;
         }
         if (me === undefined) return;
-        if (!me || me.partnerId !== pId) {
+        // 无缝切号瞬间 WS 可能先推送目标账号或 null 的 getMe：严格核验 me.id === expectedUserId，
+        // 严禁把切号过程中的异号快照误判为「A 账号解绑搭子」而抹除 A 的本地缓存！
+        if (!me || me.id !== expectedUserId) return;
+        if (me.partnerId !== pId) {
           revokedFired = true;
           onRevoked?.();
         }
@@ -908,14 +1001,15 @@ export function useHealthCloud(
     }
   }, []);
 
-  /** ⚡ 伴侣健康数据实时推送订阅（Convex watchQuery） */
+  /** ⚡ 伴侣健康数据实时推送订阅（Convex watchQuery，严格按 viewerId 防切号串写/误删） */
   const subscribePartner = useCallback((
     pId: string | null | undefined,
     date: string
   ): (() => void) => {
-    if (!pId || !convexClient) return () => {};
+    const expectedUserId = userRef.current?.id ?? null;
+    if (!pId || !expectedUserId || !convexClient) return () => {};
 
-    const cacheKey = `@partner_health_${pId}_${date}`;
+    const cacheKey = `@partner_health_v2_${expectedUserId}_${pId}_${date}`;
     const epoch = authEpochRef.current;
     const gen = authGenerationRef.current;
 
@@ -928,13 +1022,16 @@ export function useHealthCloud(
         if (partnerIdRef.current !== pId) return;
         if (epoch !== authEpochRef.current) return;
         if (gen !== authGenerationRef.current) return;
+        if (userRef.current?.id !== expectedUserId) return;
         let res: ReturnType<typeof watch.localQueryResult>;
         try {
           res = watch.localQueryResult();
         } catch {
           return;
         }
-        if (res?.authorized && res.record) {
+        if (!res) return;
+        if ('viewerId' in res && res.viewerId && res.viewerId !== expectedUserId) return;
+        if (res.authorized && res.record) {
           const newData: PartnerHealthData = {
             waterAmount: res.record.waterMl || 0,
             mealsStatus: fromConvexMeals(res.record.meals),
@@ -942,7 +1039,7 @@ export function useHealthCloud(
           claimStateOwnerRef.current?.();
           setPartnerData(newData);
           AsyncStorage.setItem(cacheKey, JSON.stringify(newData)).catch(() => {});
-        } else if (res && (!res.authorized || !res.record)) {
+        } else if (!res.authorized || !res.record) {
           claimStateOwnerRef.current?.();
           setPartnerData({ waterAmount: 0, mealsStatus: EMPTY_MEALS });
           AsyncStorage.removeItem(cacheKey).catch(() => {});

@@ -8,6 +8,7 @@ import * as Location from 'expo-location';
 import { resolveAddress, setPendingChatLocation, withTimeout } from '../../utils/location';
 
 import { useAppTheme } from '../../context/ThemeContext';
+import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
 import { LocationCardSkeleton } from '../../components/ui/SkeletonPresets';
@@ -23,6 +24,7 @@ const LOCATE_TIMEOUT_MS = 12000;
 
 export default function ChatLocationScreen() {
   const { colors: palette } = useAppTheme();
+  const { user } = useAuth()!;
   const router = useRouter();
   const { targetId, targetName } = useLocalSearchParams<Partial<ChatLocationParams>>();
 
@@ -156,16 +158,17 @@ export default function ChatLocationScreen() {
     haptic.medium();
     const label = address || `${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`;
     const nonce = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    if (targetId) {
-      setPendingChatLocation({
-        targetId: String(targetId),
-        lat: String(coords.lat),
-        lng: String(coords.lng),
-        label,
-        nonce,
-      });
-    }
     if (router.canGoBack()) {
+      if (targetId) {
+        setPendingChatLocation({
+          ownerId: user?.id ?? null,
+          targetId: String(targetId),
+          lat: String(coords.lat),
+          lng: String(coords.lng),
+          label,
+          nonce,
+        });
+      }
       router.back();
     } else {
       router.replace({

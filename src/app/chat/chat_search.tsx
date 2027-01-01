@@ -1,12 +1,13 @@
 import type { ChatSearchParams } from '../../types/navigation';
 import type { LocalChatMessage } from '../../hooks/chat/useChatMessages';
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
+import { useOwnerKey } from '../../hooks/useOwnerKey';
 import { haptic } from '../../constants/haptics';
 import { searchAgoraMessages } from '../../services/agoraChat';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
@@ -72,6 +73,7 @@ export default function ChatSearchScreen() {
   const font = useSharedTypography();
   const router = useRouter();
   const { user } = useAuth()!;
+  const { ownerKey, isOwnerKeyCurrent } = useOwnerKey();
   const { targetId, targetName } = useLocalSearchParams<Partial<ChatSearchParams>>();
 
   const [keyword, setKeyword] = useState('');
@@ -80,6 +82,21 @@ export default function ChatSearchScreen() {
   const [searching, setSearching] = useState(false);
   const [searched, setSearched] = useState(false);
   const searchSeqRef = useRef(0);
+  const prevSearchScopeRef = useRef(`${ownerKey}::${targetId ?? ''}`);
+
+  useEffect(() => {
+    const nextScope = `${ownerKey}::${targetId ?? ''}`;
+    if (prevSearchScopeRef.current === nextScope) return;
+    prevSearchScopeRef.current = nextScope;
+    searchSeqRef.current += 1;
+    queueMicrotask(() => {
+      setKeyword('');
+      setActiveKeyword('');
+      setResults([]);
+      setSearched(false);
+      setSearching(false);
+    });
+  }, [ownerKey, targetId]);
 
   const currentUserId = user?.id ?? null;
   const handleSearch = useCallback(async () => {
@@ -93,6 +110,7 @@ export default function ChatSearchScreen() {
       return;
     }
     const seq = ++searchSeqRef.current;
+    const ownerSnap = ownerKey;
     setActiveKeyword(kw);
     setSearching(true);
     setSearched(true);
@@ -105,9 +123,16 @@ export default function ChatSearchScreen() {
         AsyncStorage.getItem(`@chatMessages_${currentUserId}_${targetId}`).catch(() => null),
         AsyncStorage.getItem(`@deletedMsgIds_${currentUserId}_${targetId}`).catch(() => null),
       ]);
-      if (seq !== searchSeqRef.current) return;
+      if (seq !== searchSeqRef.current || !isOwnerKeyCurrent(ownerSnap)) return;
 
-      const deletedSet = new Set<string>(deletedRaw ? (JSON.parse(deletedRaw) as string[]) : []);
+      let deletedArr: string[] = [];
+      if (deletedRaw) {
+        try {
+          const parsedDel = JSON.parse(deletedRaw);
+          if (Array.isArray(parsedDel)) deletedArr = parsedDel as string[];
+        } catch {}
+      }
+      const deletedSet = new Set<string>(deletedArr);
       if (cachedRaw) {
         try {
           const cached = JSON.parse(cachedRaw) as LocalChatMessage[];
@@ -132,7 +157,7 @@ export default function ChatSearchScreen() {
 
       // ② 并行补充远端/Agora 历史索引（离线时 searchAgoraMessages 会立即返回空数组，永不挂起）
       const agoraHits = await searchAgoraMessages(currentUserId, targetId, kw).catch(() => []);
-      if (seq !== searchSeqRef.current) return;
+      if (seq !== searchSeqRef.current || !isOwnerKeyCurrent(ownerSnap)) return;
 
       for (const m of agoraHits) {
         if (!m?.id || deletedSet.has(m.id) || m.type === 'action') continue;
@@ -146,11 +171,11 @@ export default function ChatSearchScreen() {
         .slice(0, 50);
       setResults(sorted);
     } catch {
-      if (seq === searchSeqRef.current && map.size === 0) setResults([]);
+      if (seq === searchSeqRef.current && isOwnerKeyCurrent(ownerSnap) && map.size === 0) setResults([]);
     } finally {
-      if (seq === searchSeqRef.current) setSearching(false);
+      if (seq === searchSeqRef.current && isOwnerKeyCurrent(ownerSnap)) setSearching(false);
     }
-  }, [keyword, currentUserId, targetId]);
+  }, [keyword, currentUserId, targetId, ownerKey, isOwnerKeyCurrent]);
 
   const handleOpenChat = useCallback(() => {
     if (!targetId) return;
