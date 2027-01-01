@@ -3,8 +3,31 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { areFriends, isBlockedBetween, requireUserId } from "./lib/authGuard";
 
-const MEMBER_ONLINE_TTL_MS = 35_000;
+const MEMBER_ONLINE_TTL_MS = 30_000;
 const MAX_DANMAKU_RETURN = 100;
+
+async function upsertMemberPresence(
+  ctx: MutationCtx,
+  roomId: string,
+  userId: Id<"users">,
+  deviceId: string,
+  now: number,
+): Promise<void> {
+  const rows = await ctx.db
+    .query("cinemaMembers")
+    .withIndex("by_room_device", (q) => q.eq("roomId", roomId).eq("deviceId", deviceId))
+    .collect();
+  const primary = rows[0];
+  if (!primary) {
+    await ctx.db.insert("cinemaMembers", { roomId, userId, deviceId, lastSeenAt: now });
+    return;
+  }
+  await ctx.db.patch(primary._id, { userId, lastSeenAt: now });
+  for (let i = 1; i < rows.length; i += 1) {
+    const dup = rows[i];
+    if (dup) await ctx.db.delete(dup._id);
+  }
+}
 
 async function canAccessRoom(
   ctx: QueryCtx | MutationCtx,
@@ -59,15 +82,7 @@ export const joinOrCreateRoom = mutation({
         room = await ctx.db.get(room._id);
       }
     }
-    const existingMember = await ctx.db
-      .query("cinemaMembers")
-      .withIndex("by_room_device", (q) => q.eq("roomId", roomId).eq("deviceId", deviceId))
-      .first();
-    if (existingMember) {
-      await ctx.db.patch(existingMember._id, { userId: me, lastSeenAt: now });
-    } else {
-      await ctx.db.insert("cinemaMembers", { roomId, userId: me, deviceId, lastSeenAt: now });
-    }
+    await upsertMemberPresence(ctx, roomId, me, deviceId, now);
     return room;
   },
 });
@@ -82,23 +97,15 @@ export const heartbeatMember = mutation({
     const room = await ctx.db
       .query("cinemaRooms")
       .withIndex("by_roomId", (q) => q.eq("roomId", roomId))
-      .unique();
+      .first();
     if (!room || !(await canAccessRoom(ctx, me, room))) {
       throw new ConvexError({ code: "FORBIDDEN", message: "无权访问该放映厅" });
     }
     const now = Date.now();
-    const existing = await ctx.db
-      .query("cinemaMembers")
-      .withIndex("by_room_device", (q) => q.eq("roomId", roomId).eq("deviceId", deviceId))
-      .unique();
-    if (existing) {
-      if (existing.userId !== me) {
-        throw new ConvexError({ code: "FORBIDDEN", message: "无权覆盖他人成员心跳" });
-      }
-      await ctx.db.patch(existing._id, { lastSeenAt: now });
-    } else {
-      await ctx.db.insert("cinemaMembers", { roomId, userId: me, deviceId, lastSeenAt: now });
+    if (room.endedAt) {
+      return { ok: false, ended: true, serverNow: now };
     }
+    await upsertMemberPresence(ctx, roomId, me, deviceId, now);
     return { ok: true, serverNow: now };
   },
 });
@@ -108,11 +115,13 @@ export const leaveRoom = mutation({
   handler: async (ctx, { roomId, deviceId }) => {
     const me = await requireUserId(ctx);
     if (deviceId) {
-      const existing = await ctx.db
+      const existingRows = await ctx.db
         .query("cinemaMembers")
         .withIndex("by_room_device", (q) => q.eq("roomId", roomId).eq("deviceId", deviceId))
-        .unique();
-      if (existing && existing.userId === me) await ctx.db.delete(existing._id);
+        .collect();
+      for (const existing of existingRows) {
+        if (existing.userId === me) await ctx.db.delete(existing._id);
+      }
       return { ok: true };
     }
     const rows = await ctx.db
@@ -179,6 +188,9 @@ export const updateRoomState = mutation({
         createdAt: now,
         updatedAt: now,
       });
+      if (args.senderDeviceId) {
+        await upsertMemberPresence(ctx, args.roomId, me, args.senderDeviceId, now);
+      }
       return { ok: true, stateSeq: 1, serverNow: now };
     }
 
@@ -196,6 +208,9 @@ export const updateRoomState = mutation({
       ...(room.hostUserId === me ? { endedAt: undefined } : {}),
       updatedAt: now,
     });
+    if (args.senderDeviceId) {
+      await upsertMemberPresence(ctx, args.roomId, me, args.senderDeviceId, now);
+    }
     return { ok: true, stateSeq: nextSeq, serverNow: now };
   },
 });
@@ -253,7 +268,15 @@ export const getRoomSnapshot = query({
         .take(MAX_DANMAKU_RETURN),
     ]);
 
-    const activeMembers = rawMembers.filter((m) => now - m.lastSeenAt <= MEMBER_ONLINE_TTL_MS);
+    const latestByDevice = new Map<string, Doc<"cinemaMembers">>();
+    for (const m of rawMembers) {
+      if (now - m.lastSeenAt > MEMBER_ONLINE_TTL_MS) continue;
+      const prev = latestByDevice.get(m.deviceId);
+      if (!prev || m.lastSeenAt > prev.lastSeenAt) {
+        latestByDevice.set(m.deviceId, m);
+      }
+    }
+    const activeMembers = Array.from(latestByDevice.values());
     const members = await Promise.all(
       activeMembers.map(async (m) => {
         const u = await ctx.db.get(m.userId);
@@ -303,14 +326,18 @@ export const sendDanmaku = mutation({
     }
     const clean = text.trim().slice(0, 120);
     if (!clean) return { ok: false };
+    const now = Date.now();
     await ctx.db.insert("cinemaDanmaku", {
       roomId,
       userId: me,
       senderDeviceId,
       text: clean,
       color: color || "#FFFFFF",
-      createdAt: Date.now(),
+      createdAt: now,
     });
+    if (!room.endedAt && senderDeviceId) {
+      await upsertMemberPresence(ctx, roomId, me, senderDeviceId, now);
+    }
     return { ok: true };
   },
 });

@@ -19,14 +19,26 @@ import type {
  * 相比旧版 Supabase Broadcast（纯内存广播、丢包即失联、新人进房拿不到进度）：
  *   1. 房间状态持久化于 Convex `cinemaRooms` 表（带单调递增 `stateSeq` 与服务端时间戳 `updatedAt`），
  *      断线重连或跨洋高延迟下自动对齐最新权威状态，永不丢指令；
- *   2. 成员在线状态由 `cinemaMembers` 心跳（15s 一次，35s TTL）实时推送；
+ *   2. 成员在线状态由 `cinemaMembers` 心跳（10s 一次，30s TTL）与断网重连瞬时续签实时推送；
  *   3. 实时弹幕由 `cinemaDanmaku` 持久化推送（最多 100 条），新人进房立即可见近期弹幕；
  *   4. 保持零 `react-native` 依赖与既有 `SyncRoomState` 返回契约，完全兼容 `useCinema.tsx` 的原生播放引擎与长后台续播。
  */
 
 const MAX_DANMAKU_COUNT = 100;
-const HEARTBEAT_INTERVAL_MS = 15_000;
+const HEARTBEAT_INTERVAL_MS = 10_000;
+const HEARTBEAT_POLL_TICK_MS = 3_000;
+const DISCONNECT_GRACE_MS = 2_500;
+const SELF_HEAL_COOLDOWN_MS = 2_500;
+const RECONNECT_RETRY_MS = 1_500;
+const MAX_EXTRAPOLATE_SEC = 600;
 const DEVICE_ID_STORAGE_KEY = '@sync_device_id';
+
+function isForbiddenRoomError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const record = err as { data?: { code?: unknown }; message?: unknown };
+  if (record.data?.code === 'FORBIDDEN') return true;
+  return typeof record.message === 'string' && /FORBIDDEN/i.test(record.message);
+}
 
 const VALID_ACTIONS = new Set<PlaybackCommandType>([
   'PLAY',
@@ -66,6 +78,8 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
   const lastSeenSeqRef = useRef<number>(-1);
   const activeRoomIdRef = useRef<string | null>(null);
   const snapshotReaderRef = useRef<(() => void) | null>(null);
+  const triggerReconnectRef = useRef<(() => void) | null>(null);
+  const prevReconnectSignalRef = useRef<number>(reconnectSignal);
 
   // 🆔 切号瞬间清理残留房间状态
   const prevOwnerKeyRef = useRef<string>(ownerKey);
@@ -92,11 +106,14 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
     };
   }, [ownerKey, isOwnerKeyCurrent]);
 
-  // 2️⃣ 进房 + 15s 心跳 + Convex watchQuery 实时订阅房间快照
+  // 2️⃣ 进房 + 10s 心跳（3s 唤醒检测）+ WebSocket 断线重连瞬时续签 + Convex watchQuery 实时订阅房间快照
+  //    注意：不把 reconnectSignal 放进本 effect 依赖，避免重连时触发 cleanup 调用 leaveRoom 误把自己删掉！
   useEffect(() => {
     if (!roomId || !deviceId || !convexClient) {
       activeRoomIdRef.current = null;
       lastSeenSeqRef.current = -1;
+      snapshotReaderRef.current = null;
+      triggerReconnectRef.current = null;
       return;
     }
 
@@ -108,31 +125,143 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
     activeRoomIdRef.current = roomId;
     lastSeenSeqRef.current = -1;
 
-    // 登记进房并立即开始心跳保活（切勿在异步 .then 中覆盖已消费的快照 remoteCommand/danmakuList）
-    client
-      .mutation(api.cinema.joinOrCreateRoom, { roomId, deviceId })
-      .then(() => {
-        if (!isCurrentRoom()) return;
-        setPartnerStatus((prev) =>
-          prev === '对方已加入房间' || prev === '放映已结束' ? prev : '等待对方加入...',
-        );
-      })
-      .catch((err) => {
-        if (isCurrentRoom()) {
-          console.warn('⚠️ 加入放映厅失败:', (err as { message?: string } | null)?.message ?? err);
-          setPartnerStatus('连接已断开，重连中...');
-        }
-      });
+    let accessDenied = false;
+    let hasJoinedOnce = false;
+    let presenceInFlight = false;
+    let pendingRejoinAfterFlight = false;
+    let lastPresenceSentAt = 0;
+    let lastSelfHealAt = 0;
+    let selfInMembers = false;
+    let isRoomEnded = false;
+    let isDisconnected = false;
+    let awaitingReconnectSync = false;
+    let disconnectGraceTimer: ReturnType<typeof setTimeout> | null = null;
+    let reconnectRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const heartbeatTimer = setInterval(() => {
-      if (!isCurrentRoom()) return;
-      client.mutation(api.cinema.heartbeatMember, { roomId, deviceId }).catch(() => {});
-    }, HEARTBEAT_INTERVAL_MS);
+    const isSocketConnected = (): boolean => {
+      if (typeof client.connectionState !== 'function') return true;
+      try {
+        return Boolean(client.connectionState().isWebSocketConnected);
+      } catch {
+        return true;
+      }
+    };
+
+    const clearTimers = () => {
+      if (disconnectGraceTimer) {
+        clearTimeout(disconnectGraceTimer);
+        disconnectGraceTimer = null;
+      }
+      if (reconnectRetryTimer) {
+        clearTimeout(reconnectRetryTimer);
+        reconnectRetryTimer = null;
+      }
+    };
 
     const watch = client.watchQuery(api.cinema.getRoomSnapshot, { roomId });
 
+    const scheduleReconnectRetry = (delayMs: number = RECONNECT_RETRY_MS) => {
+      if (reconnectRetryTimer || !isCurrentRoom() || accessDenied || isRoomEnded) return;
+      reconnectRetryTimer = setTimeout(() => {
+        reconnectRetryTimer = null;
+        if (!isCurrentRoom() || accessDenied || isRoomEnded) return;
+        if (!isSocketConnected()) return;
+        void syncPresence('retry', true);
+      }, delayMs);
+    };
+
+    const syncPresence = async (
+      reason: 'initial' | 'ws_reconnected' | 'manual_reconnect' | 'self_missing' | 'heartbeat' | 'retry',
+      useJoin: boolean,
+    ): Promise<void> => {
+      if (!isCurrentRoom() || accessDenied || isRoomEnded) return;
+      if (presenceInFlight) {
+        if (reason === 'ws_reconnected' || reason === 'manual_reconnect' || reason === 'self_missing') {
+          pendingRejoinAfterFlight = true;
+        }
+        return;
+      }
+      if (reason === 'heartbeat' && !isSocketConnected()) return;
+
+      presenceInFlight = true;
+      lastPresenceSentAt = Date.now();
+      const shouldJoin = useJoin || !hasJoinedOnce;
+
+      try {
+        if (shouldJoin) {
+          await client.mutation(api.cinema.joinOrCreateRoom, { roomId, deviceId });
+        } else {
+          const res = await client.mutation(api.cinema.heartbeatMember, { roomId, deviceId });
+          if (res && 'ended' in res && res.ended) {
+            isRoomEnded = true;
+            if (isCurrentRoom()) setPartnerStatus('放映已结束');
+            return;
+          }
+        }
+        if (!isCurrentRoom()) return;
+        hasJoinedOnce = true;
+        const wasOfflineOrWaiting = isDisconnected || awaitingReconnectSync;
+        isDisconnected = false;
+        awaitingReconnectSync = false;
+        lastPresenceSentAt = Date.now();
+
+        // 若本地快照尚未就绪，先保底把状态从「等待建立连接 / 已断开」切到「等待对方加入」
+        if (wasOfflineOrWaiting || reason === 'initial') {
+          setPartnerStatus((prev) =>
+            prev === '对方已加入房间' || prev === '放映已结束' ? prev : '等待对方加入...',
+          );
+        }
+
+        // 立刻消费一次最新服务端快照（join/heartbeat 写入后 Convex 会同步刷新本地订阅）
+        consumeSnapshot(false);
+
+        // 若刚完成断网重连，但最新快照里仍未见到自己（例如并发刷新延迟），1.5s 后补一次确认续签
+        if (shouldJoin && !selfInMembers && reason !== 'retry') {
+          scheduleReconnectRetry(RECONNECT_RETRY_MS);
+        }
+      } catch (err) {
+        if (!isCurrentRoom()) return;
+        if (isForbiddenRoomError(err)) {
+          accessDenied = true;
+          isDisconnected = false;
+          awaitingReconnectSync = false;
+          pendingRejoinAfterFlight = false;
+          return;
+        }
+        if (shouldJoin || isDisconnected || awaitingReconnectSync) {
+          console.warn(
+            '⚠️ 加入/重连放映厅失败:',
+            (err as { message?: string } | null)?.message ?? err,
+          );
+          isDisconnected = true;
+          awaitingReconnectSync = false;
+          setPartnerStatus('连接已断开，重连中...');
+          if (isSocketConnected()) {
+            scheduleReconnectRetry(RECONNECT_RETRY_MS);
+          }
+        }
+      } finally {
+        presenceInFlight = false;
+        if (pendingRejoinAfterFlight) {
+          pendingRejoinAfterFlight = false;
+          if (
+            isCurrentRoom() &&
+            !accessDenied &&
+            !isRoomEnded &&
+            isSocketConnected() &&
+            (!selfInMembers || isDisconnected || awaitingReconnectSync)
+          ) {
+            void syncPresence('ws_reconnected', true);
+          }
+        }
+      }
+    };
+
     const consumeSnapshot = (forcePull: boolean = false) => {
       if (!isCurrentRoom()) return;
+      // 断网或刚重连尚未完成服务端续签时，不拿断线前的旧缓存覆盖「连接已断开，重连中...」
+      if ((isDisconnected || awaitingReconnectSync) && !forcePull) return;
+
       let snap: ReturnType<typeof watch.localQueryResult>;
       try {
         snap = watch.localQueryResult();
@@ -143,15 +272,32 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
 
       const room = snap.room;
       if (room?.endedAt) {
+        isRoomEnded = true;
         setPartnerStatus('放映已结束');
         return;
       }
+      isRoomEnded = false;
 
-      // 在线人数判定（基于 35s TTL 的活跃成员，精确支持同账号多设备测试）
-      const onlineCount = snap.members?.length ?? 0;
-      const hasOtherDevice =
-        onlineCount > 1 ||
-        Boolean(snap.members?.some((m) => m.deviceId && m.deviceId !== deviceId));
+      const members = snap.members ?? [];
+      selfInMembers = members.some((m) => m.deviceId === deviceId);
+
+      // 🛡️ 自愈兜底：当前已在线但服务端活跃成员表里没有自己（例如后台休眠超过 TTL 或并发抖动），
+      //    立即重新登记在线状态，确保对方屏幕上绝不会长期「消失」
+      if (
+        !selfInMembers &&
+        !accessDenied &&
+        !presenceInFlight &&
+        isSocketConnected() &&
+        Date.now() - lastSelfHealAt >= SELF_HEAL_COOLDOWN_MS
+      ) {
+        lastSelfHealAt = Date.now();
+        void syncPresence('self_missing', true);
+      }
+
+      // 在线人数判定（基于 30s TTL 的去重活跃成员，精确支持同账号多设备测试）
+      const hasOtherDevice = members.some((m) =>
+        m.deviceId ? m.deviceId !== deviceId : !m.isSelf,
+      );
       setPartnerStatus(hasOtherDevice ? '对方已加入房间' : '等待对方加入...');
 
       // 弹幕同步（服务端已按时间升序裁剪至最多 100 条）
@@ -170,11 +316,34 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
       if (forcePull || (isFirstSnapshot && room.stateSeq > 0) || seqAdvanced) {
         lastSeenSeqRef.current = Math.max(lastSeenSeqRef.current, room.stateSeq);
         if (!fromOtherDevice && !forcePull) return;
-        if (!room.mediaUrl && isFirstSnapshot) return;
+        if (!room.mediaUrl && (isFirstSnapshot || forcePull)) return;
+
+        // ⏱️ 断网重连 / 首次进房拉齐时，用服务端同一时钟外推正在播放的进度，
+        //    避免 room.updatedAt 超过 4s 时把刚重连的手机倒拉回几十秒前
+        const serverElapsedSec =
+          room.isPlaying &&
+          typeof snap.serverNow === 'number' &&
+          Number.isFinite(snap.serverNow) &&
+          snap.serverNow > room.updatedAt
+            ? Math.max(0, (snap.serverNow - room.updatedAt) / 1000)
+            : 0;
+        const shouldExtrapolate =
+          (forcePull || isFirstSnapshot) &&
+          serverElapsedSec > 4 &&
+          serverElapsedSec <= MAX_EXTRAPOLATE_SEC;
+        const targetTime = shouldExtrapolate
+          ? room.positionSec + serverElapsedSec
+          : room.positionSec;
+        const effectiveSentAt = shouldExtrapolate ? Date.now() : room.updatedAt;
 
         const rawAction = room.lastAction as PlaybackCommandType;
-        const cmdType: PlaybackCommandType =
-          forcePull || isFirstSnapshot
+        // 重连自动拉齐（forcePull）使用 PLAY/PAUSE：同源且误差 ≤2.5s 时零抖动不 seek，
+        // 误差 >2.5s / 播放态变化 / 换集时自动无缝对齐；首次进房与手动指令保持既有语义
+        const cmdType: PlaybackCommandType = forcePull
+          ? room.isPlaying
+            ? 'PLAY'
+            : 'PAUSE'
+          : isFirstSnapshot
             ? 'FORCE_SYNC'
             : VALID_ACTIONS.has(rawAction)
               ? rawAction
@@ -183,31 +352,101 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
         const cmd: SyncCommandPayload = {
           senderId: room.lastActorDeviceId ?? String(room.lastActorId),
           type: cmdType,
-          time: room.positionSec,
+          time: targetTime,
           url: room.mediaUrl ?? null,
           pageUrl: room.pageUrl ?? null,
           title: room.title ?? null,
           episodeLabel: room.episodeLabel ?? null,
           playing: room.isPlaying,
-          sentAt: room.updatedAt,
+          sentAt: effectiveSentAt,
         };
         setRemoteCommand(cmd);
       }
     };
 
+    // 首次进房登记
+    void syncPresence('initial', true);
+
+    // 轻量 3s 墙钟巡检：每 10s 发送一次心跳；若 App 从后台休眠唤醒且距上次心跳已超 10s，立即补发
+    const heartbeatTimer = setInterval(() => {
+      if (!isCurrentRoom() || accessDenied || isRoomEnded) return;
+      if (!isSocketConnected()) return;
+      const elapsed = Date.now() - lastPresenceSentAt;
+      if (elapsed >= HEARTBEAT_INTERVAL_MS || !hasJoinedOnce) {
+        void syncPresence(hasJoinedOnce ? 'heartbeat' : 'retry', !hasJoinedOnce);
+      }
+    }, HEARTBEAT_POLL_TICK_MS);
+
+    // 监听 Convex WebSocket 真实断线/重连事件（零 react-native 依赖）
+    let prevConnected = isSocketConnected();
+    let everConnected = prevConnected;
+    const unsubConnection =
+      typeof client.subscribeToConnectionState === 'function'
+        ? client.subscribeToConnectionState((connState) => {
+            if (!isCurrentRoom() || isRoomEnded) return;
+            const nowConnected = Boolean(connState?.isWebSocketConnected);
+            if (nowConnected === prevConnected) return;
+            prevConnected = nowConnected;
+
+            if (!nowConnected) {
+              if (reconnectRetryTimer) {
+                clearTimeout(reconnectRetryTimer);
+                reconnectRetryTimer = null;
+              }
+              if (!disconnectGraceTimer && !isDisconnected) {
+                disconnectGraceTimer = setTimeout(() => {
+                  disconnectGraceTimer = null;
+                  if (!isCurrentRoom() || isRoomEnded || isSocketConnected()) return;
+                  isDisconnected = true;
+                  setPartnerStatus('连接已断开，重连中...');
+                }, DISCONNECT_GRACE_MS);
+              }
+            } else {
+              if (disconnectGraceTimer) {
+                clearTimeout(disconnectGraceTimer);
+                disconnectGraceTimer = null;
+              }
+              const wasOffline = isDisconnected || everConnected || !hasJoinedOnce;
+              everConnected = true;
+              if (wasOffline) {
+                if (isDisconnected) {
+                  awaitingReconnectSync = true;
+                }
+                void syncPresence('ws_reconnected', true);
+              }
+            }
+          })
+        : () => {};
+
     snapshotReaderRef.current = () => consumeSnapshot(true);
+    triggerReconnectRef.current = () => {
+      if (!isCurrentRoom() || isRoomEnded) return;
+      if (isDisconnected) awaitingReconnectSync = true;
+      void syncPresence('manual_reconnect', true);
+    };
+
     const unsub = watch.onUpdate(() => consumeSnapshot(false));
     const initialTimer = setTimeout(() => consumeSnapshot(false), 0);
 
     return () => {
       active = false;
       snapshotReaderRef.current = null;
+      triggerReconnectRef.current = null;
       clearTimeout(initialTimer);
       clearInterval(heartbeatTimer);
+      clearTimers();
+      unsubConnection();
       unsub();
       client.mutation(api.cinema.leaveRoom, { roomId, deviceId }).catch(() => {});
     };
-  }, [roomId, deviceId, ownerKey, isOwnerKeyCurrent, reconnectSignal]);
+  }, [roomId, deviceId, ownerKey, isOwnerKeyCurrent]);
+
+  // 3️⃣ 外部触发手动重连（仅刷新在线续签与同步快照，绝不调用 leaveRoom 退房）
+  useEffect(() => {
+    if (prevReconnectSignalRef.current === reconnectSignal) return;
+    prevReconnectSignalRef.current = reconnectSignal;
+    triggerReconnectRef.current?.();
+  }, [reconnectSignal]);
 
   const emitCommand = (
     type: PlaybackCommandType,
