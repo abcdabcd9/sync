@@ -1223,11 +1223,11 @@ const styles = StyleSheet.create({
   },
   replyQuoteBox: {
     flexDirection: 'row',
-    alignItems: 'stretch',
-    gap: 7,
+    alignItems: 'center',
+    gap: 8,
     marginTop: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
     borderRadius: 10,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
@@ -1238,6 +1238,7 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     borderRadius: 1.5,
     minHeight: 16,
+    marginVertical: 2,
     flexShrink: 0,
   },
   replyQuoteSender: {
@@ -1245,8 +1246,10 @@ const styles = StyleSheet.create({
   },
   replyQuoteText: {
     fontSize: 13,
-    lineHeight: 19,
+    lineHeight: 20,
     flexShrink: 1,
+    includeFontPadding: false,
+    textAlignVertical: 'center',
   },
   transcriptCard: {
     marginTop: 6,

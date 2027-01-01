@@ -512,7 +512,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   }, [bottomPaddingAnim, restingPadding, onPanelVisibilityChange, reportBottomInset]);
 
   const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const focusRafRef = useRef<number | null>(null);
+  const focusRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inputModeRef = useRef<'text' | 'voice'>(inputMode);
   useEffect(() => {
     inputModeRef.current = inputMode;
@@ -523,8 +523,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
       if (activePanelRef.current !== 'none') closeAll();
     },
     focusInput: () => {
-      const needsModeSwitch = inputModeRef.current !== 'text';
-      if (needsModeSwitch) setInputMode('text');
+      if (inputModeRef.current !== 'text') setInputMode('text');
       if (activePanelRef.current !== 'none') {
         activePanelRef.current = 'none';
         setActivePanel('none');
@@ -533,22 +532,22 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
         clearTimeout(focusTimerRef.current);
         focusTimerRef.current = null;
       }
-      if (focusRafRef.current !== null) {
-        cancelAnimationFrame(focusRafRef.current);
-        focusRafRef.current = null;
+      if (focusRetryTimerRef.current) {
+        clearTimeout(focusRetryTimerRef.current);
+        focusRetryTimerRef.current = null;
       }
-      if (!needsModeSwitch && textInputRef.current) {
-        // 输入框已挂载：下一帧直接拉起键盘，彻底消除 40~90ms 人为延迟与二次跳动
-        focusRafRef.current = requestAnimationFrame(() => {
-          focusRafRef.current = null;
-          textInputRef.current?.focus();
-        });
-      } else {
-        focusTimerRef.current = setTimeout(() => {
-          focusTimerRef.current = null;
-          textInputRef.current?.focus();
-        }, Platform.OS === 'ios' ? 48 : 24);
-      }
+      // 等 Modal 的原生 Dialog 窗口彻底销毁、主 Activity 重新获得窗口焦点后再拉起键盘，
+      // 避免 Android 静默丢弃 showSoftInput()；若首帧仍未聚焦则兜底补一次。
+      focusTimerRef.current = setTimeout(() => {
+        focusTimerRef.current = null;
+        textInputRef.current?.focus();
+        focusRetryTimerRef.current = setTimeout(() => {
+          focusRetryTimerRef.current = null;
+          if (textInputRef.current && !textInputRef.current.isFocused()) {
+            textInputRef.current.focus();
+          }
+        }, 120);
+      }, Platform.OS === 'ios' ? 70 : 80);
     },
   }));
 
@@ -582,9 +581,9 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
       clearTimeout(focusTimerRef.current);
       focusTimerRef.current = null;
     }
-    if (focusRafRef.current !== null) {
-      cancelAnimationFrame(focusRafRef.current);
-      focusRafRef.current = null;
+    if (focusRetryTimerRef.current) {
+      clearTimeout(focusRetryTimerRef.current);
+      focusRetryTimerRef.current = null;
     }
     if (insetRafRef.current !== null) {
       cancelAnimationFrame(insetRafRef.current);
@@ -1594,29 +1593,32 @@ const styles = StyleSheet.create({
   },
   replyBarPill: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    paddingVertical: 9,
-    paddingHorizontal: 12,
-    gap: 10,
+    alignItems: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 13,
+    gap: 9,
   },
   replyBarAccent: {
     width: 3,
     alignSelf: 'stretch',
-    minHeight: 20,
+    minHeight: 16,
     borderRadius: 1.5,
     flexShrink: 0,
-    marginVertical: 1,
+    marginVertical: 2,
   },
   replyBarTextCol: {
     flex: 1,
     minWidth: 0,
+    justifyContent: 'center',
   },
   replyBarSender: {
     fontWeight: '600',
   },
   replyBarLabel: {
     fontSize: 13,
-    lineHeight: 19,
+    lineHeight: 20,
+    includeFontPadding: false,
+    textAlignVertical: 'center',
   },
   replyCloseBtn: {
     width: 24,
@@ -1625,7 +1627,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
-    marginTop: 1,
   },
 });
 // --- END OF FILE src/components/ChatInputBar.tsx ---

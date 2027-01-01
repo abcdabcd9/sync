@@ -51,6 +51,7 @@ import MessageBubble from './MessageBubble';
 import ChatInputBar from './ChatInputBar';
 import InteractiveMediaViewer from './InteractiveMediaViewer';
 import ChatContextMenu from './ChatContextMenu';
+import ChatTextSelectModal from './chat/ChatTextSelectModal';
 import ChatCallOverlay, { type CallKind } from './chat/ChatCallOverlay';
 import ChatMediaPickerSheet from './chat/ChatMediaPickerSheet';
 import { useCinema } from '../hooks/useCinema';
@@ -295,6 +296,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const wasCinemaPlayingRef = useRef(false);
   const [previewState, setPreviewState] = useState<{ visible: boolean; index: number; mediaList: LocalChatMessage[] }>({ visible: false, index: 0, mediaList: [] });
   const [actionMessage, setActionMessage] = useState<ChatActionMessage | null>(null);
+  const [textSelectMsg, setTextSelectMsg] = useState<ChatActionMessage | null>(null);
   const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
   const [audioPlayback, setAudioPlayback] = useState<{
     id: string;
@@ -992,11 +994,13 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     : undefined;
   const effectiveBg =
     chatBackgroundColor === palette.background ? chatTheme.pageBg : chatBackgroundColor;
-  const handleQuoteMessage = useCallback((msg: ChatActionMessage) => {
+  const handleQuoteMessage = useCallback((msg: ChatActionMessage, customPreview?: string) => {
     if (!msg?.id) return;
     const senderName = msg.isMe ? (selfDisplayName || '我') : (targetName || '好友');
     let preview = '';
-    if (msg.type === 'image') preview = '[图片]';
+    if (typeof customPreview === 'string' && customPreview.trim()) {
+      preview = customPreview.replace(/\s+/g, ' ').trim();
+    } else if (msg.type === 'image') preview = '[图片]';
     else if (msg.type === 'video') preview = '[视频]';
     else if (msg.type === 'audio' || msg.subtype === 'SYNC_AUDIO') {
       const existingTranscript = voiceTranscriptsRef.current[msg.id];
@@ -1452,6 +1456,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         actionMessage={actionMessage}
         onClose={() => setActionMessage(null)}
         onCopy={handleCopy}
+        onSelectText={(msg) => setTextSelectMsg(msg)}
         onSave={handleSaveToAlbum}
         onQuote={handleQuoteMessage}
         onTranscribeVoice={handleTranscribeVoiceMessage}
@@ -1459,6 +1464,12 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         onFavorite={handleFavorite}
         onDelete={handleDelete}
         onRecall={handleRecallMsg}
+      />
+      <ChatTextSelectModal
+        message={textSelectMsg}
+        onClose={() => setTextSelectMsg(null)}
+        onCopyText={handleCopy}
+        onQuoteText={handleQuoteMessage}
       />
       <ChatCallOverlay
         visible={callState.visible}

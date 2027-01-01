@@ -27,6 +27,7 @@ interface ChatContextMenuProps {
   actionMessage: ChatActionMessage | null;
   onClose: () => void;
   onCopy: (text: string | null | undefined) => void;
+  onSelectText?: (msg: ChatActionMessage) => void;
   onSave: (url: string | null | undefined, msg?: ChatActionMessage | null) => void;
   onQuote?: (msg: ChatActionMessage) => void;
   onTranscribeVoice?: (msg: ChatActionMessage) => void;
@@ -45,6 +46,7 @@ export default function ChatContextMenu({
   actionMessage,
   onClose,
   onCopy,
+  onSelectText,
   onSave,
   onQuote,
   onTranscribeVoice,
@@ -164,6 +166,7 @@ export default function ChatContextMenu({
   const isAudioMsg = target.type === 'audio' || target.subtype === 'SYNC_AUDIO';
   const isSaveable = target.type === 'image' || target.type === 'video';
   const isCopyable = target.type === 'text' && Boolean(target.text && target.text.trim());
+  const isSelectableText = Boolean(onSelectText) && isCopyable;
   const isQuotable =
     Boolean(onQuote) &&
     target.type !== 'action' &&
@@ -184,6 +187,7 @@ export default function ChatContextMenu({
 
   const itemCount =
     (isCopyable ? 1 : 0) +
+    (isSelectableText ? 1 : 0) +
     (isSaveable ? 1 : 0) +
     (isTranscribable ? 1 : 0) +
     (isQuotable ? 1 : 0) +
@@ -257,6 +261,27 @@ export default function ChatContextMenu({
                   保存
                 </Text>
                 <SemanticIcon name="download" size={18} color={palette.primaryText} />
+              </Pressable>
+            ) : null}
+
+            {isSelectableText ? (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.row,
+                  { borderBottomColor: palette.divider },
+                  pressed && styles.pressed,
+                ]}
+                onPress={() => {
+                  const snap = target;
+                  handleCloseImmediate(() => onSelectText?.(snap));
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="选择文字"
+              >
+                <Text style={[styles.rowLabel, font('500'), { color: palette.primaryText }]}>
+                  选择文字
+                </Text>
+                <SemanticIcon name="textCursor" size={18} color={palette.primaryText} />
               </Pressable>
             ) : null}
 
