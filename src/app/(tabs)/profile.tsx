@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { File, Paths } from 'expo-file-system';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useQuery } from 'convex/react';
+import { pickSingleSystemPhoto, saveNormalizedProfileImage } from '../../utils/profileImage';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
@@ -197,18 +197,10 @@ export default function ProfileScreen() {
     setCoverPickerOpen(true);
   }, [userId]);
 
-  const handleCoverAssetsPicked = useCallback(async (assets: PickedMediaAsset[]) => {
-    const picked = assets[0];
-    if (!picked?.uri || !userId) return;
+  const applyCoverSourceUri = useCallback(async (sourceUri: string) => {
+    if (!sourceUri || !userId) return;
     try {
-      let savedUri = picked.uri;
-      try {
-        const dest = new File(Paths.document, `profile_cover_${userId}_${Date.now()}.jpg`);
-        new File(savedUri).copy(dest);
-        savedUri = dest.uri;
-      } catch {
-        // 沙盒拷贝失败时回退原 URI
-      }
+      const savedUri = await saveNormalizedProfileImage(sourceUri, 'profile_cover', userId, 1920);
       setLocalCoverUri(savedUri);
       await AsyncStorage.setItem(`@profile_cover_${userId}`, savedUri);
       enqueueOutboxOp(userId, {
@@ -220,6 +212,18 @@ export default function ProfileScreen() {
       Alert.alert('更换失败', '请稍后重试选择图片。');
     }
   }, [userId]);
+
+  const handleCoverAssetsPicked = useCallback(async (assets: PickedMediaAsset[]) => {
+    const picked = assets[0];
+    if (!picked?.uri) return;
+    await applyCoverSourceUri(picked.uri);
+  }, [applyCoverSourceUri]);
+
+  const handlePickCoverSystem = useCallback(async () => {
+    if (!userId) return;
+    const uri = await pickSingleSystemPhoto({ quality: 0.85 });
+    if (uri) await applyCoverSourceUri(uri);
+  }, [userId, applyCoverSourceUri]);
 
   const handleEditCover = () => {
     haptic.light();
@@ -317,6 +321,13 @@ export default function ProfileScreen() {
               handlePickCoverImage();
             },
           },
+          {
+            label: '使用系统相册选择',
+            onPress: () => {
+              setCoverSheetOpen(false);
+              void handlePickCoverSystem();
+            },
+          },
           ...(resolvedCoverUrl
             ? [
                 {
@@ -341,7 +352,7 @@ export default function ProfileScreen() {
         ]}
       />
 
-      {/* 自制相册选择器：更换个人主页背景 */}
+      {/* 自制相册选择器：更换个人主页背景（附系统相册兜底，兼容全版本 iOS / iPad） */}
       <ChatMediaPickerSheet
         visible={coverPickerOpen}
         onClose={() => setCoverPickerOpen(false)}
@@ -349,6 +360,9 @@ export default function ProfileScreen() {
         maxSelection={1}
         title="选择背景图片"
         confirmLabel="使用"
+        onFallbackSystemPicker={() => {
+          void handlePickCoverSystem();
+        }}
         onSendAssets={(assets) => {
           void handleCoverAssetsPicked(assets);
         }}

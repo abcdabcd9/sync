@@ -12,9 +12,8 @@ import {
 } from 'react-native';
 import { Image } from 'expo-image';
 import * as Haptics from 'expo-haptics';
-import * as ImagePicker from 'expo-image-picker';
-import { File, Paths } from 'expo-file-system';
 import { useRouter, useFocusEffect } from 'expo-router';
+import { pickSingleSystemPhoto, saveNormalizedProfileImage } from '../utils/profileImage';
 import * as Clipboard from 'expo-clipboard';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import GlassSurface from '../components/ui/GlassSurface';
@@ -421,22 +420,12 @@ export default function AccountInfoScreen() {
     };
   }, [user?.id]);
 
-  const persistPickedImage = (sourceUri: string, prefix: string, uid: string): string => {
-    try {
-      const dest = new File(Paths.document, `${prefix}_${uid}_${Date.now()}.jpg`);
-      new File(sourceUri).copy(dest);
-      return dest.uri;
-    } catch {
-      return sourceUri;
-    }
-  };
-
   const applySelectedAvatarUri = async (sourceUri: string) => {
     if (!user?.id) return;
     setAvatarCropVisible(false);
     setUploadingAvatar(true);
     try {
-      const savedUri = persistPickedImage(sourceUri, 'profile_avatar', user.id);
+      const savedUri = await saveNormalizedProfileImage(sourceUri, 'profile_avatar', user.id, 640);
       setLocalAvatarUri(savedUri);
       await AsyncStorage.setItem(`@profile_avatar_${user.id}`, savedUri);
       const nextProfile = normalizeProfile({ ...profileRef.current, avatar_url: savedUri });
@@ -460,23 +449,12 @@ export default function AccountInfoScreen() {
   const handlePickAvatarSystem = async () => {
     setAvatarSheetVisible(false);
     if (!user?.id) return;
-    try {
-      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) {
-        Alert.alert('需要相册权限', '请在系统设置中允许访问相册以更换头像。');
-        return;
-      }
-      const res = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'],
-        allowsEditing: true,
-        aspect: [1, 1],
-        quality: 0.75,
-      });
-      if (res.canceled || !res.assets?.[0]?.uri) return;
-      await applySelectedAvatarUri(res.assets[0].uri);
-    } catch {
-      flashAvatarToast('error', '头像上传失败，请重试。', 2600);
-    }
+    const uri = await pickSingleSystemPhoto({
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.85,
+    });
+    if (uri) await applySelectedAvatarUri(uri);
   };
 
   const handlePickAvatar = () => {
@@ -490,11 +468,10 @@ export default function AccountInfoScreen() {
     setCoverPickerVisible(true);
   };
 
-  const handleCoverAssetsPicked = async (assets: PickedMediaAsset[]) => {
-    const picked = assets[0];
-    if (!picked?.uri || !user?.id) return;
+  const applyCoverSourceUri = async (sourceUri: string) => {
+    if (!sourceUri || !user?.id) return;
     try {
-      const savedUri = persistPickedImage(picked.uri, 'profile_cover', user.id);
+      const savedUri = await saveNormalizedProfileImage(sourceUri, 'profile_cover', user.id, 1920);
       setLocalCoverUri(savedUri);
       await AsyncStorage.setItem(`@profile_cover_${user.id}`, savedUri);
       const nextProfile = normalizeProfile({ ...profileRef.current, cover_url: savedUri });
@@ -509,6 +486,19 @@ export default function AccountInfoScreen() {
     } catch {
       Alert.alert('更换失败', '请稍后重试选择照片。');
     }
+  };
+
+  const handleCoverAssetsPicked = async (assets: PickedMediaAsset[]) => {
+    const picked = assets[0];
+    if (!picked?.uri) return;
+    await applyCoverSourceUri(picked.uri);
+  };
+
+  const handlePickCoverSystem = async () => {
+    setCoverSheetVisible(false);
+    if (!user?.id) return;
+    const uri = await pickSingleSystemPhoto({ quality: 0.85 });
+    if (uri) await applyCoverSourceUri(uri);
   };
 
   const handleResetCover = async () => {
@@ -738,7 +728,7 @@ export default function AccountInfoScreen() {
         }}
       />
 
-      {/* 自制相册选择器：更换主页背景 */}
+      {/* 自制相册选择器：更换主页背景（含系统相册兜底，兼容全版本 iOS / iPad） */}
       <ChatMediaPickerSheet
         visible={coverPickerVisible}
         onClose={() => setCoverPickerVisible(false)}
@@ -746,6 +736,9 @@ export default function AccountInfoScreen() {
         maxSelection={1}
         title="选择背景图片"
         confirmLabel="使用"
+        onFallbackSystemPicker={() => {
+          void handlePickCoverSystem();
+        }}
         onSendAssets={(assets) => {
           void handleCoverAssetsPicked(assets);
         }}
@@ -787,6 +780,12 @@ export default function AccountInfoScreen() {
               void handlePickAvatar();
             },
           },
+          {
+            label: '使用系统相册裁剪',
+            onPress: () => {
+              void handlePickAvatarSystem();
+            },
+          },
         ]}
       />
 
@@ -801,6 +800,12 @@ export default function AccountInfoScreen() {
             tone: 'accent',
             onPress: () => {
               void handlePickCover();
+            },
+          },
+          {
+            label: '使用系统相册选择',
+            onPress: () => {
+              void handlePickCoverSystem();
             },
           },
           ...(coverUri

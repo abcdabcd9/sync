@@ -36,6 +36,14 @@ export interface AppleSpringModalProps {
  * - 关闭时先完整播放缩回/下滑退场动画后再卸载 Modal，彻底消除系统 fade 硬闪消失感；
  * - 全程原生线程驱动（useNativeDriver: true），60/120fps 零掉帧。
  */
+const ALL_MODAL_ORIENTATIONS: (
+  | 'portrait'
+  | 'portrait-upside-down'
+  | 'landscape'
+  | 'landscape-left'
+  | 'landscape-right'
+)[] = ['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right'];
+
 export default function AppleSpringModal({
   visible,
   onClose,
@@ -48,6 +56,9 @@ export default function AppleSpringModal({
 }: AppleSpringModalProps) {
   const reduceMotion = useReduceMotionPreference();
   const [mounted, setMounted] = useState(visible);
+  // 控制原生 Modal 的 visible 属性：退场动画结束后先置 false 触发 UIKit 真正 dismiss + onDismiss，
+  // 彻底根治 iOS 18/26（含 iPhone 17 Pro）与 iPad 上连续弹出第二个 Modal/相册被 UIKit 静默丢弃的问题。
+  const [nativeVisible, setNativeVisible] = useState(visible);
   const [backdropOpacity] = useState(() => new Animated.Value(0));
   const [cardOpacity] = useState(() => new Animated.Value(0));
   const [cardScale] = useState(() => new Animated.Value(variant === 'dialog' ? 0.9 : 1));
@@ -61,14 +72,18 @@ export default function AppleSpringModal({
   const dismissedSentRef = useRef(false);
   const dismissFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const notifyDismissedOnce = useCallback(() => {
+  const finalizeAfterNativeDismiss = useCallback(() => {
     if (dismissFallbackTimerRef.current) {
       clearTimeout(dismissFallbackTimerRef.current);
       dismissFallbackTimerRef.current = null;
     }
     if (dismissedSentRef.current) return;
     dismissedSentRef.current = true;
-    onDismissedRef.current?.();
+    setMounted(false);
+    // UIKit onDismiss 触发后再留 1 帧让 React 卸载旧 Modal 节点，确保后续相册/裁剪弹窗 100% 正常呈现
+    setTimeout(() => {
+      onDismissedRef.current?.();
+    }, Platform.OS === 'ios' ? 40 : 16);
   }, []);
 
   useEffect(() => () => {
@@ -81,7 +96,10 @@ export default function AppleSpringModal({
   const [prevVisible, setPrevVisible] = useState(visible);
   if (visible !== prevVisible) {
     setPrevVisible(visible);
-    if (visible) setMounted(true);
+    if (visible) {
+      setMounted(true);
+      setNativeVisible(true);
+    }
   }
 
   useEffect(() => {
@@ -143,11 +161,13 @@ export default function AppleSpringModal({
     let alive = true;
     const finishUnmount = () => {
       if (!alive) return;
-      setMounted(false);
-      // iOS 原生 Modal 卸载后留 80ms 给 UIKit 释放 presentation controller，避免紧接着拉起第二个 Modal/PHPicker 被静默丢弃
+      // 先将原生 Modal 的 visible 设为 false，让 iOS UIKit 完整走完 dismiss 并触发 onDismiss；
+      // 同步设置安全兜底定时器，防止 Android 或极少数 iOS 场景下 onDismiss 未回调
+      setNativeVisible(false);
+      if (dismissFallbackTimerRef.current) clearTimeout(dismissFallbackTimerRef.current);
       dismissFallbackTimerRef.current = setTimeout(() => {
-        notifyDismissedOnce();
-      }, Platform.OS === 'ios' ? 80 : 16);
+        finalizeAfterNativeDismiss();
+      }, Platform.OS === 'ios' ? 360 : 32);
     };
 
     if (reduceMotion) {
@@ -161,25 +181,25 @@ export default function AppleSpringModal({
     Animated.parallel([
       Animated.timing(backdropOpacity, {
         toValue: 0,
-        duration: 190,
+        duration: 170,
         easing: Easing.in(Easing.cubic),
         useNativeDriver: true,
       }),
       Animated.timing(cardOpacity, {
         toValue: 0,
-        duration: 165,
+        duration: 150,
         easing: Easing.in(Easing.cubic),
         useNativeDriver: true,
       }),
       Animated.timing(cardScale, {
         toValue: variant === 'dialog' ? 0.92 : 1,
-        duration: 180,
+        duration: 165,
         easing: Easing.in(Easing.cubic),
         useNativeDriver: true,
       }),
       Animated.timing(cardTranslateY, {
         toValue: variant === 'sheet' ? 220 : 14,
-        duration: 190,
+        duration: 170,
         easing: Easing.in(Easing.cubic),
         useNativeDriver: true,
       }),
@@ -190,7 +210,7 @@ export default function AppleSpringModal({
     return () => {
       alive = false;
     };
-  }, [visible, mounted, variant, reduceMotion, backdropOpacity, cardOpacity, cardScale, cardTranslateY, notifyDismissedOnce]);
+  }, [visible, mounted, variant, reduceMotion, backdropOpacity, cardOpacity, cardScale, cardTranslateY, finalizeAfterNativeDismiss]);
 
   if (!mounted) return null;
 
@@ -230,11 +250,13 @@ export default function AppleSpringModal({
 
   return (
     <Modal
-      visible
+      visible={nativeVisible}
       transparent
+      presentationStyle="overFullScreen"
+      supportedOrientations={ALL_MODAL_ORIENTATIONS}
       animationType="none"
       statusBarTranslucent
-      onDismiss={notifyDismissedOnce}
+      onDismiss={finalizeAfterNativeDismiss}
       onRequestClose={onClose}
     >
       {avoidKeyboard ? (

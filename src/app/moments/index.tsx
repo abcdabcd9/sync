@@ -37,6 +37,7 @@ import GlassSurface from '../../components/ui/GlassSurface';
 import SemanticIcon from '../../components/ui/SemanticIcon';
 import ActionSheetModal from '../../components/ui/ActionSheetModal';
 import ChatMediaPickerSheet, { type PickedMediaAsset } from '../../components/chat/ChatMediaPickerSheet';
+import { pickSingleSystemPhoto, saveNormalizedProfileImage } from '../../utils/profileImage';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import { chatColors } from '../../components/chat/chatDesign';
 
@@ -293,10 +294,9 @@ export default function MomentsScreen() {
     haptic.light();
   };
 
-  const handlePickedCoverAssets = (assets: PickedMediaAsset[]) => {
-    const first = assets[0];
-    if (!first?.uri) return;
-    const saved = persistLocalPhoto(first.uri, uid);
+  const applyCoverSourceUri = async (sourceUri: string) => {
+    if (!sourceUri) return;
+    const saved = await saveNormalizedProfileImage(sourceUri, 'profile_cover', uid, 1920);
     setCoverUri(saved);
     AsyncStorage.setItem(coverKey, saved).catch(() => {});
     haptic.success();
@@ -306,6 +306,18 @@ export default function MomentsScreen() {
         payload: { coverLocalUri: saved },
       });
     }
+  };
+
+  const handlePickedCoverAssets = (assets: PickedMediaAsset[]) => {
+    const first = assets[0];
+    if (!first?.uri) return;
+    void applyCoverSourceUri(first.uri);
+  };
+
+  const handlePickCoverSystem = async () => {
+    setCoverSheetOpen(false);
+    const uri = await pickSingleSystemPhoto({ quality: 0.85 });
+    if (uri) await applyCoverSourceUri(uri);
   };
 
   const handleResetCover = () => {
@@ -639,6 +651,12 @@ export default function MomentsScreen() {
               setCoverPickerOpen(true);
             },
           },
+          {
+            label: '使用系统相册选择',
+            onPress: () => {
+              void handlePickCoverSystem();
+            },
+          },
           ...(coverUri || profile?.cover_url
             ? [
                 {
@@ -658,6 +676,9 @@ export default function MomentsScreen() {
         maxSelection={1}
         title="选择封面照片"
         confirmLabel="使用"
+        onFallbackSystemPicker={() => {
+          void handlePickCoverSystem();
+        }}
         onSendAssets={handlePickedCoverAssets}
       />
 
@@ -665,6 +686,8 @@ export default function MomentsScreen() {
       <Modal
         visible={composerOpen}
         transparent={false}
+        presentationStyle="fullScreen"
+        supportedOrientations={['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right']}
         animationType="slide"
         onRequestClose={() => setComposerOpen(false)}
       >

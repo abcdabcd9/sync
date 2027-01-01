@@ -86,20 +86,29 @@ function resolveMediaTypes(kind: MediaPickerKind): MediaLibrary.MediaTypeValue[]
   return [MediaLibrary.MediaType.photo, MediaLibrary.MediaType.video];
 }
 
-async function ensureMediaPermission(): Promise<boolean> {
+const ALL_MODAL_ORIENTATIONS: (
+  | 'portrait'
+  | 'portrait-upside-down'
+  | 'landscape'
+  | 'landscape-left'
+  | 'landscape-right'
+)[] = ['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right'];
+
+async function ensureMediaPermission(): Promise<{ granted: boolean; limited: boolean }> {
   try {
     const current = await MediaLibrary.getPermissionsAsync();
     if (current.granted || current.status === 'granted' || current.accessPrivileges === 'limited') {
-      return true;
+      return { granted: true, limited: current.accessPrivileges === 'limited' };
     }
     const requested = await MediaLibrary.requestPermissionsAsync();
-    return Boolean(
+    const ok = Boolean(
       requested.granted ||
         requested.status === 'granted' ||
         requested.accessPrivileges === 'limited',
     );
+    return { granted: ok, limited: requested.accessPrivileges === 'limited' };
   } catch {
-    return false;
+    return { granted: false, limited: false };
   }
 }
 
@@ -1000,6 +1009,7 @@ export default function ChatMediaPickerSheet({
   const [previewChromeOpacity] = useState(() => new Animated.Value(1));
   const previewClosingRef = useRef(false);
   const [permissionDenied, setPermissionDenied] = useState(false);
+  const [limitedAccess, setLimitedAccess] = useState(false);
   const [resolving, setResolving] = useState(false);
 
   const endCursorRef = useRef<string | undefined>(cachedAssetsByKind[mediaTypes]?.endCursor);
@@ -1101,6 +1111,7 @@ export default function ChatMediaPickerSheet({
       setPreviewChromeVisible(true);
       setUseOriginal(false);
       setPermissionDenied(false);
+      setLimitedAccess(false);
       if (cached && cached.assets.length > 0) {
         setAssets(cached.assets);
         setLoading(false);
@@ -1161,9 +1172,10 @@ export default function ChatMediaPickerSheet({
     async (gen: number) => {
       const hasCached = Boolean(cachedAssetsByKind[mediaTypes]?.assets.length);
       try {
-        const granted = await ensureMediaPermission();
+        const perm = await ensureMediaPermission();
         if (loadGenRef.current !== gen) return;
-        if (!granted) {
+        setLimitedAccess(perm.limited);
+        if (!perm.granted) {
           setPermissionDenied(true);
           if (!hasCached) setAssets([]);
           setLoading(false);
@@ -1593,6 +1605,27 @@ export default function ChatMediaPickerSheet({
         </View>
 
         <View style={styles.bodyFlex} {...dragCtrl.gridPanHandlers}>
+        {limitedAccess && !permissionDenied && onFallbackSystemPicker ? (
+          <View style={[styles.limitedBanner, { borderBottomColor: palette.divider }]}>
+            <Text style={[styles.limitedBannerText, font('400'), { color: palette.secondaryText }]} numberOfLines={1}>
+              仅授权部分照片，也可使用系统相册
+            </Text>
+            <Pressable
+              onPress={() => {
+                haptic.light();
+                closingSelfRef.current = true;
+                setMounted(false);
+                onClose();
+                setTimeout(() => {
+                  onFallbackSystemPicker();
+                }, Platform.OS === 'ios' ? 360 : 60);
+              }}
+              style={({ pressed }) => [pressed && styles.pressed]}
+            >
+              <Text style={[styles.limitedBannerBtn, font('600'), { color: palette.accent }]}>系统相册</Text>
+            </Pressable>
+          </View>
+        ) : null}
         <SkeletonCrossfade
           loading={loading}
           delayMs={0}
@@ -1615,10 +1648,10 @@ export default function ChatMediaPickerSheet({
                         closingSelfRef.current = true;
                         setMounted(false);
                         onClose();
-                        // 等待当前 Modal 完成退场再拉起系统相册，规避 iOS 双 Modal 丢弃问题
+                        // 等待当前 Modal 完成退场再拉起系统相册，规避 iOS 18/26 双 Modal 丢弃问题
                         setTimeout(() => {
                           onFallbackSystemPicker();
-                        }, Platform.OS === 'ios' ? 220 : 60);
+                        }, Platform.OS === 'ios' ? 360 : 60);
                       } else {
                         void Linking.openSettings();
                       }
@@ -1646,22 +1679,44 @@ export default function ChatMediaPickerSheet({
                   ) : null}
                 </View>
               ) : (
-                <Pressable
-                  onPress={() => {
-                    haptic.light();
-                    setLoading(true);
-                    const gen = loadGenRef.current + 1;
-                    loadGenRef.current = gen;
-                    void fetchFirstPage(gen);
-                  }}
-                  style={({ pressed }) => [pressed && styles.pressed]}
-                >
-                  <GlassSurface dark={isDark} radius={22} style={styles.fallbackBtn}>
-                    <Text style={[styles.fallbackText, font('600'), { color: palette.accent }]}>
-                      重新读取相册
-                    </Text>
-                  </GlassSurface>
-                </Pressable>
+                <View style={{ alignItems: 'center', gap: 10 }}>
+                  {onFallbackSystemPicker ? (
+                    <Pressable
+                      onPress={() => {
+                        haptic.light();
+                        closingSelfRef.current = true;
+                        setMounted(false);
+                        onClose();
+                        setTimeout(() => {
+                          onFallbackSystemPicker();
+                        }, Platform.OS === 'ios' ? 360 : 60);
+                      }}
+                      style={({ pressed }) => [pressed && styles.pressed]}
+                    >
+                      <GlassSurface dark={isDark} radius={22} style={styles.fallbackBtn}>
+                        <Text style={[styles.fallbackText, font('600'), { color: palette.accent }]}>
+                          使用系统相册选择
+                        </Text>
+                      </GlassSurface>
+                    </Pressable>
+                  ) : null}
+                  <Pressable
+                    onPress={() => {
+                      haptic.light();
+                      setLoading(true);
+                      const gen = loadGenRef.current + 1;
+                      loadGenRef.current = gen;
+                      void fetchFirstPage(gen);
+                    }}
+                    style={({ pressed }) => [pressed && styles.pressed]}
+                  >
+                    <GlassSurface dark={isDark} radius={22} style={styles.fallbackBtn}>
+                      <Text style={[styles.fallbackText, font('600'), { color: onFallbackSystemPicker ? palette.secondaryText : palette.accent }]}>
+                        重新读取相册
+                      </Text>
+                    </GlassSurface>
+                  </Pressable>
+                </View>
               )}
             </View>
           ) : (
@@ -1916,6 +1971,8 @@ export default function ChatMediaPickerSheet({
     <Modal
       visible={mounted}
       transparent
+      presentationStyle="overFullScreen"
+      supportedOrientations={ALL_MODAL_ORIENTATIONS}
       animationType="none"
       statusBarTranslucent
       onRequestClose={() => {
@@ -1959,6 +2016,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 6,
   },
+  limitedBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 12,
+  },
+  limitedBannerText: { flex: 1, fontSize: 13 },
+  limitedBannerBtn: { fontSize: 13 },
   grabber: {
     width: 40,
     height: 4.5,

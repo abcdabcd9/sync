@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
+  Linking,
   Platform,
   Animated,
   FlatList,
@@ -66,20 +67,29 @@ function createCropPanResponder(bridge: CropPanBridge, pan: Animated.ValueXY) {
 
 let cachedAvatarPhotos: MediaLibrary.Asset[] = [];
 
-async function ensureAvatarMediaPermission(): Promise<boolean> {
+const ALL_MODAL_ORIENTATIONS: (
+  | 'portrait'
+  | 'portrait-upside-down'
+  | 'landscape'
+  | 'landscape-left'
+  | 'landscape-right'
+)[] = ['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right'];
+
+async function ensureAvatarMediaPermission(): Promise<{ granted: boolean; limited: boolean }> {
   try {
     const current = await MediaLibrary.getPermissionsAsync();
     if (current.granted || current.status === 'granted' || current.accessPrivileges === 'limited') {
-      return true;
+      return { granted: true, limited: current.accessPrivileges === 'limited' };
     }
     const requested = await MediaLibrary.requestPermissionsAsync();
-    return Boolean(
+    const ok = Boolean(
       requested.granted ||
         requested.status === 'granted' ||
         requested.accessPrivileges === 'limited',
     );
+    return { granted: ok, limited: requested.accessPrivileges === 'limited' };
   } catch {
-    return false;
+    return { granted: false, limited: false };
   }
 }
 
@@ -93,12 +103,13 @@ export default function AvatarCropModal({
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
 
   const [step, setStep] = useState<'pick' | 'crop'>('pick');
   const [loading, setLoading] = useState(visible && cachedAvatarPhotos.length === 0);
   const [prevVisible, setPrevVisible] = useState(visible);
   const [permissionDenied, setPermissionDenied] = useState(false);
+  const [limitedAccess, setLimitedAccess] = useState(false);
   const [assets, setAssets] = useState<MediaLibrary.Asset[]>(() => cachedAvatarPhotos);
   const [selectedAsset, setSelectedAsset] = useState<MediaLibrary.Asset | null>(null);
   const [cropUri, setCropUri] = useState<string | null>(null);
@@ -109,7 +120,14 @@ export default function AvatarCropModal({
   const endCursorRef = useRef<string | undefined>(undefined);
   const hasNextPageRef = useRef<boolean>(false);
   const loadingMoreRef = useRef<boolean>(false);
-  const pendingFallbackRef = useRef<boolean>(false);
+  const pendingFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (pendingFallbackTimerRef.current) {
+      clearTimeout(pendingFallbackTimerRef.current);
+      pendingFallbackTimerRef.current = null;
+    }
+  }, []);
 
   if (visible !== prevVisible) {
     setPrevVisible(visible);
@@ -119,6 +137,7 @@ export default function AvatarCropModal({
       setCropUri(null);
       setScale(1);
       setPermissionDenied(false);
+      setLimitedAccess(false);
       if (cachedAvatarPhotos.length > 0) {
         setAssets(cachedAvatarPhotos);
         setLoading(false);
@@ -136,7 +155,8 @@ export default function AvatarCropModal({
   const columns = width >= 768 ? 5 : 4;
   const tileGap = 3;
   const tileSize = Math.floor((width - tileGap * (columns - 1)) / columns);
-  const cropDiameter = Math.min(width - 56, 300);
+  // 同时受屏幕宽高钳位，确保 iPad 横屏下裁剪区与底部缩放控件永不越界裁切
+  const cropDiameter = Math.max(180, Math.min(width - 56, height - 290, 320));
 
   useEffect(() => {
     if (!visible) return;
@@ -146,9 +166,10 @@ export default function AvatarCropModal({
 
     (async () => {
       try {
-        const granted = await ensureAvatarMediaPermission();
+        const perm = await ensureAvatarMediaPermission();
         if (cancelled) return;
-        if (!granted) {
+        setLimitedAccess(perm.limited);
+        if (!perm.granted) {
           setPermissionDenied(true);
           if (cachedAvatarPhotos.length === 0) setAssets([]);
           setLoading(false);
@@ -279,20 +300,27 @@ export default function AvatarCropModal({
     }
   };
 
+  const triggerSystemPickerFallback = useCallback(() => {
+    haptic.light();
+    onClose();
+    if (pendingFallbackTimerRef.current) clearTimeout(pendingFallbackTimerRef.current);
+    // 等待当前全屏 Modal 彻底退场后再拉起 iOS 原生 PHPicker，杜绝 UIKit 静默丢弃
+    pendingFallbackTimerRef.current = setTimeout(() => {
+      pendingFallbackTimerRef.current = null;
+      onFallbackSystemPicker();
+    }, Platform.OS === 'ios' ? 380 : 60);
+  }, [onClose, onFallbackSystemPicker]);
+
   if (!visible) return null;
 
   return (
     <Modal
       visible
       transparent={false}
+      presentationStyle="fullScreen"
+      supportedOrientations={ALL_MODAL_ORIENTATIONS}
       animationType="slide"
       onRequestClose={onClose}
-      onDismiss={() => {
-        if (pendingFallbackRef.current) {
-          pendingFallbackRef.current = false;
-          setTimeout(() => onFallbackSystemPicker(), Platform.OS === 'ios' ? 80 : 0);
-        }
-      }}
     >
       <View
         style={[
@@ -381,6 +409,17 @@ export default function AvatarCropModal({
         </View>
 
         {step === 'pick' ? (
+          <View style={{ flex: 1 }}>
+            {limitedAccess && !permissionDenied ? (
+              <View style={[styles.limitedBar, { borderBottomColor: palette.separator }]}>
+                <Text style={[styles.limitedText, font('400'), { color: palette.secondaryText }]} numberOfLines={1}>
+                  仅授权部分照片，也可直接用系统相册
+                </Text>
+                <Pressable onPress={triggerSystemPickerFallback} style={({ pressed }) => [pressed && styles.pressed]}>
+                  <Text style={[styles.limitedBtn, font('600'), { color: palette.accent }]}>系统相册</Text>
+                </Pressable>
+              </View>
+            ) : null}
           <SkeletonCrossfade
             loading={loading}
             delayMs={0}
@@ -392,17 +431,10 @@ export default function AvatarCropModal({
               <View style={styles.center}>
                 <Ionicons name="images-outline" size={42} color={palette.mutedText} />
                 <Text style={[styles.emptyTitle, font('500'), { color: palette.primaryText }]}>
-                  {permissionDenied ? '未获得相册照片列表权限' : '相册中暂无照片'}
+                  {permissionDenied ? '未获得相册照片列表权限' : '相册中暂无可访问照片'}
                 </Text>
                 <Pressable
-                  onPress={() => {
-                    pendingFallbackRef.current = true;
-                    onClose();
-                    if (Platform.OS !== 'ios') {
-                      pendingFallbackRef.current = false;
-                      setTimeout(() => onFallbackSystemPicker(), 60);
-                    }
-                  }}
+                  onPress={triggerSystemPickerFallback}
                   style={({ pressed }) => [pressed && styles.pressed]}
                 >
                   <GlassSurface dark={isDark} radius={22} style={styles.fallbackPill}>
@@ -410,6 +442,17 @@ export default function AvatarCropModal({
                       使用系统相册裁剪
                     </Text>
                   </GlassSurface>
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    haptic.light();
+                    void Linking.openSettings();
+                  }}
+                  style={({ pressed }) => [pressed && styles.pressed, { paddingVertical: 6 }]}
+                >
+                  <Text style={[styles.fallbackText, font('500'), { color: palette.secondaryText, fontSize: 13 }]}>
+                    前往系统设置管理相册权限
+                  </Text>
                 </Pressable>
               </View>
             ) : (
@@ -461,6 +504,7 @@ export default function AvatarCropModal({
               />
             )}
           </SkeletonCrossfade>
+          </View>
         ) : (
           /* Figma `395:779` 裁剪头像预览 */
           <View style={styles.cropStage}>
@@ -558,6 +602,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24,
   },
   emptyTitle: { fontSize: 15 },
+  limitedBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 12,
+  },
+  limitedText: { flex: 1, fontSize: 13 },
+  limitedBtn: { fontSize: 13 },
   fallbackPill: {
     height: 44,
     paddingHorizontal: 22,

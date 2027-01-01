@@ -12,6 +12,7 @@ import { useChatPrefs } from '../../hooks/chat/useChatPrefs';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors } from '../../components/chat/chatDesign';
 import ChatMediaPickerSheet, { type PickedMediaAsset } from '../../components/chat/ChatMediaPickerSheet';
+import { pickSingleSystemPhoto } from '../../utils/profileImage';
 import SemanticIcon from '../../components/ui/SemanticIcon';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 
@@ -339,6 +340,14 @@ export default function ChatBackgroundScreen() {
         maxSelection={1}
         title="选择聊天背景"
         confirmLabel="预览"
+        onFallbackSystemPicker={() => {
+          void pickSingleSystemPhoto({ quality: 0.85 }).then((uri) => {
+            if (!uri) return;
+            setPhotoUri(uri);
+            setMode('photo');
+            haptic.selection();
+          });
+        }}
         onSendAssets={handlePickedAssets}
       />
     </ChatSubPageFrame>
