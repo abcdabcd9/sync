@@ -347,3 +347,26 @@ export function resyncSecondaryWatchers(activeUserId?: string | null): void {
   if (!uid || lastKnownAccounts.length === 0) return;
   syncSecondaryAccountWatchers(uid, lastKnownAccounts);
 }
+
+interface ReconnectableSyncLike {
+  webSocketManager?: {
+    tryReconnectImmediately?: () => void;
+  };
+}
+
+/**
+ * 回前台时唤醒所有已挂载的副号 Convex WebSocket：
+ * 解除系统后台休眠导致的 15~30s 指数退避等待，保证多账号消息提醒即时恢复。
+ */
+export function nudgeSecondaryWatchersOnForeground(): void {
+  for (const entry of activeWatchers.values()) {
+    if (entry.disposed) continue;
+    try {
+      const state = entry.client.connectionState();
+      if (!state.isWebSocketConnected) {
+        const sync = (entry.client as unknown as { sync?: ReconnectableSyncLike }).sync;
+        sync?.webSocketManager?.tryReconnectImmediately?.();
+      }
+    } catch {}
+  }
+}

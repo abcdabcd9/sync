@@ -252,6 +252,16 @@ export default function HiddenSnifferWebView({
         onMessage={handleMessage}
         onLoadEnd={handleLoadEnd}
         onShouldStartLoadWithRequest={handleShouldStartLoad}
+        onContentProcessDidTerminate={() => {
+          try {
+            webViewRef.current?.reload();
+          } catch {}
+        }}
+        onRenderProcessGone={() => {
+          schedule(() => {
+            if (!foundRef.current) onTimeout?.();
+          }, 500);
+        }}
         onError={(e) => {
           log(`WebView onError: ${e?.nativeEvent?.description || ''}`);
           schedule(() => {

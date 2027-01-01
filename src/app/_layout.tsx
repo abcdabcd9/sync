@@ -33,6 +33,7 @@ import InAppNotificationBanner from '../components/ui/InAppNotificationBanner';
 import { useAccountSwitcher } from '../hooks/useAccountSwitcher';
 import { subscribeAccountVault } from '../services/accountSessionVault';
 import {
+  nudgeSecondaryWatchersOnForeground,
   stopAllSecondaryWatchers,
   syncSecondaryAccountWatchers,
 } from '../services/multiAccountWatcher';
@@ -162,6 +163,8 @@ function RootNavigation() {
           headerShown: false,
           gestureEnabled: true,
           gestureDirection: 'horizontal',
+          // 高内存机型策略：保持已挂载的二级页面（聊天室/放映厅/浏览器）渲染树鲜活不冻结，切回零卡顿
+          freezeOnBlur: false,
           // iOS 保留系统原生贝塞尔推拉与跟手右滑（不人为压缩时长）；Android 使用 280ms ios_from_right，
           // 搭配不透明页面底色，彻底消除淡入淡出造成的「减弱动态效果」错觉。
           animation: Platform.OS === 'android' ? 'ios_from_right' : 'default',
@@ -274,6 +277,7 @@ function OfflineSyncBridge() {
         if (AppState.currentState !== 'active') return;
         void flushOutboxNow(uid);
         void reconnectAgoraChatIfNeeded(uid);
+        nudgeSecondaryWatchersOnForeground();
         retryHealthV2PendingSync();
         triggerSignedUrlRetry();
         DeviceEventEmitter.emit('SYNC_NETWORK_RECONNECTED');

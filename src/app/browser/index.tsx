@@ -87,6 +87,23 @@ export default function BrowserScreen() {
   const startUrl = params.targetUrl || (canRestore ? lastUrl : null) || '';
   const startUrlAppliedRef = useRef(!!startUrl);
   const webViewRef = useRef<WebView<unknown> | null>(null);
+  const [webViewRenderKey, setWebViewRenderKey] = useState(0);
+  const lastWebViewRecoverAtRef = useRef(0);
+  const handleWebViewProcessTerminated = useCallback(() => {
+    const now = Date.now();
+    if (now - lastWebViewRecoverAtRef.current < 1500) return;
+    lastWebViewRecoverAtRef.current = now;
+    if (Platform.OS === 'ios') {
+      try {
+        webViewRef.current?.reload();
+      } catch {
+        setWebViewRenderKey((k) => k + 1);
+      }
+    } else {
+      // Android 渲染进程被系统回收后必须重建 WebView 实例才能恢复正常渲染，当前 URL 由 webSource 保持不变
+      setWebViewRenderKey((k) => k + 1);
+    }
+  }, []);
   const addressInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
   const [bookmarkEntryEpoch, setBookmarkEntryEpoch] = useState<number | null>(null);
   const blurTargetRef = useRef<ComponentRef<typeof View> | null>(null);
@@ -878,8 +895,11 @@ export default function BrowserScreen() {
               </View>
             )}
             <WebView<unknown>
+              key={webViewRenderKey}
               ref={webViewRef}
               source={webSource}
+              onContentProcessDidTerminate={handleWebViewProcessTerminated}
+              onRenderProcessGone={handleWebViewProcessTerminated}
               style={[styles.webview, Platform.OS !== 'ios' && { marginTop: androidInset }]}
               contentInset={Platform.OS === 'ios' ? iosContentInset : undefined}
               automaticallyAdjustContentInsets={false}

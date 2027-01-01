@@ -9,6 +9,7 @@ import {
   Alert, useWindowDimensions, type GestureResponderEvent, type PanResponderGestureState,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useAudioRecorderState } from 'expo-audio';
 import { File } from 'expo-file-system';
 import Svg, { Circle, Path } from 'react-native-svg';
@@ -98,6 +99,18 @@ const transcribeAudioToText = async (audioUri: string): Promise<TranscribeOutcom
 };
 
 const PANEL_HEIGHT = 268;
+const DRAFT_STORAGE_PREFIX = '@sync_chat_draft_v1_';
+const memoryDraftCache = new Map<string, string>();
+
+function buildDraftStorageKey(sessionKey: string | undefined): string | null {
+  if (!sessionKey) return null;
+  // sessionKey 形如 `${userId}::${authEpoch}::${targetId}`；持久化草稿按 userId + targetId 隔离，同账号长后台重启仍可恢复
+  const parts = sessionKey.split('::');
+  const userId = parts[0]?.trim();
+  const targetId = parts[parts.length - 1]?.trim();
+  if (!userId || !targetId) return null;
+  return `${DRAFT_STORAGE_PREFIX}${userId}_${targetId}`;
+}
 const TRIGGER_DY_THRESHOLD = -42;
 
 /** Figma `271:541` (`Lucide / smile`, 21×21) 原稿微笑轮廓图标 */
@@ -295,7 +308,65 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   const activePadding = 12;
 
   const textInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
-  const [inputText, setInputText] = useState('');
+  const draftKey = buildDraftStorageKey(sessionKey);
+  const [inputText, setInputText] = useState(() => (draftKey ? memoryDraftCache.get(draftKey) ?? '' : ''));
+  const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const draftKeyRef = useRef<string | null>(draftKey);
+  useEffect(() => {
+    draftKeyRef.current = draftKey;
+  }, [draftKey]);
+
+  // 首帧挂载或切换会话时从本地持久化恢复未发完的草稿（进程被系统回收重启后也不丢文字）
+  useEffect(() => {
+    if (!draftKey) return;
+    const inMem = memoryDraftCache.get(draftKey);
+    if (typeof inMem === 'string') {
+      queueMicrotask(() => {
+        if (draftKeyRef.current === draftKey) setInputText(inMem);
+      });
+      return;
+    }
+    let cancelled = false;
+    void AsyncStorage.getItem(draftKey)
+      .then((saved) => {
+        if (cancelled || draftKeyRef.current !== draftKey) return;
+        if (saved && saved.length > 0) {
+          memoryDraftCache.set(draftKey, saved);
+          setInputText((cur) => (cur.length > 0 ? cur : saved));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [draftKey]);
+
+  // 实时记忆当前草稿并防抖落盘；发送/清空后同步移除
+  useEffect(() => {
+    if (!draftKey) return;
+    if (inputText.length > 0) {
+      memoryDraftCache.set(draftKey, inputText);
+    } else {
+      memoryDraftCache.delete(draftKey);
+    }
+    if (draftSaveTimerRef.current) clearTimeout(draftSaveTimerRef.current);
+    const keySnapshot = draftKey;
+    const textSnapshot = inputText;
+    draftSaveTimerRef.current = setTimeout(() => {
+      draftSaveTimerRef.current = null;
+      if (textSnapshot.length > 0) {
+        void AsyncStorage.setItem(keySnapshot, textSnapshot).catch(() => {});
+      } else {
+        void AsyncStorage.removeItem(keySnapshot).catch(() => {});
+      }
+    }, 280);
+    return () => {
+      if (draftSaveTimerRef.current) {
+        clearTimeout(draftSaveTimerRef.current);
+        draftSaveTimerRef.current = null;
+      }
+    };
+  }, [draftKey, inputText]);
   const [inputMode, setInputMode] = useState<'text' | 'voice'>('text');
   const [voiceStage, setVoiceStage] = useState<VoiceStage>('idle');
   const voiceStageRef = useRef<VoiceStage>('idle');
@@ -431,7 +502,8 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     voiceStageRef.current = 'idle';
     activePanelRef.current = 'none';
     queueMicrotask(() => {
-      setInputText('');
+      const nextDraftKey = buildDraftStorageKey(sessionKey);
+      setInputText(nextDraftKey ? memoryDraftCache.get(nextDraftKey) ?? '' : '');
       setVoiceStage('idle');
       setElapsedSec(0);
       setActivePanel('none');

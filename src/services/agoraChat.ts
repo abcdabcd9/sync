@@ -578,7 +578,24 @@ export async function ensureAgoraChatConnected(convexUserId: string): Promise<bo
 
 export async function reconnectAgoraChatIfNeeded(convexUserId: string | null | undefined): Promise<void> {
   if (!convexUserId || !isConvexWsConnected()) return;
-  if (connectedConvexUserId === convexUserId && agoraNativeConnected) return;
+  const mod = loadAgoraChatModule();
+  if (mod && connectedConvexUserId === convexUserId && agoraNativeConnected) {
+    try {
+      const client = mod.ChatClient.getInstance();
+      const checkConnected = (client as unknown as { isConnected?: () => Promise<boolean> }).isConnected;
+      if (typeof checkConnected === 'function') {
+        const liveConnected = await withTimeout(checkConnected.call(client), 2500, 'AGORA_IS_CONNECTED').catch(() => false);
+        if (liveConnected) return;
+        agoraNativeConnected = false;
+      } else {
+        return;
+      }
+    } catch {
+      agoraNativeConnected = false;
+    }
+  } else if (connectedConvexUserId === convexUserId && agoraNativeConnected) {
+    return;
+  }
   try {
     await ensureAgoraChatConnected(convexUserId);
   } catch {}

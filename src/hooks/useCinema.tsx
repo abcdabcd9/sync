@@ -3,6 +3,7 @@ import { resolveEpisodeLabel } from './browser/watchHistoryLogic';
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { Platform, AppState, DeviceEventEmitter } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useVideoPlayer } from 'expo-video';
 import type { VideoPlayer } from 'expo-video';
 import { setAudioModeAsync } from 'expo-audio';
@@ -150,6 +151,39 @@ const CinemaContext = createContext<CinemaContextValue | undefined>(undefined);
 //    → 已提取到 ./cinema/videoSource（P1.4 R4 有界解耦），调用表达式保持不变。
 
 const PRE_SNIFF_TTL_MS = 15 * 60 * 1000;
+const CINEMA_SESSION_STORAGE_PREFIX = '@sync_cinema_session_v1_';
+const CINEMA_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface PersistedCinemaSession {
+  url: string;
+  pageUrl: string | null;
+  title: string | null;
+  episodeLabel: string | null;
+  time: number;
+  isLocal: boolean;
+  roomId: string | null;
+  savedAt: number;
+}
+
+function buildCinemaSessionKey(ownerKey: string | null | undefined): string | null {
+  const uid = typeof ownerKey === 'string' ? ownerKey.split('::')[0]?.trim() : '';
+  return uid ? `${CINEMA_SESSION_STORAGE_PREFIX}${uid}` : null;
+}
+
+async function persistCinemaSession(
+  ownerKey: string | null | undefined,
+  snap: PersistedCinemaSession | null,
+): Promise<void> {
+  const key = buildCinemaSessionKey(ownerKey);
+  if (!key) return;
+  try {
+    if (!snap) {
+      await AsyncStorage.removeItem(key);
+    } else {
+      await AsyncStorage.setItem(key, JSON.stringify(snap));
+    }
+  } catch {}
+}
 const STALL_NUDGE_MS = 7000;
 const STALL_REBUILD_MS = 16000;
 const STALL_REBUILD_COOLDOWN_MS = 30000;
@@ -216,6 +250,9 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   // 🆔 C2：身份作用域令牌（当前渲染身份）。切号时清空放映厅全部内存态。
   //    注意：清理 effect 必须用「当前身份」检测切换，不能用 dataOwnerKey（它滞后一帧）。
   const { ownerKey } = useOwnerKey() as OwnerKeyLike;
+  const ownerKeyRef = useRef(ownerKey);
+  useEffect(() => { ownerKeyRef.current = ownerKey; }, [ownerKey]);
+  const restoredSessionUidRef = useRef<string | null>(null);
 
   const player = useVideoPlayer(null, (p) => {
     p.loop = false;
@@ -809,6 +846,17 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
               : (manualPauseRef.current ? false : (player.playing || lastPlayingState.current)),
             at: isSecondBgEvent ? existing.at : Date.now(),
           };
+          // 持久化断点快照：即使系统在极端内存压力下回收进程，重新打开仍保留未关闭的观影悬浮会话
+          void persistCinemaSession(ownerKeyRef.current, {
+            url: currentUrlRef.current,
+            pageUrl: episodePageUrlRef.current ?? null,
+            title: customTitleRef.current ?? null,
+            episodeLabel: currentEpisodeLabelRef.current ?? null,
+            time: safeTime,
+            isLocal: isLocalMediaRef.current,
+            roomId: cinemaRoomIdRef.current ?? null,
+            savedAt: Date.now(),
+          });
         }
         if (Platform.OS === 'ios' && player) cancelIOSRateTransition(player);
         stopPolling();
@@ -820,6 +868,79 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       stopPolling();
     };
   }, [startPolling, stopPolling, player, recoverCurrentSource, clearForegroundTimers]);
+
+  // 🧊 进程被系统意外回收后的断点自愈：冷启动时若该账号存在 24h 内未关闭的观影快照，
+  //    以最小化暂停态静默挂载原视频断点（不自动出声打扰），点开悬浮窗即从原秒数续播。
+  useEffect(() => {
+    const uid = ownerKey ? ownerKey.split('::')[0]?.trim() : '';
+    if (!uid || !player || restoredSessionUidRef.current === uid) return;
+    restoredSessionUidRef.current = uid;
+    const key = buildCinemaSessionKey(ownerKey);
+    if (!key) return;
+    let cancelled = false;
+    void AsyncStorage.getItem(key)
+      .then(async (raw) => {
+        if (cancelled || !raw || currentUrlRef.current) return;
+        const parsed = JSON.parse(raw) as Partial<PersistedCinemaSession> | null;
+        if (
+          !parsed ||
+          typeof parsed.url !== 'string' ||
+          !parsed.url ||
+          typeof parsed.savedAt !== 'number' ||
+          Date.now() - parsed.savedAt > CINEMA_SESSION_TTL_MS
+        ) {
+          void AsyncStorage.removeItem(key).catch(() => {});
+          return;
+        }
+        const safeTime = typeof parsed.time === 'number' && Number.isFinite(parsed.time) && parsed.time > 0
+          ? parsed.time
+          : 0;
+        const isLocal = Boolean(parsed.isLocal);
+        const pageUrl = isLocal ? null : (typeof parsed.pageUrl === 'string' ? parsed.pageUrl : null);
+        const title = typeof parsed.title === 'string' ? parsed.title : null;
+        const epLabel = typeof parsed.episodeLabel === 'string' ? parsed.episodeLabel : null;
+        const roomId = !isLocal && typeof parsed.roomId === 'string' ? parsed.roomId : null;
+
+        currentUrlRef.current = parsed.url;
+        isLocalMediaRef.current = isLocal;
+        episodePageUrlRef.current = pageUrl;
+        customTitleRef.current = title;
+        lastGoodTimeRef.current = safeTime;
+        manualPauseRef.current = true;
+        lastPlayingState.current = false;
+
+        setCurrentUrl(parsed.url);
+        setIsLocalMedia(isLocal);
+        setCustomTitle(title);
+        setEpisodePageUrl(pageUrl);
+        setMediaPageUrl(pageUrl);
+        if (epLabel) setRemoteEpisodeLabel(epLabel);
+        if (roomId) setCinemaRoomId(roomId);
+        setIsPlaying(false);
+        setIsMinimized(true);
+
+        const generation = localLoadRef.current.generation + 1;
+        publishLocalLoad({ generation, status: 'loading', url: parsed.url, pageUrl });
+        const source = buildPlaybackSource(parsed.url, pageUrl, Platform.OS);
+        try {
+          await player.replaceAsync(source);
+          if (cancelled || localLoadRef.current.generation !== generation || currentUrlRef.current !== parsed.url) {
+            return;
+          }
+          if (safeTime > 0) setPlayerCurrentTime(player, safeTime);
+          player.pause();
+          const readyLoad: LocalLoad = { generation, status: 'ready', url: parsed.url, pageUrl };
+          localLoadRef.current = readyLoad;
+          setLocalLoad(readyLoad);
+        } catch {
+          // 离线/网络未就绪时仍保留会话元数据，点开观影页自动走 recoverCurrentSource 恢复
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [ownerKey, player, publishLocalLoad]);
 
   // 🐞 修复「最小化后点悬浮窗/影院卡回到影院，视频从 0 秒重播」：
   //    remoteCommand 由 useSyncRoom 持有（CinemaProvider 内），影院页卸载后仍残留。
@@ -1192,6 +1313,9 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   const closePlayer = useCallback(async () => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     const closed: LocalLoad = { generation: localLoadRef.current.generation + 1, status: 'idle', url: null };
+    clearRecoverySeekSub();
+    clearForegroundTimers();
+    void persistCinemaSession(ownerKeyRef.current, null);
     publishLocalLoad(closed);
     currentUrlRef.current = null;
     isLocalMediaRef.current = false;
@@ -1274,7 +1398,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     }
     setCinemaRoomId(null);
     DeviceEventEmitter.emit('cinemaRoomClosed');
-  }, [player, cinemaRoomId, publishLocalLoad]);
+  }, [player, cinemaRoomId, publishLocalLoad, clearRecoverySeekSub, clearForegroundTimers]);
 
   // 🆔 C2-①：身份切换清理 —— ownerKey 变化（切号 / 同账号重新登录）时，
   //    立即关闭播放器并清空放映厅全部内存态，避免 B 看到 A 的片源/弹幕/房间。
@@ -1288,6 +1412,9 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     clearRecoverySeekSub();
     clearForegroundTimers();
     const closed: LocalLoad = { generation: localLoadRef.current.generation + 1, status: 'idle', url: null };
+    clearRecoverySeekSub();
+    clearForegroundTimers();
+    void persistCinemaSession(ownerKeyRef.current, null);
     publishLocalLoad(closed);
     currentUrlRef.current = null;
     isLocalMediaRef.current = false;
