@@ -15,10 +15,10 @@ import {
   type TextLayoutEvent,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import * as Haptics from 'expo-haptics';
 import { useAppTheme } from '../context/ThemeContext';
 import GlassSurface from './ui/GlassSurface';
 import SemanticIcon from './ui/SemanticIcon';
+import type { SemanticIconName } from './ui/semanticIcons';
 import { useSharedTypography } from './ui/sharedTypography';
 import { chatColors } from './chat/chatDesign';
 
@@ -287,7 +287,6 @@ export default function ChatContextMenu({
     originX: number;
     originY: number;
   }>({ fixedIdx: 0, originX: 0, originY: 0 });
-  const lastHapticAtRef = useRef(0);
 
   useEffect(() => {
     linesRef.current = measuredLines;
@@ -379,7 +378,6 @@ export default function ChatContextMenu({
           originX: pos?.x ?? 0,
           originY: (pos?.y ?? 0) + (pos?.height ?? 22) / 2,
         };
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       },
       onMove: (dx: number, dy: number) => {
         const lines = linesRef.current;
@@ -402,11 +400,6 @@ export default function ChatContextMenu({
         if (nextStart !== selectionRef.current.start || nextEnd !== selectionRef.current.end) {
           selectionRef.current = { start: nextStart, end: nextEnd };
           setSelection({ start: nextStart, end: nextEnd });
-          const now = Date.now();
-          if (now - lastHapticAtRef.current >= 45) {
-            lastHapticAtRef.current = now;
-            Haptics.selectionAsync();
-          }
         }
       },
     });
@@ -481,34 +474,8 @@ export default function ChatContextMenu({
     openedAt > 0 &&
     openedAt - target.timestamp <= 2 * 60 * 1000;
 
-  const itemCount =
-    (isCopyable ? 1 : 0) +
-    (isSaveable ? 1 : 0) +
-    (isTranscribable ? 1 : 0) +
-    (isQuotable ? 1 : 0) +
-    1 +
-    (isRecallable ? 1 : 0) +
-    1;
-  const menuWidth = 192;
-  const menuHeight = itemCount * 48 + 10;
-
-  // 文本气泡下方预留 30px 空间给自定义水滴浮标，避免与菜单重叠
-  const belowGap = isInlineTextSelectable ? 30 : 10;
-  const aboveGap = isInlineTextSelectable ? 16 : 10;
-  let top = pageY + height + belowGap;
-  if (top + menuHeight > winHeight - insets.bottom - 16) {
-    top = pageY - menuHeight - aboveGap;
-  }
-  if (top < insets.top + 12) top = insets.top + 12;
-
-  let left = target.isMe ? pageX + width - menuWidth : pageX;
-  if (left < 16) left = 16;
-  if (left + menuWidth > winWidth - 16) left = winWidth - menuWidth - 16;
-
   const selStart = Math.max(0, Math.min(selection.start, selection.end, chars.length));
   const selEnd = Math.min(chars.length, Math.max(selection.start, selection.end));
-  const hasPartialSelection =
-    isInlineTextSelectable && selEnd > selStart && selEnd - selStart < chars.length;
 
   const resolveSelectedText = (): string | undefined => {
     if (!isInlineTextSelectable) return target.text ?? undefined;
@@ -520,6 +487,85 @@ export default function ChatContextMenu({
     }
     return fullText;
   };
+
+  const actions: {
+    key: 'copy' | 'save' | 'transcribe' | 'quote' | 'favorite' | 'recall' | 'delete';
+    label: string;
+    icon: SemanticIconName;
+    danger?: boolean;
+  }[] = [];
+
+  if (isCopyable) {
+    actions.push({ key: 'copy', label: '复制', icon: 'copy' });
+  } else if (isSaveable) {
+    actions.push({ key: 'save', label: '保存', icon: 'download' });
+  }
+  if (isTranscribable) {
+    actions.push({
+      key: 'transcribe',
+      label: isVoiceTranscriptVisible ? '收起' : '转文字',
+      icon: 'danmakuOff',
+    });
+  }
+  if (isQuotable) {
+    actions.push({ key: 'quote', label: '引用', icon: 'chatBubbles' });
+  }
+  actions.push({ key: 'favorite', label: '收藏', icon: 'star' });
+  if (isRecallable) {
+    actions.push({ key: 'recall', label: '撤回', icon: 'revoke' });
+  }
+  actions.push({ key: 'delete', label: '删除', icon: 'trash', danger: true });
+
+  const handleActionPress = (
+    key: 'copy' | 'save' | 'transcribe' | 'quote' | 'favorite' | 'recall' | 'delete',
+  ) => {
+    if (key === 'copy') {
+      const text = resolveSelectedText();
+      handleCloseImmediate(() => onCopy(text));
+    } else if (key === 'save') {
+      const url = target.mediaUrl;
+      const snap = target;
+      handleClose(() => onSave(url, snap));
+    } else if (key === 'transcribe') {
+      const snap = target;
+      handleClose(() => onTranscribeVoice?.(snap));
+    } else if (key === 'quote') {
+      const snap = target;
+      const snippet = isInlineTextSelectable ? resolveSelectedText() : undefined;
+      handleCloseImmediate(() => onQuote?.(snap, snippet));
+    } else if (key === 'favorite') {
+      onFavorite();
+      handleCloseImmediate();
+    } else if (key === 'recall') {
+      const id = target.id;
+      handleClose(() => onRecall(id));
+    } else if (key === 'delete') {
+      const id = target.id;
+      handleClose(() => onDelete(id));
+    }
+  };
+
+  const itemCount = actions.length;
+  const maxCardWidth = Math.max(220, winWidth - 32);
+  const cellWidth = Math.min(60, Math.floor((maxCardWidth - 16) / Math.max(1, itemCount)));
+  const menuWidth = itemCount * cellWidth + 16;
+  const menuHeight = 64;
+
+  // 横向菜单优先展示在气泡正上方（彻底避开文字下方两端拖选浮标）；顶部空间不足时再放到气泡下方
+  const topSafeLimit = insets.top + 54;
+  const belowGap = isInlineTextSelectable ? 30 : 12;
+  const aboveGap = 12;
+  let top = pageY - menuHeight - aboveGap;
+  if (top < topSafeLimit) {
+    top = pageY + height + belowGap;
+  }
+  if (top + menuHeight > winHeight - insets.bottom - 16) {
+    top = Math.max(topSafeLimit, winHeight - insets.bottom - menuHeight - 16);
+  }
+
+  let left = target.isMe ? pageX + width - menuWidth : pageX;
+  if (left < 16) left = 16;
+  if (left + menuWidth > winWidth - 16) left = winWidth - menuWidth - 16;
 
   const beforeText = chars.slice(0, selStart).join('');
   const selectedText = chars.slice(selStart, selEnd).join('');
@@ -673,7 +719,7 @@ export default function ChatContextMenu({
         </View>
       ) : null}
 
-      {/* 上下文操作菜单 */}
+      {/* 横向紧凑操作菜单（大图标 + 下方小字） */}
       <Animated.View
         style={[
           styles.anchor,
@@ -686,143 +732,41 @@ export default function ChatContextMenu({
           },
         ]}
       >
-        <GlassSurface dark={isDark} radius={20} style={styles.card}>
-          {isCopyable ? (
-            <Pressable
-              style={({ pressed }) => [
-                styles.row,
-                { borderBottomColor: palette.divider },
-                pressed && styles.pressed,
-              ]}
-              onPress={() => {
-                const text = resolveSelectedText();
-                handleCloseImmediate(() => onCopy(text));
-              }}
-              accessibilityRole="button"
-              accessibilityLabel={hasPartialSelection ? '复制选中文字' : '复制'}
-            >
-              <Text style={[styles.rowLabel, font('500'), { color: palette.primaryText }]}>
-                {hasPartialSelection ? '复制选中' : '复制'}
-              </Text>
-              <SemanticIcon name="copy" size={18} color={palette.primaryText} />
-            </Pressable>
-          ) : isSaveable ? (
-            <Pressable
-              style={({ pressed }) => [
-                styles.row,
-                { borderBottomColor: palette.divider },
-                pressed && styles.pressed,
-              ]}
-              onPress={() => {
-                const url = target.mediaUrl;
-                const snap = target;
-                handleClose(() => onSave(url, snap));
-              }}
-              accessibilityRole="button"
-              accessibilityLabel="保存"
-            >
-              <Text style={[styles.rowLabel, font('500'), { color: palette.primaryText }]}>
-                保存
-              </Text>
-              <SemanticIcon name="download" size={18} color={palette.primaryText} />
-            </Pressable>
-          ) : null}
-
-          {isTranscribable ? (
-            <Pressable
-              style={({ pressed }) => [
-                styles.row,
-                { borderBottomColor: palette.divider },
-                pressed && styles.pressed,
-              ]}
-              onPress={() => {
-                const snap = target;
-                handleClose(() => onTranscribeVoice?.(snap));
-              }}
-              accessibilityRole="button"
-              accessibilityLabel={isVoiceTranscriptVisible ? '收起文字' : '转文字'}
-            >
-              <Text style={[styles.rowLabel, font('500'), { color: palette.primaryText }]}>
-                {isVoiceTranscriptVisible ? '收起文字' : '转文字'}
-              </Text>
-              <SemanticIcon name="danmakuOff" size={18} color={palette.primaryText} />
-            </Pressable>
-          ) : null}
-
-          {isQuotable ? (
-            <Pressable
-              style={({ pressed }) => [
-                styles.row,
-                { borderBottomColor: palette.divider },
-                pressed && styles.pressed,
-              ]}
-              onPress={() => {
-                const snap = target;
-                const snippet = isInlineTextSelectable ? resolveSelectedText() : undefined;
-                handleCloseImmediate(() => onQuote?.(snap, snippet));
-              }}
-              accessibilityRole="button"
-              accessibilityLabel={hasPartialSelection ? '引用选中文字' : '引用'}
-            >
-              <Text style={[styles.rowLabel, font('500'), { color: palette.primaryText }]}>
-                {hasPartialSelection ? '引用选中' : '引用'}
-              </Text>
-              <SemanticIcon name="chatBubbles" size={18} color={palette.primaryText} />
-            </Pressable>
-          ) : null}
-
-          <Pressable
-            style={({ pressed }) => [
-              styles.row,
-              { borderBottomColor: palette.divider },
-              pressed && styles.pressed,
-            ]}
-            onPress={() => {
-              onFavorite();
-              handleCloseImmediate();
-            }}
-            accessibilityRole="button"
-            accessibilityLabel="收藏"
-          >
-            <Text style={[styles.rowLabel, font('500'), { color: palette.primaryText }]}>
-              收藏
-            </Text>
-            <SemanticIcon name="star" size={18} color={palette.primaryText} />
-          </Pressable>
-
-          {isRecallable && (
-            <Pressable
-              style={({ pressed }) => [
-                styles.row,
-                { borderBottomColor: palette.divider },
-                pressed && styles.pressed,
-              ]}
-              onPress={() => {
-                const id = target.id;
-                handleClose(() => onRecall(id));
-              }}
-              accessibilityRole="button"
-              accessibilityLabel="撤回"
-            >
-              <Text style={[styles.rowLabel, font('500'), { color: palette.primaryText }]}>
-                撤回
-              </Text>
-              <SemanticIcon name="revoke" size={18} color={palette.primaryText} />
-            </Pressable>
-          )}
-
-          <Pressable
-            style={({ pressed }) => [styles.rowLast, pressed && styles.pressed]}
-            onPress={() => {
-              const id = target.id;
-              handleClose(() => onDelete(id));
-            }}
-            accessibilityRole="button"
-            accessibilityLabel="删除"
-          >
-            <Text style={[styles.rowLabel, font('500'), { color: palette.danger }]}>删除</Text>
-            <SemanticIcon name="trash" size={18} color={palette.danger} />
-          </Pressable>
+        <GlassSurface
+          dark={isDark}
+          radius={16}
+          style={[
+            styles.card,
+            isDark && {
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: 'rgba(255,255,255,0.14)',
+            },
+          ]}
+        >
+          {actions.map((act) => {
+            const color = act.danger ? palette.danger : palette.primaryText;
+            return (
+              <Pressable
+                key={act.key}
+                onPress={() => handleActionPress(act.key)}
+                accessibilityRole="button"
+                accessibilityLabel={act.label}
+                style={({ pressed }) => [
+                  styles.actionCell,
+                  { width: cellWidth },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <SemanticIcon name={act.icon} size={22} color={color} />
+                <Text
+                  numberOfLines={1}
+                  style={[styles.actionLabel, font('500'), { color }]}
+                >
+                  {act.label}
+                </Text>
+              </Pressable>
+            );
+          })}
         </GlassSurface>
       </Animated.View>
     </View>
@@ -904,27 +848,27 @@ const styles = StyleSheet.create({
   },
   anchor: { position: 'absolute', zIndex: 100 },
   card: {
-    paddingHorizontal: 16,
-    paddingVertical: 4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+    paddingVertical: 6,
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 12 },
-    shadowOpacity: 0.2,
-    shadowRadius: 24,
-    elevation: 12,
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.18,
+    shadowRadius: 20,
+    elevation: 10,
   },
-  row: {
-    height: 48,
-    flexDirection: 'row',
+  actionCell: {
+    height: 52,
     alignItems: 'center',
-    justifyContent: 'space-between',
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    justifyContent: 'center',
+    gap: 5,
   },
-  rowLast: {
-    height: 48,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+  actionLabel: {
+    fontSize: 11,
+    lineHeight: 14,
+    includeFontPadding: false,
   },
-  rowLabel: { fontSize: 16 },
-  pressed: Platform.OS === 'ios' ? { opacity: 0.65 } : {},
+  pressed: Platform.OS === 'ios' ? { opacity: 0.65 } : { opacity: 0.72 },
 });
