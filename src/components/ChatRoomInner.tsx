@@ -305,10 +305,17 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const menuOpenScrollYRef = useRef(0);
   const isMomentumScrollingRef = useRef(false);
   const scrollSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const listTapTrackRef = useRef<{ x: number; y: number; startedWithMenu: boolean; moved: boolean }>({
+  const listTapTrackRef = useRef<{
+    x: number;
+    y: number;
+    startedAt: number;
+    menuToken: string;
+    moved: boolean;
+  }>({
     x: 0,
     y: 0,
-    startedWithMenu: false,
+    startedAt: 0,
+    menuToken: '',
     moved: false,
   });
   const containerRef = useRef<ComponentRef<typeof View> | null>(null);
@@ -828,6 +835,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const closeActionMenu = useCallback(() => {
     clearScrollSettleTimer();
     activeBubbleMeasureRef.current = null;
+    actionMessageRef.current = null;
     setMenuScrollHidden(false);
     setActionMessage(null);
   }, [clearScrollSettleTimer]);
@@ -929,17 +937,19 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
 
   const handleListTouchStart = useCallback((e: GestureResponderEvent) => {
     dismissAllPanels();
+    const cur = actionMessageRef.current;
     listTapTrackRef.current = {
       x: e.nativeEvent.pageX,
       y: e.nativeEvent.pageY,
-      startedWithMenu: Boolean(actionMessageRef.current),
+      startedAt: Date.now(),
+      menuToken: cur ? `${cur.id}::${cur.openedAt ?? 0}` : '',
       moved: false,
     };
   }, []);
 
   const handleListTouchMove = useCallback((e: GestureResponderEvent) => {
     const t = listTapTrackRef.current;
-    if (!t.startedWithMenu || t.moved) return;
+    if (!t.menuToken || t.moved) return;
     const dx = e.nativeEvent.pageX - t.x;
     const dy = e.nativeEvent.pageY - t.y;
     if (dx * dx + dy * dy > 100) {
@@ -949,7 +959,11 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
 
   const handleListTouchEnd = useCallback(() => {
     const t = listTapTrackRef.current;
-    if (t.startedWithMenu && !t.moved && actionMessageRef.current) {
+    const cur = actionMessageRef.current;
+    if (!t.menuToken || t.moved || !cur) return;
+    const currentToken = `${cur.id}::${cur.openedAt ?? 0}`;
+    // 仅当本次是短促轻点且未在按住期间长按切换到另一条消息时，才关闭当前菜单
+    if (currentToken === t.menuToken && Date.now() - t.startedAt < 240) {
       closeActionMenu();
     }
   }, [closeActionMenu]);
@@ -965,13 +979,15 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const handleLongPressMessage = useCallback((msg: ChatActionMessage) => {
     Keyboard.dismiss();
     clearScrollSettleTimer();
+    // 立刻作废本次触摸的「轻点关闭旧菜单」标记，避免长按切换到另一条消息松手瞬间被误关
+    listTapTrackRef.current.menuToken = '';
     const openedAt = Date.now();
     menuOpenScrollYRef.current = scrollOffsetRef.current;
     activeBubbleMeasureRef.current = msg.measureSelf ?? null;
     setMenuScrollHidden(false);
     if (containerRef.current?.measureInWindow) {
       containerRef.current.measureInWindow((cx, cy) => {
-        setActionMessage({
+        const nextAction: ChatActionMessage = {
           ...msg,
           layout: {
             pageX: msg.layout.pageX - cx,
@@ -980,10 +996,14 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
             height: msg.layout.height,
           },
           openedAt,
-        });
+        };
+        actionMessageRef.current = nextAction;
+        setActionMessage(nextAction);
       });
     } else {
-      setActionMessage({ ...msg, openedAt });
+      const nextAction: ChatActionMessage = { ...msg, openedAt };
+      actionMessageRef.current = nextAction;
+      setActionMessage(nextAction);
     }
   }, [clearScrollSettleTimer]);
 
