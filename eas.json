@@ -29,8 +29,8 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_CONVEX_URL": "https://giant-dotterel-118.eu-west-1.convex.cloud",
-        "EXPO_PUBLIC_CONVEX_SITE_URL": "https://giant-dotterel-118.eu-west-1.convex.site",
+        "EXPO_PUBLIC_CONVEX_URL": "https://descriptive-kingfisher-565.convex.cloud",
+        "EXPO_PUBLIC_CONVEX_SITE_URL": "https://descriptive-kingfisher-565.convex.site",
         "EXPO_PUBLIC_AGORA_APP_ID": "7f2196c7d1c44c789353be9489552e17",
         "EXPO_PUBLIC_AGORA_CHAT_APPKEY": "71200105639#200147958"
       }
