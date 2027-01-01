@@ -654,6 +654,14 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     void handleSendText('[拍一拍]');
   }, [handleSendText]);
 
+  const handlePatSelf = useCallback(() => {
+    const now = Date.now();
+    if (now - lastPatAtRef.current < 1500) return;
+    lastPatAtRef.current = now;
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    void handleSendText('[拍一拍] 自己');
+  }, [handleSendText]);
+
   // ===== 语音播放（带并发代际锁 + 原生 playbackStatusUpdate 事件，消除重播/切条 60ms 误杀） =====
   const handleToggleAudio = useCallback(async (id: string, url: string, options: { isLocal?: boolean } = {}) => {
     if (playingAudioId === id) {
@@ -1210,6 +1218,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
                     isGroupedWithNext={isGroupedWithNext}
                     onPressPeerAvatar={handleOpenPeerProfile}
                     onDoubleTapPeerAvatar={handlePatPeer}
+                    onDoubleTapSelfAvatar={handlePatSelf}
                     showReceipt={index === 0}
                     isHighlighted={highlightedMsgId === item.id}
                     isMenuTarget={actionMessage?.id === item.id}

@@ -69,6 +69,8 @@ interface MessageBubbleProps {
   onPressPeerAvatar?: () => void;
   /** 双击对方头像触发「拍一拍」 */
   onDoubleTapPeerAvatar?: () => void;
+  /** 双击自己头像触发「拍一拍自己」 */
+  onDoubleTapSelfAvatar?: () => void;
   /** 仅会话最新一条消息为己方消息时显示已读/未读回执（iMessage 风格） */
   showReceipt?: boolean;
   /** 点击引用块跳转至原消息时的短暂高亮态 */
@@ -114,6 +116,9 @@ function parseNudgeMessage(text: string, isMe: boolean, peerName?: string | null
   const safePeer = peerName?.trim() || '好友';
   if (t === '[拍一拍]' || t.startsWith('[拍一拍]')) {
     const body = t.replace(/^\[拍一拍\]\s*/, '').trim();
+    if (body === '自己') {
+      return isMe ? '你 拍了拍 自己' : `${safePeer} 拍了拍 自己`;
+    }
     if (!body || /^你\s*拍了拍/.test(body)) {
       return isMe ? `你 拍了拍 ${safePeer}` : `${safePeer} 拍了拍 你`;
     }
@@ -186,6 +191,7 @@ export default React.memo(function MessageBubble({
   isGroupedWithNext = false,
   onPressPeerAvatar,
   onDoubleTapPeerAvatar,
+  onDoubleTapSelfAvatar,
   showReceipt = false,
   isHighlighted = false,
   isMenuTarget = false,
@@ -260,6 +266,17 @@ export default React.memo(function MessageBubble({
     }
   }, []);
 
+  const triggerAvatarWobble = () => {
+    avatarWobbleAnim.setValue(0);
+    Animated.sequence([
+      Animated.timing(avatarWobbleAnim, { toValue: -1, duration: 55, useNativeDriver: true }),
+      Animated.timing(avatarWobbleAnim, { toValue: 1, duration: 75, useNativeDriver: true }),
+      Animated.timing(avatarWobbleAnim, { toValue: -0.65, duration: 65, useNativeDriver: true }),
+      Animated.timing(avatarWobbleAnim, { toValue: 0.4, duration: 55, useNativeDriver: true }),
+      Animated.timing(avatarWobbleAnim, { toValue: 0, duration: 45, useNativeDriver: true }),
+    ]).start();
+  };
+
   const handlePeerAvatarPress = () => {
     const now = Date.now();
     if (onDoubleTapPeerAvatar && now - avatarLastTapRef.current < 260) {
@@ -269,14 +286,7 @@ export default React.memo(function MessageBubble({
         avatarTapTimerRef.current = null;
       }
       // 微信式「拍一拍」头像左右晃动反馈
-      avatarWobbleAnim.setValue(0);
-      Animated.sequence([
-        Animated.timing(avatarWobbleAnim, { toValue: -1, duration: 55, useNativeDriver: true }),
-        Animated.timing(avatarWobbleAnim, { toValue: 1, duration: 75, useNativeDriver: true }),
-        Animated.timing(avatarWobbleAnim, { toValue: -0.65, duration: 65, useNativeDriver: true }),
-        Animated.timing(avatarWobbleAnim, { toValue: 0.4, duration: 55, useNativeDriver: true }),
-        Animated.timing(avatarWobbleAnim, { toValue: 0, duration: 45, useNativeDriver: true }),
-      ]).start();
+      triggerAvatarWobble();
       onDoubleTapPeerAvatar();
       return;
     }
@@ -291,6 +301,18 @@ export default React.memo(function MessageBubble({
     } else {
       onPressPeerAvatar();
     }
+  };
+
+  const handleSelfAvatarPress = () => {
+    if (!onDoubleTapSelfAvatar) return;
+    const now = Date.now();
+    if (now - avatarLastTapRef.current < 260) {
+      avatarLastTapRef.current = 0;
+      triggerAvatarWobble();
+      onDoubleTapSelfAvatar();
+      return;
+    }
+    avatarLastTapRef.current = now;
   };
 
   const needsMedia = msgType === 'image' || msgType === 'video' || msgType === 'audio';
@@ -487,6 +509,28 @@ export default React.memo(function MessageBubble({
           ]}
           accessibilityRole="button"
           accessibilityLabel={`查看 ${peerName || '好友'} 资料，双击拍一拍`}
+        >
+          <Animated.View style={{ transform: [{ rotate: wobbleRotate }] }}>
+            {avatarNode}
+          </Animated.View>
+        </Pressable>
+      );
+    }
+    if (isMe && onDoubleTapSelfAvatar) {
+      const wobbleRotate = avatarWobbleAnim.interpolate({
+        inputRange: [-1, 1],
+        outputRange: ['-13deg', '13deg'],
+      });
+      return (
+        <Pressable
+          onPress={handleSelfAvatarPress}
+          style={({ pressed }) => [
+            styles.avatarSlot,
+            slotStyle,
+            pressed && Platform.OS === 'ios' && { opacity: 0.78 },
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel="双击拍一拍自己"
         >
           <Animated.View style={{ transform: [{ rotate: wobbleRotate }] }}>
             {avatarNode}
