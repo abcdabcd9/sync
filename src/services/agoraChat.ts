@@ -234,7 +234,7 @@ function parseReplyToJson(raw: unknown): ChatReplyQuote | null {
       msgId: parsed.msgId.trim().slice(0, 128),
       senderName: typeof parsed.senderName === 'string' ? parsed.senderName.trim().slice(0, 48) : '',
       type: typeof parsed.type === 'string' ? parsed.type.trim().slice(0, 32) : 'text',
-      preview: typeof parsed.preview === 'string' ? parsed.preview.trim().slice(0, 160) : '',
+      preview: typeof parsed.preview === 'string' ? parsed.preview.trim().slice(0, 500) : '',
     };
   } catch {
     return null;
@@ -247,7 +247,7 @@ function serializeReplyTo(replyTo?: ChatReplyQuote | null): string | undefined {
     msgId: replyTo.msgId.trim().slice(0, 128),
     senderName: (replyTo.senderName || '').trim().slice(0, 48),
     type: (replyTo.type || 'text').trim().slice(0, 32),
-    preview: (replyTo.preview || '').trim().slice(0, 160),
+    preview: (replyTo.preview || '').trim().slice(0, 500),
   });
 }
 

@@ -1059,16 +1059,22 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
               }
             }}
           >
-            <GlassSurface dark={isDark} radius={14} style={[styles.replyBarPill, darkPillBorder]}>
+            <GlassSurface dark={isDark} radius={16} style={[styles.replyBarPill, darkPillBorder]}>
               <View style={[styles.replyBarAccent, { backgroundColor: accentColor }]} />
               <View style={styles.replyBarTextCol}>
+                {replyTarget.senderName ? (
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.replyBarSender, { color: chatTheme.primaryText }]}
+                  >
+                    {replyTarget.senderName}
+                  </Text>
+                ) : null}
                 <Text
-                  numberOfLines={1}
+                  numberOfLines={4}
                   style={[styles.replyBarLabel, { color: chatTheme.secondaryText }]}
                 >
-                  {replyTarget.senderName
-                    ? `${replyTarget.senderName}: ${replyTarget.preview}`
-                    : replyTarget.preview}
+                  {replyTarget.preview}
                 </Text>
               </View>
               <Pressable
@@ -1513,29 +1519,37 @@ const styles = StyleSheet.create({
   emojiItemVertical: { height: 48, justifyContent: 'center', alignItems: 'center' },
   emojiText: { fontSize: 27 },
   replyBarWrap: {
-    paddingLeft: 52,
-    paddingBottom: 6,
+    paddingLeft: 0,
+    paddingBottom: 8,
   },
   replyBarPill: {
     flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 7,
-    paddingHorizontal: 11,
-    gap: 8,
+    alignItems: 'flex-start',
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+    gap: 10,
   },
   replyBarAccent: {
     width: 3,
-    height: 18,
+    alignSelf: 'stretch',
+    minHeight: 20,
     borderRadius: 1.5,
     flexShrink: 0,
+    marginVertical: 1,
   },
   replyBarTextCol: {
     flex: 1,
     minWidth: 0,
+    gap: 2,
+  },
+  replyBarSender: {
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 16,
   },
   replyBarLabel: {
     fontSize: 13,
-    lineHeight: 18,
+    lineHeight: 19,
   },
   replyCloseBtn: {
     width: 24,
@@ -1544,6 +1558,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
+    marginTop: 1,
   },
 });
 // --- END OF FILE src/components/ChatInputBar.tsx ---

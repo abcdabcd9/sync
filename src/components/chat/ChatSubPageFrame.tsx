@@ -9,6 +9,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
 import { router } from 'expo-router';
 import { haptic } from '../../constants/haptics';
 import GlassSurface from '../ui/GlassSurface';
@@ -84,7 +85,7 @@ export default function ChatSubPageFrame({
   const body = (
     <View
       style={[
-        styles.inner,
+        scroll ? styles.scrollInner : styles.inner,
         geo.tablet && { maxWidth: geo.maxSubPageWidth, alignSelf: 'center', width: '100%' },
         { paddingHorizontal: horizontalInset },
         contentStyle,
@@ -101,11 +102,13 @@ export default function ChatSubPageFrame({
 
   return (
     <View style={[styles.root, { backgroundColor: palette.pageBg }]}>
+      <StatusBar style={dark ? 'light' : 'dark'} />
       {scroll ? (
         <ScrollView
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{
+            flexGrow: 1,
             paddingTop: contentTopOffset,
             paddingBottom: Math.max(insets.bottom + 28, 36),
           }}
@@ -155,6 +158,9 @@ const styles = StyleSheet.create({
   },
   inner: {
     flex: 1,
+  },
+  scrollInner: {
+    width: '100%',
   },
   flexBody: {
     flex: 1,

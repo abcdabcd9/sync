@@ -1,6 +1,7 @@
 import type { ContactProfileParams } from '../types/navigation';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery } from 'convex/react';
 
@@ -43,6 +44,38 @@ export default function ContactProfileScreen() {
   );
   const liveFriends = useQuery(api.friends.listFriends, user && id ? {} : 'skip');
   const metaOverlay = useOutboxFriendMetaOverlay(user?.id, id);
+
+  // 本地缓存兜底：离线或云端首帧尚未到达时立刻展示 Sync ID / 头像 / 备注，避免详情页缺字空白
+  const [cachedFriend, setCachedFriend] = useState<{
+    id: string;
+    nickname?: string;
+    remark?: string;
+    syncId?: string;
+    sync_id?: string;
+    username?: string;
+    avatarUrl?: string | null;
+    avatar_url?: string | null;
+    bio?: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!user?.id || !id) {
+      queueMicrotask(() => setCachedFriend(null));
+      return () => { cancelled = true; };
+    }
+    void AsyncStorage.getItem(`@friends_list_${user.id}`)
+      .then((raw) => {
+        if (cancelled || !raw) return;
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return;
+        const hit = parsed.find((f: { id?: string }) => String(f?.id) === String(id)) ?? null;
+        if (!cancelled) setCachedFriend(hit);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [user?.id, id]);
+
   const liveProfile = liveProfiles?.[0] ?? null;
   const liveFriendEntry = liveFriends?.find((f) => f.id === id) ?? null;
 
@@ -51,13 +84,39 @@ export default function ContactProfileScreen() {
       ? metaOverlay.remark
       : liveFriendEntry
         ? liveFriendEntry.remark || ''
-        : remark || '';
-  const liveNickname = liveProfile?.nickname || liveFriendEntry?.nickname || nickname || username || '';
+        : cachedFriend?.remark || remark || '';
+  const liveNickname =
+    liveProfile?.nickname ||
+    liveFriendEntry?.nickname ||
+    cachedFriend?.nickname ||
+    nickname ||
+    username ||
+    '';
   const displayName = liveRemark || liveNickname || '未知用户';
-  const displayId = liveProfile?.syncId || liveFriendEntry?.syncId || sync_id || username || '';
-  const avatarUrl = liveProfile?.avatarUrl ?? liveFriendEntry?.avatarUrl ?? null;
-  const bioText = liveProfile?.bio?.trim() || liveFriendEntry?.bio?.trim() || '';
+  const displayId =
+    liveProfile?.syncId ||
+    liveFriendEntry?.syncId ||
+    cachedFriend?.syncId ||
+    cachedFriend?.sync_id ||
+    sync_id ||
+    username ||
+    '';
+  const avatarUrl =
+    liveProfile?.avatarUrl ??
+    liveFriendEntry?.avatarUrl ??
+    cachedFriend?.avatarUrl ??
+    cachedFriend?.avatar_url ??
+    null;
+  const bioText =
+    liveProfile?.bio?.trim() ||
+    liveFriendEntry?.bio?.trim() ||
+    cachedFriend?.bio?.trim() ||
+    '';
   const isBoundPartner = Boolean(id && health?.partnerId === id);
+  const surfaceBorder = {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.06)',
+  };
 
   const handleOpenFriendSettings = () => {
     if (!id) return;
@@ -133,6 +192,7 @@ export default function ContactProfileScreen() {
         </Pressable>
       }
     >
+      <View key={isDark ? 'profile-body-dark' : 'profile-body-light'}>
       <View style={styles.profileHeader}>
         <ChatAvatar
           seed={id || displayName}
@@ -175,7 +235,7 @@ export default function ContactProfileScreen() {
           accessibilityLabel="发送消息"
           style={({ pressed }) => [pressed && styles.pressed]}
         >
-          <GlassSurface dark={isDark} radius={22} style={styles.actionPill}>
+          <GlassSurface dark={isDark} radius={22} style={[styles.actionPill, surfaceBorder]}>
             <Text style={[styles.actionPillText, font('500'), { color: palette.accent }]}>
               发送消息
             </Text>
@@ -188,7 +248,7 @@ export default function ContactProfileScreen() {
           accessibilityLabel="语音或视频通话"
           style={({ pressed }) => [pressed && styles.pressed]}
         >
-          <GlassSurface dark={isDark} radius={22} style={styles.actionPill}>
+          <GlassSurface dark={isDark} radius={22} style={[styles.actionPill, surfaceBorder]}>
             <Text style={[styles.actionPillText, font('500'), { color: palette.accent }]}>
               语音 / 视频通话
             </Text>
@@ -196,7 +256,7 @@ export default function ContactProfileScreen() {
         </Pressable>
       </View>
 
-      <View style={[styles.card, { backgroundColor: palette.cardBg }]}>
+      <View style={[styles.card, surfaceBorder, { backgroundColor: palette.cardBg }]}>
         <Pressable
           onPress={handleOpenChatSettings}
           accessibilityRole="button"
@@ -253,6 +313,7 @@ export default function ContactProfileScreen() {
           <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>朋友设置</Text>
           <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
         </Pressable>
+      </View>
       </View>
       <ActionSheetModal
         visible={callPickerVisible}

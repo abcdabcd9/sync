@@ -528,7 +528,7 @@ export default function MomentsScreen() {
           style={({ pressed }) => [pressed && styles.pressed]}
         >
           <GlassSurface dark={isDark} radius={22} style={styles.circleGlass}>
-            <SemanticIcon name="chevronBack" size={20} color="#FFFFFF" />
+            <SemanticIcon name="chevronBack" size={20} color={isDark ? '#FFFFFF' : '#17171A'} />
           </GlassSurface>
         </Pressable>
 
@@ -543,7 +543,9 @@ export default function MomentsScreen() {
           style={({ pressed }) => [pressed && styles.pressed]}
         >
           <GlassSurface dark={isDark} radius={22} style={styles.composePill}>
-            <Text style={[styles.composePillText, font('500')]}>+ 记录</Text>
+            <Text style={[styles.composePillText, font('500'), { color: isDark ? '#FFFFFF' : '#17171A' }]}>
+              + 记录
+            </Text>
           </GlassSurface>
         </Pressable>
       </View>

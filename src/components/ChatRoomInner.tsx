@@ -226,19 +226,17 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const [toastState, setToastState] = useState<{
     text: string;
     kind: 'success' | 'warning';
-    placement: 'top' | 'center';
   } | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showChatToast = useCallback(
     (
       msg: string,
-      opts?: { kind?: 'success' | 'warning'; placement?: 'top' | 'center'; durationMs?: number },
+      opts?: { kind?: 'success' | 'warning'; durationMs?: number },
     ) => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       setToastState({
         text: msg,
         kind: opts?.kind ?? 'success',
-        placement: opts?.placement ?? 'top',
       });
       toastTimerRef.current = setTimeout(() => {
         setToastState(null);
@@ -251,10 +249,10 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
   }, []);
   const handleShortRecord = useCallback(() => {
-    showChatToast('说话时间太短', { kind: 'warning', placement: 'center', durationMs: 1800 });
+    showChatToast('说话时间太短', { kind: 'warning', durationMs: 1800 });
   }, [showChatToast]);
   const handleMaxRecordReached = useCallback(() => {
-    showChatToast('已达 60 秒上限，已自动发送', { kind: 'warning', placement: 'center', durationMs: 2000 });
+    showChatToast('已达 60 秒上限，已自动发送', { kind: 'warning', durationMs: 2000 });
   }, [showChatToast]);
   const { startRecord, stopAndSendRecord, cancelRecord, stopRecordForTranscribe, audioRecorder } = useAudioRecorder({
     targetId,
@@ -847,7 +845,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       if (tempFile) { try { tempFile.delete(); } catch {} }
 
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      Alert.alert('已保存', '媒体已保存到系统相册。');
+      showChatToast('已保存到相册');
     } catch (e) {
       console.warn('保存到相册失败:', e);
       Alert.alert('保存失败', '媒体保存失败，请稍后重试。');
@@ -865,7 +863,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       showChatToast('已收藏');
     } else {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-      showChatToast('已在收藏中');
+      showChatToast('已在收藏中', { kind: 'warning' });
     }
     setActionMessage(null);
   }, [actionMessage, favorites, targetId, targetName, showChatToast]);
@@ -885,7 +883,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       const res = await revokeMessage(current.id);
       if (res && !res.ok) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-        showChatToast('撤回失败，请稍后重试', { kind: 'warning', placement: 'center' });
+        showChatToast('撤回失败，请稍后重试', { kind: 'warning' });
       }
     } else {
       await deleteMessage(current.id);
@@ -1017,7 +1015,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       msgId: msg.id,
       senderName: senderName.slice(0, 32),
       type: msg.type || 'text',
-      preview: preview.slice(0, 120),
+      preview: preview.slice(0, 500),
     });
     chatInputRef.current?.focusInput();
   }, [selfDisplayName, targetName]);
@@ -1026,7 +1024,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     if (!msgId) return;
     const idx = messages.findIndex((m) => m.id === msgId);
     if (idx < 0) {
-      showChatToast('原消息未加载或已删除', { placement: 'top', kind: 'warning' });
+      showChatToast('原消息未加载或已删除', { kind: 'warning' });
       return;
     }
     try {
@@ -1362,35 +1360,26 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         </Pressable>
       </Modal>
 
-      {/* 提示浮层：短按语音太短/告警居中展示，复制/收藏顶部轻量展示 */}
+      {/* 统一居中 HUD 提示浮层（复制/收藏/保存/说话太短/警告等全部统一样式居中展示） */}
       {toastState ? (
-        toastState.placement === 'center' ? (
-          <View pointerEvents="none" style={styles.centerToastHost}>
-            <View
-              style={[
-                styles.centerToastCard,
-                {
-                  backgroundColor: isDark ? 'rgba(42, 44, 52, 0.96)' : 'rgba(28, 28, 30, 0.88)',
-                  borderColor: isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.1)',
-                },
-              ]}
-            >
-              <Ionicons
-                name={toastState.kind === 'warning' ? 'alert-circle' : 'checkmark-circle'}
-                size={26}
-                color={toastState.kind === 'warning' ? '#FF9F0A' : '#30D158'}
-              />
-              <Text style={styles.centerToastText}>{toastState.text}</Text>
-            </View>
+        <View pointerEvents="none" style={styles.centerToastHost}>
+          <View
+            style={[
+              styles.centerToastCard,
+              {
+                backgroundColor: isDark ? 'rgba(42, 44, 52, 0.96)' : 'rgba(28, 28, 30, 0.88)',
+                borderColor: isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.1)',
+              },
+            ]}
+          >
+            <Ionicons
+              name={toastState.kind === 'warning' ? 'alert-circle' : 'checkmark-circle'}
+              size={26}
+              color={toastState.kind === 'warning' ? '#FF9F0A' : '#30D158'}
+            />
+            <Text style={styles.centerToastText}>{toastState.text}</Text>
           </View>
-        ) : (
-          <View pointerEvents="none" style={[styles.toastHost, { top: headerTopOffset + 60 }]}>
-            <GlassSurface dark={isDark} radius={22} style={[styles.toastPill, darkHeaderBorder]}>
-              <Ionicons name="checkmark" size={16} color={chatTheme.accent} />
-              <Text style={[styles.toastText, { color: chatTheme.primaryText }]}>{toastState.text}</Text>
-            </GlassSurface>
-          </View>
-        )
+        </View>
       ) : null}
 
       {/* Figma `304:1315` 撤回确认 & `304:1427` 删除确认 Liquid Glass 居中弹性确认卡片 */}
@@ -1576,13 +1565,6 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   moreMenuLabel: { fontSize: 16, fontWeight: '500' },
-  toastHost: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    alignItems: 'center',
-    zIndex: 90,
-  },
   centerToastHost: {
     ...StyleSheet.absoluteFill,
     alignItems: 'center',
@@ -1611,19 +1593,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     textAlign: 'center',
   },
-  toastPill: {
-    height: 40,
-    paddingHorizontal: 18,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.14,
-    shadowRadius: 16,
-    elevation: 6,
-  },
-  toastText: { fontSize: 14, fontWeight: '500' },
   confirmBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.34)',

@@ -500,8 +500,8 @@ export default React.memo(function MessageBubble({
         style={({ pressed }) => [
           styles.replyQuoteBox,
           {
-            backgroundColor: isDark ? '#2a2d36' : '#e6e7ed',
-            borderColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)',
+            backgroundColor: isDark ? '#2a2d36' : '#e6e8ef',
+            borderColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.06)',
           },
           pressed && Platform.OS === 'ios' && { opacity: 0.72 },
         ]}
@@ -509,48 +509,79 @@ export default React.memo(function MessageBubble({
         accessibilityLabel={`引用消息，${label}`}
       >
         <View style={[styles.replyQuoteBar, { backgroundColor: chatTheme.accent }]} />
-        <Text
-          numberOfLines={2}
-          style={[styles.replyQuoteText, { color: chatTheme.secondaryText }]}
-        >
-          {label}
-        </Text>
+        <View style={styles.replyQuoteContent}>
+          {q.senderName ? (
+            <Text style={[styles.replyQuoteSender, { color: chatTheme.primaryText }]}>
+              {q.senderName}
+            </Text>
+          ) : null}
+          <Text style={[styles.replyQuoteText, { color: chatTheme.secondaryText }]}>
+            {q.preview}
+          </Text>
+        </View>
       </Pressable>
     );
   };
 
   const renderVoiceTranscript = () => {
     if (msgType !== 'audio' || !voiceTranscript?.visible) return null;
-    const cardBg = isDark ? '#2b2e38' : '#ffffff';
-    const cardBorder = isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.06)';
+    const cardBg = isDark ? '#282b34' : '#ffffff';
+    const cardBorder = isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.07)';
+    const pillBgNeutral = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(60,60,67,0.07)';
+    const minCardWidth = voiceMetrics ? Math.max(176, voiceMetrics.width) : 176;
     return (
-      <View style={[styles.transcriptCard, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+      <View
+        style={[
+          styles.transcriptCard,
+          !isDark && styles.transcriptCardLightShadow,
+          { backgroundColor: cardBg, borderColor: cardBorder, minWidth: minCardWidth },
+        ]}
+      >
         {voiceTranscript.status === 'loading' ? (
           <View style={styles.transcriptLoadingRow}>
             <ActivityIndicator size="small" color={chatTheme.accent} />
-            <Text style={[styles.transcriptHint, { color: chatTheme.secondaryText }]}>
-              正在转换文字…
+            <Text style={[styles.transcriptLoadingText, { color: chatTheme.secondaryText }]}>
+              正在识别语音…
             </Text>
           </View>
         ) : voiceTranscript.status === 'error' ? (
           <View style={styles.transcriptErrorWrap}>
-            <Text style={[styles.transcriptHint, { color: chatTheme.danger }]}>
-              {voiceTranscript.error || '转文字失败'}
-            </Text>
-            <View style={styles.transcriptActionsRow}>
+            <View style={styles.transcriptErrorHeader}>
+              <Ionicons name="alert-circle-outline" size={16} color={chatTheme.danger} />
+              <Text style={[styles.transcriptErrorText, { color: chatTheme.danger }]}>
+                {voiceTranscript.error || '转文字失败'}
+              </Text>
+            </View>
+            <View style={[styles.transcriptDivider, { backgroundColor: chatTheme.divider }]} />
+            <View style={styles.transcriptFooter}>
               <Pressable
-                onPress={() => onRetryTranscript?.(item)}
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  onRetryTranscript?.(item);
+                }}
                 hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                style={({ pressed }) => [pressed && { opacity: 0.65 }]}
+                style={({ pressed }) => [
+                  styles.transcriptPillBtn,
+                  { backgroundColor: chatTheme.accentSoft },
+                  pressed && { opacity: 0.72 },
+                ]}
               >
+                <Ionicons name="refresh" size={13} color={chatTheme.accent} />
                 <Text style={[styles.transcriptActionText, { color: chatTheme.accent }]}>重试</Text>
               </Pressable>
               <Pressable
-                onPress={() => onHideTranscript?.(item.id)}
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  onHideTranscript?.(item.id);
+                }}
                 hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                style={({ pressed }) => [pressed && { opacity: 0.65 }]}
+                style={({ pressed }) => [
+                  styles.transcriptPillBtn,
+                  { backgroundColor: pillBgNeutral },
+                  pressed && { opacity: 0.72 },
+                ]}
               >
-                <Text style={[styles.transcriptActionText, { color: chatTheme.mutedText }]}>关闭</Text>
+                <Text style={[styles.transcriptActionText, { color: chatTheme.secondaryText }]}>关闭</Text>
               </Pressable>
             </View>
           </View>
@@ -563,23 +594,46 @@ export default React.memo(function MessageBubble({
               }
             }}
           >
+            <View style={styles.transcriptHeaderRow}>
+              <Ionicons name="document-text-outline" size={12} color={chatTheme.mutedText} />
+              <Text style={[styles.transcriptTag, { color: chatTheme.mutedText }]}>语音转文字</Text>
+            </View>
             <Text style={[styles.transcriptBody, { color: chatTheme.primaryText }]}>
               {voiceTranscript.text}
             </Text>
+            <View style={[styles.transcriptDivider, { backgroundColor: chatTheme.divider }]} />
             <View style={styles.transcriptFooter}>
               <Pressable
-                onPress={() => voiceTranscript.text && onCopyTranscript?.(voiceTranscript.text)}
+                onPress={() => {
+                  if (voiceTranscript.text) {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    onCopyTranscript?.(voiceTranscript.text);
+                  }
+                }}
                 hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                style={({ pressed }) => [pressed && { opacity: 0.65 }]}
+                style={({ pressed }) => [
+                  styles.transcriptPillBtn,
+                  { backgroundColor: chatTheme.accentSoft },
+                  pressed && { opacity: 0.72 },
+                ]}
               >
+                <Ionicons name="copy-outline" size={13} color={chatTheme.accent} />
                 <Text style={[styles.transcriptActionText, { color: chatTheme.accent }]}>复制</Text>
               </Pressable>
               <Pressable
-                onPress={() => onHideTranscript?.(item.id)}
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  onHideTranscript?.(item.id);
+                }}
                 hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                style={({ pressed }) => [pressed && { opacity: 0.65 }]}
+                style={({ pressed }) => [
+                  styles.transcriptPillBtn,
+                  { backgroundColor: pillBgNeutral },
+                  pressed && { opacity: 0.72 },
+                ]}
               >
-                <Text style={[styles.transcriptActionText, { color: chatTheme.mutedText }]}>收起</Text>
+                <Ionicons name="chevron-up" size={13} color={chatTheme.secondaryText} />
+                <Text style={[styles.transcriptActionText, { color: chatTheme.secondaryText }]}>收起</Text>
               </Pressable>
             </View>
           </Pressable>
@@ -1241,28 +1295,8 @@ const styles = StyleSheet.create({
   },
   replyQuoteBox: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 4,
-    paddingHorizontal: 9,
-    paddingVertical: 6,
-    borderRadius: 9,
-    borderCurve: 'continuous',
-    borderWidth: StyleSheet.hairlineWidth,
-    maxWidth: '100%',
-  },
-  replyQuoteBar: {
-    width: 2.5,
-    alignSelf: 'stretch',
-    borderRadius: 1.5,
-    minHeight: 14,
-  },
-  replyQuoteText: {
-    fontSize: 12,
-    lineHeight: 17,
-    flexShrink: 1,
-  },
-  transcriptCard: {
+    alignItems: 'stretch',
+    gap: 8,
     marginTop: 5,
     paddingHorizontal: 11,
     paddingVertical: 8,
@@ -1270,41 +1304,105 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     maxWidth: '100%',
-    minWidth: 140,
+  },
+  replyQuoteBar: {
+    width: 3,
+    alignSelf: 'stretch',
+    borderRadius: 1.5,
+    minHeight: 16,
+    flexShrink: 0,
+  },
+  replyQuoteContent: {
+    flexShrink: 1,
+    gap: 2,
+  },
+  replyQuoteSender: {
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 16,
+  },
+  replyQuoteText: {
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  transcriptCard: {
+    marginTop: 6,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    borderRadius: RECT_BUBBLE_RADIUS,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: '100%',
+  },
+  transcriptCardLightShadow: {
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+  },
+  transcriptHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginBottom: 5,
+  },
+  transcriptTag: {
+    fontSize: 11,
+    fontWeight: '500',
+    lineHeight: 14,
   },
   transcriptLoadingRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 9,
+    paddingVertical: 2,
+  },
+  transcriptLoadingText: {
+    fontSize: 13,
+    fontWeight: '500',
+    lineHeight: 18,
   },
   transcriptErrorWrap: {
+    gap: 8,
+  },
+  transcriptErrorHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 6,
   },
-  transcriptHint: {
-    fontSize: 12,
-    lineHeight: 17,
+  transcriptErrorText: {
+    fontSize: 13,
+    lineHeight: 18,
+    flexShrink: 1,
   },
   transcriptBody: {
-    fontSize: 14,
-    lineHeight: 20,
+    fontSize: 15,
+    lineHeight: 22,
+  },
+  transcriptDivider: {
+    height: StyleSheet.hairlineWidth,
+    marginTop: 9,
+    marginBottom: 8,
+    opacity: 0.7,
   },
   transcriptFooter: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'flex-end',
-    gap: 14,
-    marginTop: 6,
+    gap: 8,
   },
-  transcriptActionsRow: {
+  transcriptPillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'flex-end',
-    gap: 14,
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
   },
   transcriptActionText: {
     fontSize: 12,
-    fontWeight: '500',
-    lineHeight: 16,
+    fontWeight: '600',
+    lineHeight: 15,
   },
 });
 // --- END OF FILE src/components/MessageBubble.tsx ---

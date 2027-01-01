@@ -66,7 +66,7 @@ export const sendMessage = mutation({
       mediaUrl: args.mediaUrl?.slice(0, 1024),
       thumbnailUrl: args.thumbnailUrl?.slice(0, 1024),
       duration: typeof args.duration === "number" ? args.duration : undefined,
-      replyToJson: args.replyToJson?.slice(0, 600),
+      replyToJson: args.replyToJson?.slice(0, 1600),
       isRead: false,
       isRecalled: false,
       deletedFor: [],
