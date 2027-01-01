@@ -15,17 +15,19 @@ export { REMOVE_AD_STYLE_SCRIPT } from './removeAdStyle';
 
 export interface BuildBeforeLoadScriptOptions {
   isDesktopMode?: boolean;
+  isAdBlockEnabled?: boolean;
 }
 
 /**
  * 构造 injectedJavaScriptBeforeContentLoaded 脚本
- * 顺序：点击抢占器 → 防弹窗劫持 → 被动嗅探 → (桌面伪装) → true;
+ * 顺序：(点击抢占器 → 防弹窗劫持，受广告过滤开关控制) → 被动嗅探 → (桌面伪装) → true;
  */
 export const buildBeforeLoadScript = ({
   isDesktopMode = false,
+  isAdBlockEnabled = true,
 }: BuildBeforeLoadScriptOptions = {}): string => `
-${CLICK_HIJACK_GUARD}
-${buildAdGuardScript()}
+${isAdBlockEnabled ? CLICK_HIJACK_GUARD : ''}
+${isAdBlockEnabled ? buildAdGuardScript() : ''}
 ${PASSIVE_SNIFFER_SCRIPT}
 ${isDesktopMode ? DESKTOP_SPOOF_SCRIPT : ''}
     true;

@@ -7,8 +7,13 @@ import { router } from 'expo-router';
 import { useAppTheme } from '../../context/ThemeContext';
 import { DEVICE_DATA_PROTECTION_NOTES } from '../../constants/security';
 import { haptic } from '../../constants/haptics';
+import { useMutation } from 'convex/react';
+import { api } from '../../../convex/_generated/api';
+import { convexClient } from '../../services/convex';
+import { clearMediaCacheForOwner } from '../../services/mediaCache';
+import { clearOutboxForUser } from '../../services/offlineOutbox';
 import { useAuth } from '../../hooks/useAuth';
-import { supabase } from '../../services/supabase';
+import { useAccountSwitcher } from '../../hooks/useAccountSwitcher';
 import SettingsPage, { GroupTitle } from '../../components/settings/SettingsPage';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import { profileColors, profileType } from '../../components/profile/profileDesign';
@@ -17,7 +22,7 @@ import { profileColors, profileType } from '../../components/profile/profileDesi
 const SECURITY_SECTIONS = [
   {
     title: '登录与会话安全',
-    body: '账号使用邮箱 + 密码登录，密码要求至少 8 位且包含字母与数字。登录凭证由 Supabase Auth 托管，本地仅保存加密后的会话令牌。',
+    body: '账号使用邮箱 + 密码登录，密码要求至少 8 位且包含字母与数字。登录凭证由 Convex Auth 托管，本地仅通过系统硬件钥匙串保存加密后的会话令牌。',
   },
   {
     title: '推送通知安全',
@@ -160,29 +165,51 @@ export default function SecurityScreen() {
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const { signOut, user } = useAuth()!; // Settings are mounted inside AuthProvider.
+  const { forgetAccount } = useAccountSwitcher();
+  const deleteMyAccountMutation = useMutation(api.users.deleteMyAccount);
   const [isDeleting, setIsDeleting] = useState(false);
 
   // 🔒 安全审计 #9：真正的注销执行体（仅在二次确认通过后调用）
   const performAccountDeletion = async () => {
+    if (!convexClient?.connectionState().isWebSocketConnected) {
+      Alert.alert('需要联网', '注销账号需要联网同步清除云端数据，请恢复网络后重试。');
+      return;
+    }
     haptic.heavy();
     setIsDeleting(true);
 
     // 必须在 signOut 之前捕获 user.id，否则会话清除后无法定位用户级 key
     const currentUserId = user?.id ?? null;
 
-    const { error } = await supabase!.rpc('delete_my_account');
-
-    // 🔒 安全审计 #12：不再透传 error.message，避免泄露数据库函数/表结构
-    if (error) {
-      Alert.alert('注销失败', '注销失败，请稍后重试。');
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        deleteMyAccountMutation({}),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('DELETE_ACCOUNT_TIMEOUT')), 15000);
+        }),
+      ]);
+    } catch (err) {
+      const msg = String((err as { message?: unknown } | null)?.message ?? '');
+      Alert.alert(
+        '注销失败',
+        msg === 'DELETE_ACCOUNT_TIMEOUT' ? '网络请求超时，请检查网络后重试。' : '注销失败，请稍后重试。',
+      );
       setIsDeleting(false);
       return;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
 
     // 🔒 P2-19：注销成功后仅清除「当前用户」的本地状态，
     //    不再使用 AsyncStorage.clear() 误删全盘数据（其他账号的聊天记录与全局偏好必须保留）
     try {
       await clearCurrentUserLocalState(currentUserId);
+      if (currentUserId) {
+        await clearMediaCacheForOwner(currentUserId);
+        await clearOutboxForUser(currentUserId);
+        await forgetAccount(currentUserId);
+      }
     } catch {
       // 清缓存失败不阻断注销流程
     }

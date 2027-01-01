@@ -1,12 +1,20 @@
 // --- START OF FILE src/app/chat_room.tsx ---
 import type { ChatRoomParams } from '../types/navigation';
-import type { ProfilesRow } from '../types/database';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useSyncExternalStore } from 'react';
 import { View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useQuery } from 'convex/react';
 import { useAppTheme } from '../context/ThemeContext';
+import { useAuth } from '../hooks/useAuth';
 import { StatusBar } from 'expo-status-bar';
-import { supabase } from '../services/supabase';
+import { api } from '../../convex/_generated/api';
+import type { Id } from '../../convex/_generated/dataModel';
+import { convexClient } from '../services/convex';
+import {
+  clearPendingChatLocation,
+  getPendingChatLocation,
+  subscribePendingChatLocation,
+} from '../utils/location';
 import ChatRoomInner from '../components/ChatRoomInner';
 import { chatColors } from '../components/chat/chatDesign';
 
@@ -20,8 +28,7 @@ const isInvalidTitle = (v: string | undefined) => {
   return INVALID_TITLE_TOKENS.has(s);
 };
 
-/** 从 profiles 行解析展示名：nickname → username（邮箱取 @ 前）→ null */
-const pickDisplayName = (row: Pick<ProfilesRow, 'nickname' | 'username'> | null) => {
+const pickDisplayName = (row: { nickname?: string | null; username?: string | null } | null) => {
   const nick = typeof row?.nickname === 'string' ? row.nickname.trim() : '';
   if (!isInvalidTitle(nick)) return nick;
 
@@ -37,47 +44,81 @@ export default function ChatRoomScreen() {
   const { isDark } = useAppTheme();
   const chatTheme = isDark ? chatColors.dark : chatColors.light;
   const router = useRouter();
+  const { user } = useAuth()!;
   const { targetId, targetName, locLat, locLng, locLabel } = useLocalSearchParams<
     Partial<ChatRoomParams> & { locLat?: string; locLng?: string; locLabel?: string }
   >();
+
+  // 实时订阅好友列表，修改备注/对方改昵称后聊天室顶部标题无需返回立即生效
+  const liveFriends = useQuery(api.friends.listFriends, user && targetId ? {} : 'skip');
+  const liveFriend = liveFriends?.find((f) => f.id === targetId) ?? null;
+  const liveFriendUsername = liveFriend?.username?.trim() || '';
+  const cleanLiveUsername = liveFriendUsername.includes('@')
+    ? liveFriendUsername.split('@')[0]!
+    : liveFriendUsername;
+  const liveFriendTitle =
+    liveFriend?.remark?.trim() || liveFriend?.nickname?.trim() || cleanLiveUsername || '';
+
+  // 订阅来自 /chat/location 的一次性内存位置回传（校验当前账号归属 + router.back() 零压栈重复）
+  const slotLocation = useSyncExternalStore(
+    subscribePendingChatLocation,
+    () => getPendingChatLocation(targetId, user?.id ?? null),
+    () => null,
+  );
+  const handleLocationConsumed = useCallback(() => {
+    if (targetId) clearPendingChatLocation(targetId);
+  }, [targetId]);
 
   // 标题自我修复：路由参数无效时，按 targetId 反查 profiles 拿真实昵称
   const [fetchedTitle, setFetchedTitle] = useState<{ id: string; name: string } | null>(null);
 
   useEffect(() => {
-    if (!isInvalidTitle(targetName) || !targetId) {
+    if (!isInvalidTitle(targetName) || !targetId || !user) {
       return undefined;
     }
 
     let cancelled = false;
     (async () => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
       try {
-        const { data, error } = await supabase!
-          .from('profiles')
-          .select('nickname, username')
-          .eq('id', targetId)
-          .maybeSingle();
+        if (!convexClient || !convexClient.connectionState().isWebSocketConnected) {
+          if (!cancelled) setFetchedTitle({ id: targetId, name: '' });
+          return;
+        }
+        const rows = await Promise.race([
+          convexClient.query(api.users.getProfilesByIds, {
+            ids: [targetId as Id<'users'>],
+          }),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('TITLE_LOOKUP_TIMEOUT')), 6000);
+          }),
+        ]);
+        const data = rows?.[0] ?? null;
 
         if (cancelled) return;
-        if (error || !data) {
+        if (!data) {
           setFetchedTitle({ id: targetId, name: '' });
           return;
         }
         setFetchedTitle({ id: targetId, name: pickDisplayName(data) || '' });
       } catch {
         if (!cancelled) setFetchedTitle({ id: targetId, name: '' });
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     })();
 
     return () => { cancelled = true; };
-  }, [targetId, targetName]);
+  }, [targetId, targetName, user]);
 
-  // 最终展示名：参数有效直接用参数，否则用异步反查结果，仍为空则用中性占位
-  const resolvedName = !isInvalidTitle(targetName)
-    ? targetName!
-    : fetchedTitle && fetchedTitle.id === targetId
-      ? fetchedTitle.name
-      : '';
+  // 最终展示名：实时好友备注/昵称优先，其次参数与异步反查，仍为空则用中性占位
+  const resolvedName = liveFriendTitle
+    ? liveFriendTitle
+    : !isInvalidTitle(targetName)
+      ? targetName!
+      : fetchedTitle && fetchedTitle.id === targetId
+        ? fetchedTitle.name
+        : '';
   const displayName = resolvedName || '好友';
 
   return (
@@ -88,10 +129,18 @@ export default function ChatRoomScreen() {
         targetName={displayName}
         isTabletMode={false}
         pendingLocation={
-          locLat && locLng
-            ? { lat: locLat, lng: locLng, label: locLabel || `${locLat}, ${locLng}` }
-            : null
+          slotLocation
+            ? {
+                lat: slotLocation.lat,
+                lng: slotLocation.lng,
+                label: slotLocation.label,
+                nonce: slotLocation.nonce,
+              }
+            : locLat && locLng
+              ? { lat: locLat, lng: locLng, label: locLabel || `${locLat}, ${locLng}` }
+              : null
         }
+        onLocationConsumed={handleLocationConsumed}
         onBack={() => router.back()}
       />
     </View>

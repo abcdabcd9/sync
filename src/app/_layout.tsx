@@ -2,7 +2,7 @@
 import type { AuthContextValue } from '../types/auth';
 import type { ThemeColors } from '../types/settings';
 import React, { useEffect } from 'react';
-import { View, Text, StyleSheet, Platform, Pressable } from 'react-native';
+import { AppState, DeviceEventEmitter, View, Text, StyleSheet, Platform, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { HealthProvider, useHealthData } from '../hooks/useHealthData';
@@ -13,7 +13,28 @@ import { ThemeProvider, useAppTheme } from '../context/ThemeContext';
 import FloatingPlayer from '../components/FloatingPlayer';
 import { claimCinemaOrientation } from '../components/cinema/cinemaOrientation';
 import { usePushNotifications } from '../hooks/usePushNotifications';
-import { isSupabaseConfigured, supabaseConfigErrors } from '../services/supabase';
+import { useConvexConnectionState, useQuery } from 'convex/react';
+import { ConvexAuthProvider } from '@convex-dev/auth/react';
+import { api } from '../../convex/_generated/api';
+import {
+  convexAuthApi,
+  convexClient,
+  convexSecureStorage,
+  isConvexConfigured,
+} from '../services/convex';
+import { isRtcCallActive } from '../services/agoraRtc';
+import { flushOutboxNow } from '../services/offlineOutbox';
+import { reconnectAgoraChatIfNeeded } from '../services/agoraChat';
+import { retryHealthV2PendingSync } from '../hooks/health/useHealthV2Store';
+import { triggerSignedUrlRetry } from '../hooks/chat/useSignedMediaUrl';
+import ChatCallOverlay from '../components/chat/ChatCallOverlay';
+import InAppNotificationBanner from '../components/ui/InAppNotificationBanner';
+import { useAccountSwitcher } from '../hooks/useAccountSwitcher';
+import { subscribeAccountVault } from '../services/accountSessionVault';
+import {
+  stopAllSecondaryWatchers,
+  syncSecondaryAccountWatchers,
+} from '../services/multiAccountWatcher';
 
 // 🔒 安全审计 #10：无需登录即可访问的公开路由白名单
 const PUBLIC_ROUTES = new Set<string | undefined>(['auth']);
@@ -45,11 +66,19 @@ const PUBLIC_ROUTES = new Set<string | undefined>(['auth']);
 type AuthRedirectInput = Pick<AuthContextValue, 'user' | 'isAuthLoading' | 'authError'> & {
   isInitialized: boolean;
   isPublicRoute: boolean;
+  isIdentityTransitioning?: boolean;
 };
 
-export function computeAuthRedirect({ user, isAuthLoading, authError, isInitialized, isPublicRoute }: AuthRedirectInput) {
-  // ① 会话确认中：不做任何跳转，避免误拦截 / 闪现私人页
-  if (isAuthLoading) return null;
+export function computeAuthRedirect({
+  user,
+  isAuthLoading,
+  authError,
+  isInitialized,
+  isPublicRoute,
+  isIdentityTransitioning = false,
+}: AuthRedirectInput) {
+  // ① 会话确认中或正在无缝切号：不做任何跳转，避免过渡态 user=null 误踢回 /auth
+  if (isAuthLoading || isIdentityTransitioning) return null;
   // ② 安全存储故障：由 AuthStorageErrorView 接管展示与重试，绝不误判为已登出
   if (authError) return null;
   // ③ 未登录：无论健康数据是否就绪，都必须去登录页（修复白屏死锁的核心）
@@ -69,9 +98,10 @@ function RootNavigation() {
   const { colors: palette } = useAppTheme();
 
   // 🔒 安全审计 #10：全局登录态守卫
-  const { user, isAuthLoading, authError, retrySession } = useAuth()!; // RootLayout installs AuthProvider before RootNavigation.
+  const { user, isAuthLoading, authError, retrySession, isIdentityTransitioning } = useAuth()!; // RootLayout installs AuthProvider before RootNavigation.
   const router = useRouter();
   const segments = useSegments();
+  const [hasMountedStack, setHasMountedStack] = React.useState(false);
 
   usePushNotifications();
 
@@ -94,7 +124,14 @@ function RootNavigation() {
         authError,
         isInitialized,
         isPublicRoute,
+        isIdentityTransitioning,
       });
+
+  const isOverlayMasking = isIdentityTransitioning || isAuthLoading || (Boolean(user) && !isInitialized);
+
+  if (!authError && !isOverlayMasking && !hasMountedStack) {
+    setHasMountedStack(true);
+  }
 
   useEffect(() => {
     // 仅在确有跳转目标时执行；此时下方渲染分支保证 Stack（导航器）已挂载，
@@ -111,11 +148,9 @@ function RootNavigation() {
     return <AuthStorageErrorView code={authError.code} onRetry={retrySession} palette={palette} />;
   }
 
-  // 🛡️ P0.3 iOS-02 修复：仅在「会话确认中」或「已登录但健康数据未就绪」时占位。
-  //    这两种状态下 redirectTarget 恒为 null（见 computeAuthRedirect），
-  //    因此占位期间不会调用 router.replace()，不存在「导航器未挂载即跳转」的问题。
-  //    未登录（!user）不再落入此分支 → 会渲染下方 Stack 并跳转 /auth，彻底消除白屏。
-  if (isAuthLoading || (user && !isInitialized)) {
+  // 首次冷启动尚未挂载 Stack 前保持占位；一旦 Stack 已挂载，切号/重载本地存储期间改用顶层遮罩覆盖，
+  // 绝不卸载整棵 Stack / InAppNotificationBanner，彻底避免跨账号通知跳转被吞掉！
+  if (!hasMountedStack && isOverlayMasking) {
     return <View style={{ flex: 1, backgroundColor: palette.background }} />;
   }
 
@@ -146,7 +181,147 @@ function RootNavigation() {
         <Stack.Screen name="cinema-downloads" />
       </Stack>
       <FloatingPlayer />
+      <InAppNotificationBanner />
+      <GlobalIncomingCallOverlay />
+      <OfflineSyncBridge />
+      <MultiAccountBridge />
+      {hasMountedStack && isOverlayMasking ? (
+        <View
+          pointerEvents="auto"
+          style={[StyleSheet.absoluteFill, { backgroundColor: palette.background, zIndex: 99999 }]}
+        />
+      ) : null}
     </View>
+  );
+}
+
+/**
+ * 全局多账号后台监听桥：
+ * 当前活跃的是账号 1 时，为本机其他已保存免密会话的账号维持轻量级实时订阅，
+ * 收到消息时立即触发带「发给 <账号名>」标注的软件内横幅（前台）或系统通知（后台）。
+ */
+function MultiAccountBridge() {
+  const { user } = useAuth()!;
+  const { accounts } = useAccountSwitcher();
+  const [vaultTick, setVaultTick] = React.useState(0);
+
+  useEffect(() => {
+    return subscribeAccountVault(() => {
+      setVaultTick((t) => t + 1);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!user?.id) {
+      stopAllSecondaryWatchers();
+      return;
+    }
+    syncSecondaryAccountWatchers(
+      user.id,
+      accounts.map((a) => ({
+        id: a.id,
+        displayName: a.nickname || a.syncId || a.emailMasked || '其他账号',
+      })),
+    );
+  }, [user?.id, accounts, vaultTick]);
+
+  useEffect(() => {
+    return () => {
+      stopAllSecondaryWatchers();
+    };
+  }, []);
+
+  return null;
+}
+
+/**
+ * 全局断网重连 & 前后台切换静默同步桥：
+ * - Convex WebSocket 重连或 App 回到前台时，后台静默回放离线队列、补传健康 V2 快照、重签离线失败的媒体 URL，
+ *   并广播 `SYNC_NETWORK_RECONNECTED` 通知聊天室静默补发离线消息——全程零弹窗、零闪回、不打断当前页面。
+ */
+function OfflineSyncBridge() {
+  const { user } = useAuth()!;
+  const conn = useConvexConnectionState();
+  const prevConnectedRef = React.useRef<boolean>(false);
+
+  useEffect(() => {
+    const isNowConnected = Boolean(conn.isWebSocketConnected);
+    if (isNowConnected && !prevConnectedRef.current && user?.id) {
+      void flushOutboxNow(user.id);
+      void reconnectAgoraChatIfNeeded(user.id);
+      retryHealthV2PendingSync();
+      triggerSignedUrlRetry();
+      DeviceEventEmitter.emit('SYNC_NETWORK_RECONNECTED');
+    }
+    prevConnectedRef.current = isNowConnected;
+  }, [conn.isWebSocketConnected, user?.id]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (!user?.id) return;
+      if (state === 'active') {
+        void flushOutboxNow(user.id);
+        void reconnectAgoraChatIfNeeded(user.id);
+        retryHealthV2PendingSync();
+        triggerSignedUrlRetry();
+        DeviceEventEmitter.emit('SYNC_NETWORK_RECONNECTED');
+      } else if (state === 'background' || state === 'inactive') {
+        retryHealthV2PendingSync();
+      }
+    });
+    return () => sub.remove();
+  }, [user?.id]);
+
+  return null;
+}
+
+/**
+ * 全局来电监听弹窗（无论停留在首页/健康/影院/个人页，好友来电 50ms 内弹出接听）
+ * - 使用非 `<Modal>` 顶级浮层（asOverlay），避免在相册/看大图/菜单弹窗打开时被 iOS UIKit 静默丢弃；
+ * - 锁存当前已接听来电（`!latchedCall && !isRtcCallActive()`），防止通话中被第三方来电劫持或外呼冲突。
+ */
+function GlobalIncomingCallOverlay() {
+  const { user } = useAuth()!;
+  const incoming = useQuery(api.calls.getIncomingCall, user ? {} : 'skip');
+  const [dismissedCallId, setDismissedCallId] = React.useState<string | null>(null);
+  const [latchedCall, setLatchedCall] = React.useState<NonNullable<typeof incoming> | null>(null);
+  const [prevUserId, setPrevUserId] = React.useState<string | null>(user?.id ?? null);
+
+  const curUserId = user?.id ?? null;
+  if (curUserId !== prevUserId) {
+    setPrevUserId(curUserId);
+    setLatchedCall(null);
+    setDismissedCallId(null);
+  }
+  if (
+    !latchedCall &&
+    curUserId &&
+    incoming &&
+    incoming.callId !== dismissedCallId &&
+    !isRtcCallActive()
+  ) {
+    setLatchedCall(incoming);
+  }
+
+  const activeCall =
+    latchedCall ?? (!isRtcCallActive() && incoming && incoming.callId !== dismissedCallId ? incoming : null);
+  if (!user || !activeCall) return null;
+
+  return (
+    <ChatCallOverlay
+      visible
+      asOverlay
+      initialKind={activeCall.kind}
+      direction="incoming"
+      peerId={activeCall.callerId}
+      peerName={activeCall.callerName}
+      incomingCallId={activeCall.callId}
+      incomingChannelName={activeCall.channelName}
+      onHangup={() => {
+        setDismissedCallId(activeCall.callId);
+        setLatchedCall(null);
+      }}
+    />
   );
 }
 
@@ -221,38 +396,42 @@ function ConfigErrorView() {
       </View>
       <Text style={[styles.configErrorTitle, { color: '#F5F5F7' }]}>应用配置异常</Text>
       <Text style={[styles.configErrorText, { color: '#A6A6AE' }]}>
-        应用配置异常，暂时无法连接服务。请检查环境变量配置后重新启动应用。
+        应用配置异常，暂时无法连接服务。请检查 EXPO_PUBLIC_CONVEX_URL 环境变量配置后重新启动应用。
       </Text>
-      {supabaseConfigErrors.length > 0 ? (
-        <View style={[styles.errorCodePill, { backgroundColor: 'rgba(255, 255, 255, 0.08)' }]}>
-          <Text style={[styles.configErrorCode, { color: '#A6A6AE' }]}>
-            错误码：{supabaseConfigErrors.join(', ')}
-          </Text>
-        </View>
-      ) : null}
+      <View style={[styles.errorCodePill, { backgroundColor: 'rgba(255, 255, 255, 0.08)' }]}>
+        <Text style={[styles.configErrorCode, { color: '#A6A6AE' }]}>
+          错误码：CONVEX_URL_MISSING
+        </Text>
+      </View>
     </View>
   );
 }
 
 export default function RootLayout() {
-  // 🛡️ 启动期防御：配置校验失败时，在任何业务 Provider / hook 挂载之前直接拦截。
-  //    不创建 Supabase Client、不读写认证存储、不发网络请求、不进入登录页。
-  if (!isSupabaseConfigured) {
+  // 🛡️ 启动期防御：Convex 配置校验失败时，在任何业务 Provider / hook 挂载之前直接拦截。
+  if (!isConvexConfigured || !convexClient) {
     return <ConfigErrorView />;
   }
 
   return (
-    <ThemeProvider>
-      <AuthProvider>
-        <HealthProvider>
-          <CinemaProvider>
-            <BrowserSessionProvider>
-              <RootNavigation />
-            </BrowserSessionProvider>
-          </CinemaProvider>
-        </HealthProvider>
-      </AuthProvider>
-    </ThemeProvider>
+    <ConvexAuthProvider
+      client={convexClient}
+      api={convexAuthApi}
+      storage={convexSecureStorage}
+      ambientSignIns={[]}
+    >
+      <ThemeProvider>
+        <AuthProvider>
+          <HealthProvider>
+            <CinemaProvider>
+              <BrowserSessionProvider>
+                <RootNavigation />
+              </BrowserSessionProvider>
+            </CinemaProvider>
+          </HealthProvider>
+        </AuthProvider>
+      </ThemeProvider>
+    </ConvexAuthProvider>
   );
 }
 

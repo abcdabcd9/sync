@@ -14,12 +14,16 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
+import { useAppSettings } from '../../hooks/useAppSettings';
 import { haptic } from '../../constants/haptics';
-import { supabase } from '../../services/supabase';
+import {
+  deleteAgoraConversation,
+  markAgoraConversationRead,
+} from '../../services/agoraChat';
 import { useChatList } from '../../hooks/chat/useChatList';
 import { useOwnerKey } from '../../hooks/useOwnerKey';
 import { useChatPrefs } from '../../hooks/chat/useChatPrefs';
@@ -54,6 +58,7 @@ export default function ChatMainScreen() {
 
   const {
     conversations,
+    requests,
     unreadCounts,
     friendsMap,
     latestMessages,
@@ -68,40 +73,17 @@ export default function ChatMainScreen() {
   const isOwnerMismatch = listOwnerKey !== currentOwnerKey;
 
   const prefs = useChatPrefs(user);
-  const [showMessagePreview, setShowMessagePreview] = useState(true);
-
-  useFocusEffect(
-    useCallback(() => {
-      let active = true;
-      AsyncStorage.getItem('@app_settings')
-        .then((raw) => {
-          if (!active) return;
-          if (!raw) {
-            setShowMessagePreview(true);
-            return;
-          }
-          const parsed = JSON.parse(raw) as { messagePreview?: unknown };
-          setShowMessagePreview(typeof parsed?.messagePreview === 'boolean' ? parsed.messagePreview : true);
-        })
-        .catch(() => {});
-      return () => {
-        active = false;
-      };
-    }, []),
-  );
+  const { settings: appSettings } = useAppSettings();
+  const showMessagePreview = appSettings.messagePreview !== false;
+  const pendingRequestCount = requests.length;
 
   const [selectedChatState, setSelectedChatState] = useState<{
     ownerKey: string;
     id: string;
     name: string | null | undefined;
   } | null>(null);
-  const [readState, setReadState] = useState<{ ownerKey: string; ids: string[] }>({
-    ownerKey: currentOwnerKey,
-    ids: [],
-  });
   const selectedChat =
     selectedChatState && selectedChatState.ownerKey === currentOwnerKey ? selectedChatState : null;
-  const readIds = readState.ownerKey === currentOwnerKey ? readState.ids : [];
   const [menuConfig, setMenuConfig] = useState<{
     visible: boolean;
     top: number;
@@ -111,6 +93,7 @@ export default function ChatMainScreen() {
   const [plusMenuVisible, setPlusMenuVisible] = useState(false);
 
   const hiddenBaselineRef = useRef<Record<string, number>>({});
+  const hiddenBaselineOwnerRef = useRef<string>(currentOwnerKey);
   const markHiddenBaseline = useCallback(
     (id: string) => {
       hiddenBaselineRef.current[id] = lastMsgTimes[id] || 0;
@@ -119,7 +102,12 @@ export default function ChatMainScreen() {
   );
 
   useEffect(() => {
-    if (!prefs.loaded || prefs.hidden.length === 0) return;
+    if (hiddenBaselineOwnerRef.current !== currentOwnerKey) {
+      hiddenBaselineOwnerRef.current = currentOwnerKey;
+      hiddenBaselineRef.current = {};
+    }
+    // 必须等列表与偏好均加载完且身份一致后才登记基线，防止冷启动瞬间把基线写成 0 导致隐藏会话自动复活
+    if (loading || isOwnerMismatch || !prefs.loaded || prefs.hidden.length === 0) return;
     prefs.hidden.forEach((id) => {
       const baseline = hiddenBaselineRef.current[id];
       const current = lastMsgTimes[id] || 0;
@@ -133,7 +121,7 @@ export default function ChatMainScreen() {
       }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lastMsgTimes, prefs.loaded, prefs.hidden]);
+  }, [lastMsgTimes, loading, isOwnerMismatch, currentOwnerKey, prefs.loaded, prefs.hidden]);
 
   const openChatRoom = (item: FriendProfile) => {
     haptic.light();
@@ -151,18 +139,8 @@ export default function ChatMainScreen() {
   const handleMarkRead = async (chat: FriendProfile | null) => {
     if (!chat || !user) return;
     haptic.success();
-    setReadState((prev) => {
-      const base = prev.ownerKey === currentOwnerKey ? prev.ids : [];
-      if (base.includes(chat.id)) return prev;
-      return { ownerKey: currentOwnerKey, ids: [...base, chat.id] };
-    });
-    await supabase!
-      .from('messages')
-      .update({ is_read: true })
-      .eq('user_id', chat.id)
-      .eq('receiver_id', user.id)
-      .eq('is_read', false);
-    refresh();
+    await markAgoraConversationRead(chat.id, user.id);
+    void refresh();
   };
 
   const handleTogglePin = (chat: FriendProfile | null) => {
@@ -192,10 +170,7 @@ export default function ChatMainScreen() {
           onPress: async () => {
             if (!user?.id) return;
             try {
-              const { error: msgErr } = await supabase!.rpc('delete_conversation', {
-                p_partner_id: chat.id,
-              });
-              if (msgErr) throw msgErr;
+              await deleteAgoraConversation(chat.id, user.id);
 
               await AsyncStorage.multiRemove([
                 `@chatMessages_${user.id}_${chat.id}`,
@@ -206,7 +181,7 @@ export default function ChatMainScreen() {
               if (isTabletSplit && selectedChat?.id === chat.id) setSelectedChatState(null);
 
               haptic.success();
-              refresh();
+              void refresh();
               Alert.alert('已删除', '聊天记录已从你的设备删除，对方不受影响。');
             } catch (e) {
               haptic.error();
@@ -320,7 +295,7 @@ export default function ChatMainScreen() {
             ) : (
               visibleConversations.map((item, idx) => {
                 if (!item) return null;
-                const unreadNum = readIds.includes(item.id) ? 0 : unreadCounts[item.id] || 0;
+                const unreadNum = unreadCounts[item.id] || 0;
                 const rawPreview = latestMessages[item.id];
                 const previewText = showMessagePreview
                   ? rawPreview || '点击进入会话'
@@ -337,7 +312,11 @@ export default function ChatMainScreen() {
                     previewText={previewText}
                     lastMsgTime={lastMsgTimes[item.id]}
                     unreadNum={unreadNum}
-                    isMuted={!!friendsMap[item.id]?.is_muted || prefs.isMuted(item.id)}
+                    isMuted={
+                      typeof friendsMap[item.id]?.is_muted === 'boolean'
+                        ? Boolean(friendsMap[item.id]?.is_muted)
+                        : prefs.isMuted(item.id)
+                    }
                     isPinned={prefs.isPinned(item.id)}
                     isSelected={isTabletSplit && selectedChat?.id === item.id}
                     showDivider={idx < visibleConversations.length - 1}
@@ -368,6 +347,7 @@ export default function ChatMainScreen() {
         >
           <GlassSurface dark={isDark} radius={22} style={styles.plusBtn}>
             <SemanticIcon name="add" size={22} color={palette.primaryText} />
+            {pendingRequestCount > 0 ? <View style={styles.plusBadgeDot} /> : null}
           </GlassSurface>
         </Pressable>
       </View>
@@ -384,8 +364,14 @@ export default function ChatMainScreen() {
             {selectedChat ? (
               <View style={styles.flex}>
                 <ChatRoomInner
+                  key={selectedChat.id}
                   targetId={selectedChat.id}
-                  targetName={selectedChat.name}
+                  targetName={
+                    (() => {
+                      const live = conversations.find((c) => c.id === selectedChat.id);
+                      return live ? getDisplayName(live) : selectedChat.name;
+                    })()
+                  }
                   isTabletMode
                 />
               </View>
@@ -522,9 +508,18 @@ export default function ChatMainScreen() {
                 accessibilityRole="button"
                 accessibilityLabel="联系人"
               >
-                <Text style={[styles.plusRowText, font('500'), { color: palette.primaryText }]}>
-                  联系人
-                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Text style={[styles.plusRowText, font('500'), { color: palette.primaryText }]}>
+                    联系人
+                  </Text>
+                  {pendingRequestCount > 0 ? (
+                    <View style={styles.requestCountPill}>
+                      <Text style={styles.requestCountText}>
+                        {pendingRequestCount > 99 ? '99+' : pendingRequestCount}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
                 <SemanticIcon name="chevronRight" size={12} color={palette.mutedText} />
               </Pressable>
 
@@ -570,6 +565,29 @@ const styles = StyleSheet.create({
     height: 44,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  plusBadgeDot: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#ff3b30',
+  },
+  requestCountPill: {
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 5,
+    backgroundColor: '#ff3b30',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  requestCountText: {
+    color: '#ffffff',
+    fontSize: 11,
+    fontWeight: '700',
   },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   emptyBox: {

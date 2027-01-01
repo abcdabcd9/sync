@@ -1,13 +1,16 @@
-import type { FriendProfile, FriendRelation, FriendRequestWithProfile } from '../../hooks/chat/useChatList';
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router } from 'expo-router';
+import { useMutation, useQuery } from 'convex/react';
 
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
+import { convexClient } from '../../services/convex';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
-import { supabase } from '../../services/supabase';
+import { useOutboxAllFriendMetaOverlay } from '../../services/offlineOutbox';
 import { haptic } from '../../constants/haptics';
-import { useChatList } from '../../hooks/chat/useChatList';
 import ChatAvatar from '../../components/chat/ChatAvatar';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors, chatType } from '../../components/chat/chatDesign';
@@ -18,69 +21,193 @@ import { ConversationListSkeleton } from '../../components/ui/SkeletonPresets';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 
 /**
- * 联系人页（Figma `257:593`）：
+ * 联系人页（Convex 实时响应式订阅）：
  * 顶部 Liquid Glass 返回 + 右上「+」添加好友，大标题「联系人」，好友申请 + 我的好友列表。
- * 保留安全审计 #6 / #7 归属校验，只能处理发给当前登录用户的好友请求。
  */
 export default function ChatContactsScreen() {
   const { isDark } = useAppTheme();
   const palette = isDark ? chatColors.dark : chatColors.light;
   const font = useSharedTypography();
   const { user } = useAuth()!;
-  const { friends, requests, loading, refresh, getDisplayName } = useChatList(user);
+
+  const friendsRaw = useQuery(api.friends.listFriends, user ? {} : 'skip');
+  const requestsRaw = useQuery(api.friends.listPendingRequests, user ? {} : 'skip');
+  const respondRequest = useMutation(api.friends.respondRequest);
+  const pendingMeta = useOutboxAllFriendMetaOverlay(user?.id);
+
+  type CachedFriendRow = {
+    id: string;
+    syncId: string;
+    nickname: string;
+    username: string;
+    remark: string | null;
+    avatarUrl: string | null;
+    isStarred: boolean;
+  };
+  const [cachedFriends, setCachedFriends] = useState<{ ownerId: string; rows: CachedFriendRow[] } | null>(null);
+
+  useEffect(() => {
+    const uid = user?.id;
+    if (!uid) return undefined;
+    let active = true;
+    AsyncStorage.getItem(`@friends_list_${uid}`)
+      .then((raw) => {
+        if (!active) return;
+        if (!raw) {
+          setCachedFriends({ ownerId: uid, rows: [] });
+          return;
+        }
+        const parsed = JSON.parse(raw) as {
+          id: string;
+          sync_id?: string;
+          nickname?: string;
+          username?: string;
+          remark?: string | null;
+          avatar_url?: string | null;
+          is_starred?: boolean;
+        }[];
+        if (Array.isArray(parsed)) {
+          setCachedFriends({
+            ownerId: uid,
+            rows: parsed.map((p) => ({
+              id: p.id,
+              syncId: p.sync_id || '',
+              nickname: p.nickname || '',
+              username: p.username || '',
+              remark: p.remark ?? null,
+              avatarUrl: p.avatar_url ?? null,
+              isStarred: Boolean(p.is_starred),
+            })),
+          });
+        }
+      })
+      .catch(() => {
+        if (active) setCachedFriends({ ownerId: uid, rows: [] });
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.id]);
+
+  const activeCachedRows = user?.id && cachedFriends?.ownerId === user.id ? cachedFriends.rows : null;
+
+  // 实时好友列表更新时，顺带写回本地快照（包含 is_starred），保证断网冷启动也能完整展示
+  useEffect(() => {
+    const uid = user?.id;
+    if (!uid || !friendsRaw) return;
+    AsyncStorage.setItem(
+      `@friends_list_${uid}`,
+      JSON.stringify(
+        friendsRaw.map((f) => ({
+          id: String(f.id),
+          sync_id: f.syncId,
+          nickname: f.nickname,
+          username: f.username,
+          remark: f.remark ?? null,
+          avatar_url: f.avatarUrl ?? null,
+          is_starred: Boolean(f.isStarred),
+        })),
+      ),
+    ).catch(() => {});
+  }, [user?.id, friendsRaw]);
+
+  // 本地优先：有磁盘缓存时离线也能 0 骨架屏秒开联系人列表
+  const loading = Boolean(user) && friendsRaw === undefined && activeCachedRows === null;
+  const friends = useMemo(() => {
+    const source: CachedFriendRow[] = friendsRaw
+      ? friendsRaw.map((f) => ({
+          id: String(f.id),
+          syncId: f.syncId,
+          nickname: f.nickname,
+          username: f.username,
+          remark: f.remark,
+          avatarUrl: f.avatarUrl,
+          isStarred: f.isStarred,
+        }))
+      : (activeCachedRows ?? []);
+    return source
+      .map((f) => {
+        const ov = pendingMeta[f.id];
+        if (!ov) return f;
+        return {
+          ...f,
+          ...(ov.remark !== undefined ? { remark: ov.remark } : {}),
+          ...(ov.isStarred !== undefined ? { isStarred: ov.isStarred } : {}),
+        };
+      })
+      .sort((a, b) => Number(Boolean(b.isStarred)) - Number(Boolean(a.isStarred)));
+  }, [friendsRaw, activeCachedRows, pendingMeta]);
+  const requests = useMemo(() => requestsRaw ?? [], [requestsRaw]);
+  const busyReqIdsRef = useRef<Set<string>>(new Set());
 
   const handleAcceptRequest = useCallback(
-    async (request: FriendRequestWithProfile) => {
-      if (!user || !request || request.receiver_id !== user.id) return;
-      if (!request.sender_id || request.sender_id === user.id) return;
-
+    async (requestId: Id<'friendRequests'>) => {
+      if (!user) return;
+      const key = String(requestId);
+      if (busyReqIdsRef.current.has(key)) return;
+      if (!convexClient?.connectionState().isWebSocketConnected) {
+        Alert.alert('当前处于离线状态', '处理好友请求需要联网，请恢复网络后重试。');
+        return;
+      }
+      busyReqIdsRef.current.add(key);
+      let timer: ReturnType<typeof setTimeout> | null = null;
       try {
         haptic.success();
-        await supabase!
-          .from('friend_requests')
-          .update({ status: 'accepted' })
-          .eq('id', request.id!)
-          .eq('receiver_id', user.id);
-        await supabase!
-          .from('friends')
-          .insert({ user_id: user.id, friend_id: request.sender_id })
-          .select('id');
-        refresh();
+        await Promise.race([
+          respondRequest({ requestId, accept: true }),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('ACCEPT_REQ_TIMEOUT')), 8000);
+          }),
+        ]);
       } catch {
-        Alert.alert('操作失败', '同意好友请求失败，请稍后重试。');
+        Alert.alert('操作失败', '同意好友请求失败，请检查网络后重试。');
+      } finally {
+        if (timer) clearTimeout(timer);
+        busyReqIdsRef.current.delete(key);
       }
     },
-    [user, refresh],
+    [user, respondRequest],
   );
 
   const handleRejectRequest = useCallback(
-    async (request: FriendRequestWithProfile) => {
-      if (!user || !request || request.receiver_id !== user.id) return;
-
-      haptic.light();
-      await supabase!
-        .from('friend_requests')
-        .delete()
-        .eq('id', request.id!)
-        .eq('receiver_id', user.id);
-      refresh();
+    async (requestId: Id<'friendRequests'>) => {
+      if (!user) return;
+      const key = String(requestId);
+      if (busyReqIdsRef.current.has(key)) return;
+      if (!convexClient?.connectionState().isWebSocketConnected) {
+        Alert.alert('当前处于离线状态', '处理好友请求需要联网，请恢复网络后重试。');
+        return;
+      }
+      busyReqIdsRef.current.add(key);
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        haptic.light();
+        await Promise.race([
+          respondRequest({ requestId, accept: false }),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('REJECT_REQ_TIMEOUT')), 8000);
+          }),
+        ]);
+      } catch {
+        Alert.alert('操作失败', '拒绝好友请求失败，请检查网络后重试。');
+      } finally {
+        if (timer) clearTimeout(timer);
+        busyReqIdsRef.current.delete(key);
+      }
     },
-    [user, refresh],
+    [user, respondRequest],
   );
 
-  const openContactProfile = (item: FriendProfile) => {
+  const openContactProfile = (item: (typeof friends)[number]) => {
     haptic.light();
-    const rel: (FriendProfile & Pick<FriendRelation, 'remark'>) | undefined = friends.find(
-      (f) => f.id === item.id,
-    );
     router.push({
       pathname: '/contact_profile',
       params: {
         id: item.id,
-        sync_id: item.sync_id,
+        sync_id: item.syncId,
         nickname: item.nickname,
         username: item.username,
-        remark: rel?.remark || '',
+        remark: item.remark || '',
       },
     });
   };
@@ -128,20 +255,16 @@ export default function ChatContactsScreen() {
               </Text>
               <View style={styles.requestList}>
                 {requests.map((req) => {
-                  const displayName =
-                    req.sender_profile?.nickname || req.sender_profile?.username || '未知用户';
+                  const displayName = req.fromNickname || req.fromSyncId || '未知用户';
                   return (
                     <View
                       key={req.id}
                       style={[styles.requestRow, { borderBottomColor: palette.divider }]}
                     >
                       <ChatAvatar
-                        seed={req.sender_id || req.id || displayName}
+                        seed={req.fromUserId || req.id || displayName}
                         name={displayName}
-                        avatarUrl={
-                          (req.sender_profile as { avatar_url?: string | null } | undefined)
-                            ?.avatar_url ?? null
-                        }
+                        avatarUrl={req.fromAvatarUrl ?? null}
                         size={48}
                         radius={14}
                         dark={isDark}
@@ -157,7 +280,7 @@ export default function ChatContactsScreen() {
                           numberOfLines={1}
                           style={[chatType.rowSubtitle, font('400'), { color: palette.secondaryText }]}
                         >
-                          请求添加你为好友
+                          {req.message || '请求添加你为好友'}
                         </Text>
                       </View>
                       <View style={styles.requestActions}>
@@ -167,7 +290,7 @@ export default function ChatContactsScreen() {
                             { backgroundColor: palette.bubbleOutBg },
                             pressed && styles.pressed,
                           ]}
-                          onPress={() => handleAcceptRequest(req)}
+                          onPress={() => handleAcceptRequest(req.id)}
                           accessibilityRole="button"
                           accessibilityLabel={`接受 ${displayName}`}
                         >
@@ -175,7 +298,7 @@ export default function ChatContactsScreen() {
                         </Pressable>
                         <Pressable
                           style={({ pressed }) => [styles.rejectBtn, pressed && styles.pressed]}
-                          onPress={() => handleRejectRequest(req)}
+                          onPress={() => handleRejectRequest(req.id)}
                           accessibilityRole="button"
                           accessibilityLabel={`拒绝 ${displayName}`}
                         >
@@ -205,8 +328,7 @@ export default function ChatContactsScreen() {
             ) : (
               <View>
                 {friends.map((item, idx) => {
-                  if (!item) return null;
-                  const displayName = getDisplayName(item) || '好友';
+                  const displayName = item.remark || item.nickname || item.username || '好友';
                   return (
                     <Pressable
                       key={item.id}
@@ -219,7 +341,7 @@ export default function ChatContactsScreen() {
                         <ChatAvatar
                           seed={item.id}
                           name={displayName}
-                          avatarUrl={(item as { avatar_url?: string | null }).avatar_url ?? null}
+                          avatarUrl={item.avatarUrl ?? null}
                           size={48}
                           radius={14}
                           dark={isDark}

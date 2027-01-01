@@ -1,0 +1,83 @@
+export interface InAppNotificationPayload {
+  id: string;
+  type: 'chat' | 'friend_request' | 'cinema' | 'health' | 'system';
+  title: string;
+  body: string;
+  targetId?: string;
+  targetName?: string;
+  roomId?: string;
+  /** 接收该消息的本机账号 ID（多账号场景下用于标注与点击自动切号） */
+  recipientId?: string;
+  /** 接收该消息的本机账号显示名（用于弹窗显式标注） */
+  recipientName?: string;
+  createdAt: number;
+}
+
+export type InAppNotificationInput = Omit<InAppNotificationPayload, 'id' | 'createdAt'>;
+
+type BannerListener = (event: { kind: 'show'; item: InAppNotificationPayload } | { kind: 'dismiss'; targetId?: string }) => void;
+
+const listeners = new Set<BannerListener>();
+const recentDedup = new Map<string, number>();
+const DEDUP_WINDOW_MS = 3500;
+
+function normalizeDedupBody(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === '[语音消息]' || trimmed === '[语音]') return '[voice]';
+  if (trimmed === '[邀请同步观影]' || trimmed.includes('邀请你一起看')) return '[cinema_invite]';
+  if (trimmed.includes('成为你的健康搭子') || trimmed.includes('已成为健康搭子')) return '[partner_accepted]';
+  return trimmed;
+}
+
+function isDuplicate(input: InAppNotificationInput): boolean {
+  const now = Date.now();
+  // 清理过期去重键
+  for (const [k, ts] of recentDedup.entries()) {
+    if (now - ts > DEDUP_WINDOW_MS) recentDedup.delete(k);
+  }
+  const normalizedBody = normalizeDedupBody(input.body || '');
+  const key = `${input.recipientId ?? ''}:${input.targetId ?? ''}:${normalizedBody}`;
+  const prev = recentDedup.get(key);
+  if (prev !== undefined && now - prev <= DEDUP_WINDOW_MS) {
+    return true;
+  }
+  recentDedup.set(key, now);
+  return false;
+}
+
+/**
+ * 在软件前台顶部弹出应用内 Liquid Glass 通知横幅（自动对 Agora 实时通道与远程推送做 3.5s 去重）
+ */
+export function showInAppNotification(input: InAppNotificationInput): void {
+  if (!input.title && !input.body) return;
+  if (isDuplicate(input)) return;
+
+  const item: InAppNotificationPayload = {
+    ...input,
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    createdAt: Date.now(),
+  };
+  for (const fn of listeners) {
+    try {
+      fn({ kind: 'show', item });
+    } catch {}
+  }
+}
+
+/**
+ * 主动收起当前展示的应用内通知（传入 targetId 时仅收起对应会话的横幅）
+ */
+export function dismissInAppNotification(targetId?: string): void {
+  for (const fn of listeners) {
+    try {
+      fn({ kind: 'dismiss', targetId });
+    } catch {}
+  }
+}
+
+export function subscribeInAppNotifications(listener: BannerListener): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}

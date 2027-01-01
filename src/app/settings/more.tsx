@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { Platform, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from '../../context/ThemeContext';
+import { useAuth } from '../../hooks/useAuth';
 import { useAppSettings } from '../../hooks/useAppSettings';
+import { enqueueOutboxOp } from '../../services/offlineOutbox';
 import { LANGUAGES, labelOf } from '../../constants/settings';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
@@ -16,6 +18,7 @@ export default function MoreSettingsScreen() {
   const { isDark } = useAppTheme();
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
+  const { user } = useAuth()!;
   const { settings, updateSetting, resetSettings } = useAppSettings();
   const [langModalVisible, setLangModalVisible] = useState(false);
 
@@ -33,6 +36,12 @@ export default function MoreSettingsScreen() {
           style: 'destructive',
           onPress: () => {
             resetSettings();
+            if (user?.id) {
+              enqueueOutboxOp(user.id, {
+                kind: 'profile.update',
+                payload: { allowFriendRequest: true, allowSearch: true },
+              });
+            }
             haptic.success();
           },
         },

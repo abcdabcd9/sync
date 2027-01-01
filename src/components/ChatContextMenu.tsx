@@ -20,13 +20,14 @@ import { chatColors } from './chat/chatDesign';
 
 export type ChatActionMessage = LocalChatMessage & {
   layout: { pageX: number; pageY: number; width: number; height: number };
+  openedAt?: number;
 };
 
 interface ChatContextMenuProps {
   actionMessage: ChatActionMessage | null;
   onClose: () => void;
   onCopy: (text: string | null | undefined) => void;
-  onSave: (url: string | null | undefined) => void;
+  onSave: (url: string | null | undefined, msg?: ChatActionMessage | null) => void;
   onFavorite: () => void;
   onDelete: (id: string) => void;
   onRecall: (id: string) => void;
@@ -53,15 +54,24 @@ export default function ChatContextMenu({
   const { width: winWidth, height: winHeight } = useWindowDimensions();
 
   const [renderedMsg, setRenderedMsg] = useState<ChatActionMessage | null>(null);
-  const [openedAt, setOpenedAt] = useState<number>(0);
   const [scaleAnim] = useState(() => new Animated.Value(0.92));
   const [opacityAnim] = useState(() => new Animated.Value(0));
+  const afterCloseRef = React.useRef<(() => void) | null>(null);
+  const dismissTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isFloatingHiddenRef = React.useRef(false);
 
   useEffect(() => {
-    if (!actionMessage) return;
+    if (!actionMessage) {
+      if (isFloatingHiddenRef.current) {
+        isFloatingHiddenRef.current = false;
+        DeviceEventEmitter.emit('hideFloatingPlayer', false);
+      }
+      queueMicrotask(() => setRenderedMsg(null));
+      return;
+    }
     const timer = setTimeout(() => {
       setRenderedMsg(actionMessage);
-      setOpenedAt(Date.now());
+      isFloatingHiddenRef.current = true;
       DeviceEventEmitter.emit('hideFloatingPlayer', true);
       Animated.parallel([
         Animated.timing(scaleAnim, {
@@ -80,14 +90,41 @@ export default function ChatContextMenu({
     return () => clearTimeout(timer);
   }, [actionMessage, scaleAnim, opacityAnim]);
 
-  const handleClose = () => {
+  useEffect(() => {
+    return () => {
+      if (dismissTimerRef.current) {
+        clearTimeout(dismissTimerRef.current);
+        dismissTimerRef.current = null;
+      }
+      if (isFloatingHiddenRef.current) {
+        isFloatingHiddenRef.current = false;
+        DeviceEventEmitter.emit('hideFloatingPlayer', false);
+      }
+    };
+  }, []);
+
+  const handleClose = (afterDismiss?: () => void) => {
+    afterCloseRef.current = afterDismiss ?? null;
     Animated.parallel([
       Animated.timing(scaleAnim, { toValue: 0.92, duration: 100, useNativeDriver: true }),
       Animated.timing(opacityAnim, { toValue: 0, duration: 100, useNativeDriver: true }),
     ]).start(() => {
       setRenderedMsg(null);
-      DeviceEventEmitter.emit('hideFloatingPlayer', false);
+      if (isFloatingHiddenRef.current) {
+        isFloatingHiddenRef.current = false;
+        DeviceEventEmitter.emit('hideFloatingPlayer', false);
+      }
       onClose();
+      const cb = afterCloseRef.current;
+      afterCloseRef.current = null;
+      if (cb) {
+        if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current);
+        // iOS 上等待当前原生 Modal 彻底释放后再弹第二个确认弹窗或系统相册弹窗，杜绝静默吞窗
+        dismissTimerRef.current = setTimeout(() => {
+          dismissTimerRef.current = null;
+          cb();
+        }, Platform.OS === 'ios' ? 80 : 16);
+      }
     });
   };
 
@@ -95,14 +132,19 @@ export default function ChatContextMenu({
   if (!target) return null;
 
   const { pageX, pageY, width, height } = target.layout;
-  const isMedia = target.type === 'image' || target.type === 'video';
+  const openedAt = target.openedAt ?? 0;
+  const isSaveable = target.type === 'image' || target.type === 'video';
+  const isCopyable = target.type === 'text' && Boolean(target.text && target.text.trim());
   const isRecallable =
     target.isMe &&
     target.type !== 'action' &&
+    target.status !== 'failed' &&
+    target.status !== 'error' &&
+    target.status !== 'sending' &&
     openedAt > 0 &&
-    openedAt - target.timestamp <= 3 * 60 * 1000;
+    openedAt - target.timestamp <= 2 * 60 * 1000;
 
-  const itemCount = isRecallable ? 4 : 3;
+  const itemCount = (isCopyable ? 1 : 0) + (isSaveable ? 1 : 0) + 1 + (isRecallable ? 1 : 0) + 1;
   const menuWidth = 192;
   const menuHeight = itemCount * 48 + 10;
 
@@ -117,8 +159,8 @@ export default function ChatContextMenu({
   if (left + menuWidth > winWidth - 16) left = winWidth - menuWidth - 16;
 
   return (
-    <Modal visible transparent animationType="none" onRequestClose={handleClose}>
-      <Pressable style={StyleSheet.absoluteFill} onPress={handleClose}>
+    <Modal visible transparent animationType="none" onRequestClose={() => handleClose()}>
+      <Pressable style={StyleSheet.absoluteFill} onPress={() => handleClose()}>
         <Animated.View
           style={[
             styles.anchor,
@@ -132,7 +174,7 @@ export default function ChatContextMenu({
           ]}
         >
           <GlassSurface dark={isDark} radius={20} style={styles.card}>
-            {!isMedia ? (
+            {isCopyable ? (
               <Pressable
                 style={({ pressed }) => [
                   styles.row,
@@ -140,8 +182,8 @@ export default function ChatContextMenu({
                   pressed && styles.pressed,
                 ]}
                 onPress={() => {
-                  onCopy(target.text);
-                  handleClose();
+                  const text = target.text;
+                  handleClose(() => onCopy(text));
                 }}
                 accessibilityRole="button"
                 accessibilityLabel="复制"
@@ -151,7 +193,7 @@ export default function ChatContextMenu({
                 </Text>
                 <SemanticIcon name="copy" size={18} color={palette.primaryText} />
               </Pressable>
-            ) : (
+            ) : isSaveable ? (
               <Pressable
                 style={({ pressed }) => [
                   styles.row,
@@ -159,8 +201,9 @@ export default function ChatContextMenu({
                   pressed && styles.pressed,
                 ]}
                 onPress={() => {
-                  onSave(target.mediaUrl);
-                  handleClose();
+                  const url = target.mediaUrl;
+                  const snap = target;
+                  handleClose(() => onSave(url, snap));
                 }}
                 accessibilityRole="button"
                 accessibilityLabel="保存"
@@ -170,7 +213,7 @@ export default function ChatContextMenu({
                 </Text>
                 <SemanticIcon name="download" size={18} color={palette.primaryText} />
               </Pressable>
-            )}
+            ) : null}
 
             <Pressable
               style={({ pressed }) => [
@@ -199,8 +242,8 @@ export default function ChatContextMenu({
                   pressed && styles.pressed,
                 ]}
                 onPress={() => {
-                  onRecall(target.id);
-                  handleClose();
+                  const id = target.id;
+                  handleClose(() => onRecall(id));
                 }}
                 accessibilityRole="button"
                 accessibilityLabel="撤回"
@@ -215,8 +258,8 @@ export default function ChatContextMenu({
             <Pressable
               style={({ pressed }) => [styles.rowLast, pressed && styles.pressed]}
               onPress={() => {
-                onDelete(target.id);
-                handleClose();
+                const id = target.id;
+                handleClose(() => onDelete(id));
               }}
               accessibilityRole="button"
               accessibilityLabel="删除"

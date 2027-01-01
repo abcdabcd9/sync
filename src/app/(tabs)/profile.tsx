@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { File, Paths } from 'expo-file-system';
 import { useFocusEffect, useRouter } from 'expo-router';
+import { useQuery } from 'convex/react';
+import { pickSingleSystemPhoto, saveNormalizedProfileImage } from '../../utils/profileImage';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
@@ -12,7 +13,10 @@ import { useHealthData } from '../../hooks/useHealthData';
 import { useChatFavorites } from '../../hooks/chat/useChatFavorites';
 import { useWatchHistory } from '../../hooks/browser/useWatchHistory';
 import { haptic } from '../../constants/haptics';
-import { supabase } from '../../services/supabase';
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
+import { convexClient } from '../../services/convex';
+import { enqueueOutboxOp, useOutboxProfileOverlay } from '../../services/offlineOutbox';
 import ProfileMainView from '../../components/profile/ProfileMainView';
 import ChatMediaPickerSheet, { type PickedMediaAsset } from '../../components/chat/ChatMediaPickerSheet';
 import ActionSheetModal from '../../components/ui/ActionSheetModal';
@@ -29,13 +33,47 @@ export default function ProfileScreen() {
   const { user } = useAuth()!;
   const { ownerKey } = useOwnerKey();
 
-  const { profile, loading: loadingProfile, refresh } = useProfileCache(user);
+  const { profile, loading: loadingProfile, refresh, updateLocalProfile } = useProfileCache(user);
+  const liveMe = useQuery(api.users.getMe, user ? {} : 'skip');
+  const liveFriends = useQuery(api.friends.listFriends, user ? {} : 'skip');
+  const profileOverlay = useOutboxProfileOverlay(user?.id);
   const health = useHealthData();
   const { count: favoritesCount } = useChatFavorites(user);
   const { watchList } = useWatchHistory(user?.id);
 
-  const [localAvatarUri, setLocalAvatarUri] = useState<string | null>(null);
-  const [localCoverUri, setLocalCoverUri] = useState<string | null>(null);
+  const userId = user?.id ?? null;
+  const activeUserIdRef = useRef<string | null>(userId);
+  useEffect(() => {
+    activeUserIdRef.current = userId;
+    lastCloudRefreshAtRef.current = 0;
+  }, [userId]);
+
+  const [localMediaState, setLocalMediaState] = useState<{
+    owner: string | null;
+    avatarUri: string | null;
+    coverUri: string | null;
+  }>({ owner: userId, avatarUri: null, coverUri: null });
+  const localAvatarUri = localMediaState.owner === userId ? localMediaState.avatarUri : null;
+  const localCoverUri = localMediaState.owner === userId ? localMediaState.coverUri : null;
+  const setLocalAvatarUri = useCallback(
+    (uri: string | null) =>
+      setLocalMediaState((prev) => ({
+        owner: userId,
+        avatarUri: uri,
+        coverUri: prev.owner === userId ? prev.coverUri : null,
+      })),
+    [userId],
+  );
+  const setLocalCoverUri = useCallback(
+    (uri: string | null) =>
+      setLocalMediaState((prev) => ({
+        owner: userId,
+        avatarUri: prev.owner === userId ? prev.avatarUri : null,
+        coverUri: uri,
+      })),
+    [userId],
+  );
+
   const [coverSheetOpen, setCoverSheetOpen] = useState(false);
   const [coverPickerOpen, setCoverPickerOpen] = useState(false);
   const [friendsCountState, setFriendsCountState] = useState<{
@@ -43,13 +81,15 @@ export default function ProfileScreen() {
     count: number;
   }>({ ownerKey, count: 0 });
 
-  const [partnerInfo, setPartnerInfo] = useState<{
-    ownerKey: string;
-    partnerId: string;
-    name: string;
-  } | null>(null);
-
-  const partnerId = health?.partnerId ?? profile?.bound_partner_id ?? null;
+  const partnerId =
+    liveMe !== undefined
+      ? (liveMe?.partnerId ?? null)
+      : (health?.partnerId ?? profile?.bound_partner_id ?? null);
+  const partnerProfiles = useQuery(
+    api.users.getProfilesByIds,
+    user && partnerId ? { ids: [partnerId as Id<'users'>] } : 'skip',
+  );
+  const livePartner = partnerProfiles?.[0] ?? null;
 
   const refreshFriendsCount = useCallback(async () => {
     const uid = user?.id;
@@ -57,6 +97,7 @@ export default function ProfileScreen() {
     if (!uid) return;
     try {
       const raw = await AsyncStorage.getItem(`@friends_list_${uid}`);
+      if (activeUserIdRef.current !== uid) return;
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
@@ -67,19 +108,40 @@ export default function ProfileScreen() {
       // 本地缓存缺失时继续走轻量云端 count
     }
     try {
-      const { count } = await supabase!
-        .from('friends')
-        .select('*', { count: 'exact', head: true })
-        .eq('user_id', uid);
-      if (typeof count === 'number') {
-        setFriendsCountState({ ownerKey: ownerSnapshot, count });
+      if (convexClient && convexClient.connectionState().isWebSocketConnected) {
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        try {
+          const list = await Promise.race([
+            convexClient.query(api.friends.listFriends, {}),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error('FRIENDS_COUNT_TIMEOUT')), 6000);
+            }),
+          ]);
+          if (activeUserIdRef.current !== uid) return;
+          setFriendsCountState({ ownerKey: ownerSnapshot, count: list.length });
+          AsyncStorage.setItem(
+            `@friends_list_${uid}`,
+            JSON.stringify(
+              list.map((f) => ({
+                id: f.id,
+                sync_id: f.syncId,
+                nickname: f.nickname,
+                username: f.username,
+                avatar_url: f.avatarUrl,
+                remark: f.remark,
+                is_starred: Boolean(f.isStarred),
+              })),
+            ),
+          ).catch(() => {});
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
       }
     } catch {
       // 离线保留缓存计数
     }
   }, [user?.id, ownerKey]);
 
-  const userId = user?.id ?? null;
   const lastCloudRefreshAtRef = useRef(0);
 
   useFocusEffect(
@@ -98,12 +160,12 @@ export default function ProfileScreen() {
         if (userId) {
           AsyncStorage.getItem(`@profile_avatar_${userId}`)
             .then((uri) => {
-              if (!cancelled) setLocalAvatarUri(uri || null);
+              if (!cancelled && activeUserIdRef.current === userId) setLocalAvatarUri(uri || null);
             })
             .catch(() => {});
           AsyncStorage.getItem(`@profile_cover_${userId}`)
             .then((uri) => {
-              if (!cancelled) setLocalCoverUri(uri || null);
+              if (!cancelled && activeUserIdRef.current === userId) setLocalCoverUri(uri || null);
             })
             .catch(() => {});
         } else {
@@ -115,47 +177,28 @@ export default function ProfileScreen() {
         cancelled = true;
         cancelAnimationFrame(frame);
       };
-    }, [refresh, refreshFriendsCount, userId]),
+    }, [refresh, refreshFriendsCount, userId, setLocalAvatarUri, setLocalCoverUri]),
   );
 
-  useEffect(() => {
-    if (!user?.id || !partnerId) return undefined;
-    let cancelled = false;
-    (async () => {
-      try {
-        const { data } = await supabase!
-          .from('profiles')
-          .select('nickname, username')
-          .eq('id', partnerId)
-          .maybeSingle();
-        if (cancelled) return;
-        const resolved = (data?.nickname || data?.username || '').trim();
-        if (resolved) {
-          setPartnerInfo({ ownerKey, partnerId, name: resolved });
-        }
-      } catch {
-        // 离线保留缓存名称，静默降级
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [user?.id, partnerId, ownerKey]);
-
   const resolvedPartnerName =
-    partnerInfo && partnerInfo.ownerKey === ownerKey && partnerInfo.partnerId === partnerId
-      ? partnerInfo.name
-      : profile?.bound_partner_nickname || null;
+    (livePartner?.nickname || livePartner?.username || '').trim() ||
+    profile?.bound_partner_nickname ||
+    null;
+  const resolvedPartnerAvatarUrl = livePartner?.avatarUrl ?? null;
 
-  const friendsCount = friendsCountState.ownerKey === ownerKey ? friendsCountState.count : 0;
+  const friendsCount = Array.isArray(liveFriends)
+    ? liveFriends.length
+    : friendsCountState.ownerKey === ownerKey
+      ? friendsCountState.count
+      : 0;
 
   const isSignedIn = Boolean(user);
-  const nickname = isSignedIn ? profile?.nickname || '我的昵称' : '本地账户';
+  const nickname = isSignedIn ? liveMe?.nickname || profile?.nickname || '我的昵称' : '本地账户';
   const syncIdText = isSignedIn
-    ? `Sync ID: ${profile?.sync_id || '加载中...'}`
+    ? `Sync ID: ${liveMe?.syncId || profile?.sync_id || '加载中...'}`
     : '点击连接云端账号';
   const bioText = isSignedIn
-    ? health?.motto || '记录生活中的每一个瞬间。'
+    ? liveMe?.bio?.trim() || health?.motto || profile?.motto || '记录生活中的每一个瞬间。'
     : '登录后同步健康打卡、影院与聊天记录。';
 
   const partnerBound = Boolean(isSignedIn && partnerId);
@@ -170,25 +213,33 @@ export default function ProfileScreen() {
     setCoverPickerOpen(true);
   }, [userId]);
 
-  const handleCoverAssetsPicked = useCallback(async (assets: PickedMediaAsset[]) => {
-    const picked = assets[0];
-    if (!picked?.uri || !userId) return;
+  const applyCoverSourceUri = useCallback(async (sourceUri: string) => {
+    if (!sourceUri || !userId) return;
     try {
-      let savedUri = picked.uri;
-      try {
-        const dest = new File(Paths.document, `profile_cover_${userId}_${Date.now()}.jpg`);
-        new File(savedUri).copy(dest);
-        savedUri = dest.uri;
-      } catch {
-        // 沙盒拷贝失败时回退原 URI
-      }
+      const savedUri = await saveNormalizedProfileImage(sourceUri, 'profile_cover', userId, 1920);
       setLocalCoverUri(savedUri);
       await AsyncStorage.setItem(`@profile_cover_${userId}`, savedUri);
+      enqueueOutboxOp(userId, {
+        kind: 'profile.update',
+        payload: { coverLocalUri: savedUri },
+      });
       haptic.success();
     } catch {
       Alert.alert('更换失败', '请稍后重试选择图片。');
     }
-  }, [userId]);
+  }, [userId, setLocalCoverUri]);
+
+  const handleCoverAssetsPicked = useCallback(async (assets: PickedMediaAsset[]) => {
+    const picked = assets[0];
+    if (!picked?.uri) return;
+    await applyCoverSourceUri(picked.uri);
+  }, [applyCoverSourceUri]);
+
+  const handlePickCoverSystem = useCallback(async () => {
+    if (!userId) return;
+    const uri = await pickSingleSystemPhoto({ quality: 0.85 });
+    if (uri) await applyCoverSourceUri(uri);
+  }, [userId, applyCoverSourceUri]);
 
   const handleEditCover = () => {
     haptic.light();
@@ -210,22 +261,34 @@ export default function ProfileScreen() {
     router.push('/settings');
   };
 
+  const resolvedAvatarUrl = isSignedIn
+    ? profileOverlay?.avatarLocalUri || liveMe?.avatarUrl || localAvatarUri || profile?.avatar_url || null
+    : null;
+  const resolvedCoverUrl = isSignedIn
+    ? profileOverlay?.clearCover
+      ? null
+      : profileOverlay?.coverLocalUri || liveMe?.coverUrl || localCoverUri || profile?.cover_url || null
+    : null;
+  const effectiveNickname = profileOverlay?.nickname ?? nickname;
+  const effectiveBioText = profileOverlay?.bio ?? bioText;
+
   return (
     <>
       <ProfileMainView
         dark={isDark}
         isSignedIn={isSignedIn}
         loadingProfile={loadingProfile}
-        avatarUrl={isSignedIn ? (localAvatarUri || profile?.avatar_url || null) : null}
-        coverUrl={isSignedIn ? localCoverUri : null}
-        nickname={nickname}
+        avatarUrl={resolvedAvatarUrl}
+        coverUrl={resolvedCoverUrl}
+        nickname={effectiveNickname}
         syncIdText={syncIdText}
-        bioText={bioText}
+        bioText={effectiveBioText}
         friendsCount={isSignedIn ? friendsCount : 0}
         watchHistoryCount={watchList.length}
         favoritesCount={isSignedIn ? favoritesCount : 0}
         partnerBound={partnerBound}
         partnerName={resolvedPartnerName}
+        partnerAvatarUrl={partnerBound ? resolvedPartnerAvatarUrl : null}
         partnerSubtitle={partnerSubtitle}
         onEditProfile={handleEditProfile}
         onEditCover={handleEditCover}
@@ -274,7 +337,14 @@ export default function ProfileScreen() {
               handlePickCoverImage();
             },
           },
-          ...(localCoverUri
+          {
+            label: '使用系统相册选择',
+            onPress: () => {
+              setCoverSheetOpen(false);
+              void handlePickCoverSystem();
+            },
+          },
+          ...(resolvedCoverUrl
             ? [
                 {
                   label: '恢复默认风景封面',
@@ -284,6 +354,11 @@ export default function ProfileScreen() {
                     if (userId) {
                       setLocalCoverUri(null);
                       AsyncStorage.removeItem(`@profile_cover_${userId}`).catch(() => {});
+                      updateLocalProfile({ id: userId, cover_url: null });
+                      enqueueOutboxOp(userId, {
+                        kind: 'profile.update',
+                        payload: { clearCover: true },
+                      });
                       haptic.light();
                     }
                   },
@@ -293,7 +368,7 @@ export default function ProfileScreen() {
         ]}
       />
 
-      {/* 自制相册选择器：更换个人主页背景 */}
+      {/* 自制相册选择器：更换个人主页背景（附系统相册兜底，兼容全版本 iOS / iPad） */}
       <ChatMediaPickerSheet
         visible={coverPickerOpen}
         onClose={() => setCoverPickerOpen(false)}
@@ -301,6 +376,9 @@ export default function ProfileScreen() {
         maxSelection={1}
         title="选择背景图片"
         confirmLabel="使用"
+        onFallbackSystemPicker={() => {
+          void handlePickCoverSystem();
+        }}
         onSendAssets={(assets) => {
           void handleCoverAssetsPicked(assets);
         }}

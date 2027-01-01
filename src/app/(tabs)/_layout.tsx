@@ -143,14 +143,25 @@ export default function TabsLayout() {
 
   const handleScrollEndDrag = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-      // Android/Web 在零惯性轻放手时可能不触发 momentumScrollEnd，兜底同步当前页
+      const offsetX = e.nativeEvent.contentOffset.x;
       const vx = e.nativeEvent.velocity?.x ?? 0;
+      if (Platform.OS === 'ios') {
+        // 边界轻拉或已对齐页边界且速度为 0 时 iOS 不会触发 momentumScrollEnd，必须复位滑动标记
+        if (winWidth > 0 && Math.abs(vx) < 0.05) {
+          const nearestX = Math.round(offsetX / winWidth) * winWidth;
+          if (Math.abs(offsetX - nearestX) < 2) {
+            isUserSwipingRef.current = false;
+            commitPageIndex(offsetX);
+          }
+        }
+        return;
+      }
       if (Math.abs(vx) < 0.05) {
         isUserSwipingRef.current = false;
-        commitPageIndex(e.nativeEvent.contentOffset.x);
+        commitPageIndex(offsetX);
       }
     },
-    [commitPageIndex],
+    [commitPageIndex, winWidth],
   );
 
   const handleNavigateToTab = useCallback(
@@ -239,9 +250,22 @@ export default function TabsLayout() {
             onScrollBeginDrag={handleScrollBeginDrag}
             onScrollEndDrag={handleScrollEndDrag}
             onMomentumScrollEnd={handleMomentumScrollEnd}
-            contentOffset={
-              Platform.OS === 'ios' ? { x: activePrimaryIdx * winWidth, y: 0 } : undefined
-            }
+            onContentSizeChange={() => {
+              if (!isUserSwipingRef.current && winWidth > 0) {
+                pagerRef.current?.scrollTo({
+                  x: activePrimaryIdx * winWidth,
+                  animated: false,
+                });
+              }
+            }}
+            onLayout={() => {
+              if (!isUserSwipingRef.current && winWidth > 0) {
+                pagerRef.current?.scrollTo({
+                  x: activePrimaryIdx * winWidth,
+                  animated: false,
+                });
+              }
+            }}
             style={styles.pager}
             contentContainerStyle={styles.pagerContent}
           >

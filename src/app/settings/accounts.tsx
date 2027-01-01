@@ -1,17 +1,30 @@
 import type { KnownAccount } from '../../hooks/useAccountSwitcher';
-import React, { useState } from 'react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { Platform, ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { useAccountSwitcher } from '../../hooks/useAccountSwitcher';
+import { convexDeploymentUrl } from '../../services/convex';
+import { clearRemotePushBoundForUser } from '../../hooks/usePushNotifications';
+import {
+  hasAccountSession,
+  revokeAndRemoveAccountSession,
+  subscribeAccountVault,
+} from '../../services/accountSessionVault';
+import {
+  getSecondaryUnreadSnapshot,
+  pauseSecondaryWatcher,
+  subscribeSecondaryUnread,
+} from '../../services/multiAccountWatcher';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
+import ChatAvatar from '../../components/chat/ChatAvatar';
 import SemanticIcon from '../../components/ui/SemanticIcon';
 import { SettingsGroupSkeleton } from '../../components/ui/SkeletonPresets';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
-import { getInitialChar, profileColors, profileType } from '../../components/profile/profileDesign';
+import { profileColors, profileType } from '../../components/profile/profileDesign';
 
 function formatLastUsed(ts: number, now: number) {
   if (!ts) return '';
@@ -35,68 +48,116 @@ export default function AccountsSettingsScreen() {
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const router = useRouter();
-  const { user, signOut } = useAuth()!;
+  const { user, switchAccount } = useAuth()!;
   const { accounts, isLoading, forgetAccount } = useAccountSwitcher();
 
+  const secondaryUnread = useSyncExternalStore(
+    subscribeSecondaryUnread,
+    getSecondaryUnreadSnapshot,
+    getSecondaryUnreadSnapshot,
+  );
+
   const [switchingId, setSwitchingId] = useState<string | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
+  const [vaultStatus, setVaultStatus] = useState<Record<string, boolean>>({});
   const [mountedAt] = useState(() => Date.now());
 
-  const handleSwitch = (account: KnownAccount) => {
-    if (switchingId) return;
+  // 实时检查每个本机账号是否拥有有效的免密保险箱会话
+  useEffect(() => {
+    let cancelled = false;
+    const checkAll = async () => {
+      const entries = await Promise.all(
+        accounts.map(async (acc) => [acc.id, await hasAccountSession(acc.id)] as const),
+      );
+      if (cancelled) return;
+      const map: Record<string, boolean> = {};
+      for (const [id, ok] of entries) map[id] = ok;
+      setVaultStatus(map);
+    };
+    void checkAll();
+    const unsub = subscribeAccountVault(() => {
+      void checkAll();
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [accounts]);
+
+  const handleSwitch = async (account: KnownAccount) => {
+    if (switchingId || removingId) return;
     if (account.id === user?.id) {
       haptic.light();
-      Alert.alert('当前账号', '这已经是当前登录的账号了。');
       return;
     }
 
     haptic.medium();
-    Alert.alert(
-      '切换账号',
-      `将退出当前账号，并切换到「${displayNameOf(account)}」。\n\n出于安全考虑，需要重新输入该账号的邮箱与密码。`,
-      [
-        { text: '取消', style: 'cancel' },
-        {
-          text: '继续切换',
-          onPress: async () => {
-            setSwitchingId(account.id);
-            try {
-              const { error } = await signOut();
-              if (error) {
-                haptic.error();
-                Alert.alert(
-                  '切换失败',
-                  `未能安全退出当前账号（${error.code || 'UNKNOWN'}），已取消切换。\n请检查网络或设备安全存储后重试。`,
-                );
-                return;
-              }
-              haptic.success();
-              router.replace('/auth');
-            } catch (e) {
-              console.warn('⚠️ 切换账号失败:', (e as { message?: string } | null)?.message ?? e);
-              haptic.error();
-              Alert.alert('切换失败', '退出当前账号时出错，请稍后重试。');
-            } finally {
-              setSwitchingId(null);
-            }
-          },
-        },
-      ],
-    );
+    setSwitchingId(account.id);
+    try {
+      const res = await switchAccount(account.id);
+      if (res.ok) {
+        haptic.success();
+        if (router.canDismiss()) router.dismissAll();
+        router.replace('/(tabs)');
+        return;
+      }
+
+      if (res.error?.code === 'SESSION_EXPIRED') {
+        haptic.warning();
+        Alert.alert(
+          '需要重新验证',
+          `「${displayNameOf(account)}」的免密登录凭据尚未保存或已过期，请验证一次密码后即可恢复一键免密切换。`,
+          [
+            { text: '取消', style: 'cancel' },
+            {
+              text: '去验证',
+              onPress: () => {
+                router.push({
+                  pathname: '/settings/add-account',
+                  params: {
+                    hintName: displayNameOf(account),
+                    hintEmailMasked: account.emailMasked || '',
+                  },
+                });
+              },
+            },
+          ],
+        );
+        return;
+      }
+
+      haptic.error();
+      Alert.alert('切换失败', res.error?.message || '请检查网络后重试。');
+    } catch {
+      haptic.error();
+      Alert.alert('切换失败', '切换账号时出错，请稍后重试。');
+    } finally {
+      setSwitchingId(null);
+    }
   };
 
   const handleForget = (account: KnownAccount) => {
+    if (switchingId || removingId) return;
     haptic.warning();
     Alert.alert(
       '从本机移除',
-      `将从本机账号列表中移除「${displayNameOf(account)}」。\n\n这不会删除云端账号，你仍可以用邮箱密码重新登录。`,
+      `将从本机移除「${displayNameOf(account)}」并退出该账号在本机的免密会话。\n\n这不会删除云端账号，你仍可以用邮箱密码重新添加。`,
       [
         { text: '取消', style: 'cancel' },
         {
           text: '移除',
           style: 'destructive',
           onPress: async () => {
-            await forgetAccount(account.id);
-            haptic.success();
+            setRemovingId(account.id);
+            try {
+              pauseSecondaryWatcher(account.id);
+              clearRemotePushBoundForUser(account.id);
+              await forgetAccount(account.id);
+              await revokeAndRemoveAccountSession(account.id, convexDeploymentUrl);
+              haptic.success();
+            } finally {
+              setRemovingId(null);
+            }
           },
         },
       ],
@@ -105,38 +166,13 @@ export default function AccountsSettingsScreen() {
 
   const handleAddAccount = () => {
     haptic.light();
-    Alert.alert(
-      '添加账号',
-      '将退出当前账号并前往登录页，登录成功后新账号会自动加入本机列表。',
-      [
-        { text: '取消', style: 'cancel' },
-        {
-          text: '去登录',
-          onPress: async () => {
-            try {
-              const { error } = await signOut();
-              if (error) {
-                Alert.alert(
-                  '操作失败',
-                  `未能安全退出当前账号（${error.code || 'UNKNOWN'}）。\n请检查网络或设备安全存储后重试。`,
-                );
-                return;
-              }
-              router.replace('/auth');
-            } catch (e) {
-              console.warn('⚠️ 前往登录失败:', (e as { message?: string } | null)?.message ?? e);
-              Alert.alert('操作失败', '请稍后重试。');
-            }
-          },
-        },
-      ],
-    );
+    router.push('/settings/add-account');
   };
 
   return (
     <SettingsPage
       title="切换账号"
-      footer="本机最多保留 5 个账号档案，仅保存昵称、ID 与脱敏邮箱，不保存明文邮箱、密码或登录凭证。移除档案不会删除云端账号。"
+      footer="本机最多支持 5 个账号同时保持登录，会话凭据存于系统硬件加密保险箱（Keychain / Keystore），点击即可免密无缝切换；未激活账号收到新消息也会标注接收账号弹出提醒。"
     >
       <GroupTitle style={styles.firstTitle}>本机账号</GroupTitle>
 
@@ -164,7 +200,7 @@ export default function AccountsSettingsScreen() {
                 { color: palette.secondaryText },
               ]}
             >
-              登录过的账号会自动出现在这里，方便下次快速切换。
+              添加多个账号后，可一键免密无缝切换并实时接收所有账号的消息提醒。
             </Text>
           </View>
         </Group>
@@ -175,6 +211,8 @@ export default function AccountsSettingsScreen() {
             const isBusy = switchingId === account.id;
             const isLast = index === accounts.length - 1;
             const lastUsed = formatLastUsed(account.lastUsedAt, mountedAt);
+            const hasSession = isCurrent || Boolean(vaultStatus[account.id]);
+            const unread = isCurrent ? 0 : (secondaryUnread[account.id] ?? 0);
 
             return (
               <View key={account.id} style={styles.rowWrap}>
@@ -189,29 +227,35 @@ export default function AccountsSettingsScreen() {
                 >
                   <Pressable
                     style={({ pressed }) => [styles.rowMain, pressed && styles.pressed]}
-                    onPress={() => handleSwitch(account)}
+                    onPress={() => {
+                      void handleSwitch(account);
+                    }}
+                    disabled={switchingId !== null || removingId !== null}
                     accessibilityRole="button"
                     accessibilityLabel={`切换到 ${displayNameOf(account)}`}
                   >
-                    <View
-                      style={[
-                        styles.avatar,
-                        { backgroundColor: isCurrent ? palette.avatarBg : palette.pageBg },
-                      ]}
-                    >
+                    <View style={styles.avatarWrap}>
                       {isBusy ? (
-                        <ActivityIndicator color={palette.accent} size="small" />
+                        <View style={[styles.avatar, { backgroundColor: palette.pageBg }]}>
+                          <ActivityIndicator color={palette.accent} size="small" />
+                        </View>
                       ) : (
-                        <Text
-                          style={[
-                            styles.avatarText,
-                            font('700'),
-                            { color: isCurrent ? palette.avatarText : palette.primaryText },
-                          ]}
-                        >
-                          {getInitialChar(account.nickname || account.syncId || account.emailMasked, '?')}
-                        </Text>
+                        <ChatAvatar
+                          seed={account.id}
+                          name={displayNameOf(account)}
+                          avatarUrl={account.avatarUrl ?? null}
+                          size={44}
+                          radius={14}
+                          dark={isDark}
+                        />
                       )}
+                      {unread > 0 ? (
+                        <View style={styles.unreadDot}>
+                          <Text style={styles.unreadDotText}>
+                            {unread > 99 ? '99+' : String(unread)}
+                          </Text>
+                        </View>
+                      ) : null}
                     </View>
 
                     <View style={styles.rowBody}>
@@ -228,7 +272,19 @@ export default function AccountsSettingsScreen() {
                               当前
                             </Text>
                           </View>
-                        ) : null}
+                        ) : hasSession ? (
+                          <View style={[styles.badge, { backgroundColor: isDark ? 'rgba(48,209,88,0.16)' : 'rgba(52,199,89,0.14)' }]}>
+                            <Text style={[styles.badgeText, font('600'), { color: isDark ? '#30D158' : '#248A3D' }]}>
+                              免密切换
+                            </Text>
+                          </View>
+                        ) : (
+                          <View style={[styles.badge, { backgroundColor: palette.pageBg }]}>
+                            <Text style={[styles.badgeText, font('500'), { color: palette.mutedText }]}>
+                              需验证
+                            </Text>
+                          </View>
+                        )}
                       </View>
                       <Text
                         style={[profileType.caption, font('400'), { color: palette.secondaryText }]}
@@ -254,6 +310,7 @@ export default function AccountsSettingsScreen() {
                     <Pressable
                       style={({ pressed }) => [styles.removeBtn, pressed && styles.pressed]}
                       onPress={() => handleForget(account)}
+                      disabled={switchingId !== null || removingId !== null}
                       accessibilityRole="button"
                       accessibilityLabel={`从本机移除 ${displayNameOf(account)}`}
                     >
@@ -272,6 +329,7 @@ export default function AccountsSettingsScreen() {
         <Pressable
           style={({ pressed }) => [styles.addRow, pressed && styles.pressed]}
           onPress={handleAddAccount}
+          disabled={switchingId !== null}
           accessibilityRole="button"
           accessibilityLabel="添加账号"
         >
@@ -283,7 +341,7 @@ export default function AccountsSettingsScreen() {
               添加账号
             </Text>
             <Text style={[profileType.caption, font('400'), { color: palette.secondaryText }]}>
-              退出当前账号并前往登录页
+              保留当前账号并添加新账号，支持免密秒切
             </Text>
           </View>
           <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
@@ -299,7 +357,7 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 70,
+    minHeight: 72,
   },
   rowMain: {
     flex: 1,
@@ -311,25 +369,36 @@ const styles = StyleSheet.create({
   rowBody: { flex: 1, gap: 2 },
   nameLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   name: { flexShrink: 1 },
+  avatarWrap: {
+    position: 'relative',
+  },
   avatar: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 44,
+    height: 44,
+    borderRadius: 14,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  avatarText: { fontSize: 16 },
+  unreadDot: {
+    position: 'absolute',
+    top: -4,
+    right: -4,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 5,
+    backgroundColor: '#FF3B30',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  unreadDotText: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    fontWeight: '700',
+  },
   badge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 8 },
   badgeText: { fontSize: 11 },
   removeBtn: { padding: 8, marginLeft: 4 },
-  loadingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 10,
-    minHeight: 68,
-    paddingHorizontal: 16,
-  },
   emptyBox: { alignItems: 'center', paddingVertical: 32, paddingHorizontal: 24, gap: 8 },
   emptyDesc: { textAlign: 'center', lineHeight: 19 },
   addRow: {

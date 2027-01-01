@@ -2,14 +2,15 @@ import { resolveEpisodeLabel } from './browser/watchHistoryLogic';
 // --- START OF FILE src/hooks/useCinema.tsx ---
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import type { ReactNode } from 'react';
-import { Platform, AppState } from 'react-native';
+import { Platform, AppState, DeviceEventEmitter } from 'react-native';
 import { useVideoPlayer } from 'expo-video';
 import type { VideoPlayer } from 'expo-video';
 import { setAudioModeAsync } from 'expo-audio';
 import * as Haptics from 'expo-haptics';
 import { useSyncRoom } from './useSyncRoom';
 import { useOwnerKey } from './useOwnerKey';
-import { supabase } from '../services/supabase';
+import { api } from '../../convex/_generated/api';
+import { convexClient } from '../services/convex';
 import { buildPlaybackSource, isLocalMediaUri } from './cinema/videoSource';
 import { setPlayerCurrentTime } from './cinema/nativePlayerProps';
 import { cancelIOSRateTransition, flushIOSRate, isIOSRateTransitionActive } from './cinema/iosRateTransition';
@@ -1156,16 +1157,16 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       //      · 接收方/无关账号调用影响 0 行（无越权）
       //    全程 try/catch，任何异常都不向外抛出，避免未捕获异常导致后续状态更新中断。
       try {
-        const { error: rpcErr } = await supabase!.rpc('end_cinema_invites_by_room', {
-          p_room_id: cinemaRoomId,
-        });
-        if (rpcErr) throw rpcErr;
+        if (convexClient) {
+          await convexClient.mutation(api.cinema.endRoom, { roomId: cinemaRoomId });
+        }
       } catch (e) {
-        // 静默降级：关闭房间的本地状态清理不应因数据库匹配失败而中断
-        console.warn('⚠️ closePlayer 更新邀请卡片状态失败（已忽略）:', (e as { message?: unknown } | null | undefined)?.message ?? e);
+        // 静默降级：关闭房间的本地状态清理不应因网络失败而中断
+        console.warn('⚠️ closePlayer 结束云端放映厅失败（已忽略）:', (e as { message?: unknown } | null | undefined)?.message ?? e);
       }
     }
     setCinemaRoomId(null);
+    DeviceEventEmitter.emit('cinemaRoomClosed');
   }, [player, cinemaRoomId, publishLocalLoad]);
 
   // 🆔 C2-①：身份切换清理 —— ownerKey 变化（切号 / 同账号重新登录）时，

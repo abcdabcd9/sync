@@ -33,7 +33,7 @@ interface ConversationRowProps {
  * - 昵称 + 右上角时间戳（`19:42` / `昨天`）
  * - 预览文本 + 右下角蓝色圆形未读徽标（静音时改为铃铛关闭图标 + 灰点）
  */
-export default function ConversationRow({
+const ConversationRow = React.memo(function ConversationRow({
   item,
   displayName,
   previewText,
@@ -126,7 +126,9 @@ export default function ConversationRow({
       </View>
     </SpringGlassPressable>
   );
-}
+});
+
+export default ConversationRow;
 
 const styles = StyleSheet.create({
   row: {

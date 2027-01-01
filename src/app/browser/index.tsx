@@ -325,6 +325,21 @@ export default function BrowserScreen() {
     removeMediaItem, clearSniffedMedia, triggerManualSniff,
   } = useBrowserSniffer({ onMediaFound: handleMediaFound });
 
+  // 切号/重登时彻底复位浏览器页面状态（清空旧账号嗅探片源、关闭浮窗并回到起始页）
+  const prevBrowserEpochRef = useRef(authEpoch);
+  useEffect(() => {
+    if (prevBrowserEpochRef.current === authEpoch) return;
+    prevBrowserEpochRef.current = authEpoch;
+    clearSniffedMedia();
+    injectUrl('');
+    setInputUrl('');
+    queueMicrotask(() => {
+      setMenuVisible(false);
+      setPickerVisible(false);
+      setResumeHandoff('idle');
+    });
+  }, [authEpoch, clearSniffedMedia, injectUrl, setInputUrl]);
+
   // 🔗 消费历史 / 书签页交接过来的 URL（同一实例内切换，不新建浏览器）
   //    🎬 视频观看历史（V1）：若同时存在待续播任务，则按 decideResume 分流：
   //       - Case A（直链可用）→ 直接进入影院，由影院页在播放器就绪后 seek
@@ -485,11 +500,23 @@ export default function BrowserScreen() {
     const native = event.nativeEvent;
     updateNavigationAvailability(native);
     if (native.url !== lastStartedUrl.current) {
+      const prevUrl = lastStartedUrl.current;
       lastStartedUrl.current = native.url;
       setAndroidScrollY(0);
+      // 跨页切换（origin + pathname 实际变更）且非续播中时清空旧页媒体列表，避免旧片源跨页串扰
+      try {
+        const nextParsed = new URL(native.url);
+        const prevParsed = prevUrl ? new URL(prevUrl) : null;
+        if (
+          !pendingResumeRef.current &&
+          (!prevParsed || `${prevParsed.origin}${prevParsed.pathname}` !== `${nextParsed.origin}${nextParsed.pathname}`)
+        ) {
+          clearSniffedMedia();
+        }
+      } catch {}
     }
     handleLoadStart();
-  }, [handleLoadStart, updateNavigationAvailability]);
+  }, [handleLoadStart, updateNavigationAvailability, clearSniffedMedia]);
   const onNativeLoadProgress = useCallback<NonNullable<BrowserWebViewProps['onLoadProgress']>>((event) => {
     updateNavigationAvailability(event.nativeEvent);
     handleLoadProgress(event);
@@ -548,8 +575,11 @@ export default function BrowserScreen() {
     handleSubmitUrl();
   }, [addingBookmark, inputUrl, saveBookmark, cancelBookmarkEntry, handleSubmitUrl]);
 
-  // 🧩 注入脚本装配（阶段 1）：isDesktopMode 变化时才重建
-  const runBeforeLoad = useMemo(() => buildBeforeLoadScript({ isDesktopMode }), [isDesktopMode]);
+  // 🧩 注入脚本装配：同步响应桌面模式与广告过滤开关
+  const runBeforeLoad = useMemo(
+    () => buildBeforeLoadScript({ isDesktopMode, isAdBlockEnabled }),
+    [isDesktopMode, isAdBlockEnabled],
+  );
 
   // 📨 WebView 消息分流：AD_BLOCKED 留在编排层，其余交由 useBrowserSniffer
   //    §4：不再注入滚动监听脚本（固定工具栏无需感知滚动偏移）。
@@ -674,7 +704,8 @@ export default function BrowserScreen() {
           if (!browserAliveRef.current || active?.taskId !== manualResumeTask.taskId || isResumeTaskExpired(active)) return false;
           committedHandoffRef.current = active.taskId;
           updatePendingResumeStatus(active.taskId, RESUME_TASK_STATUS.MATCHED);
-          loadUrl(target, pageUrl);
+          const seekSec = Number(active?.seekSeconds);
+          loadUrl(target, pageUrl, Number.isFinite(seekSec) && seekSec > 0 ? { initialSeek: seekSec } : undefined);
           return true;
         });
       } else {
@@ -866,7 +897,7 @@ export default function BrowserScreen() {
               contentMode={isDesktopMode ? 'desktop' : 'mobile'}
               allowsBackForwardNavigationGestures={true}
               injectedJavaScriptBeforeContentLoaded={runBeforeLoad}
-              injectedJavaScript={AD_DOM_WATCHER_SCRIPT}
+              injectedJavaScript={isAdBlockEnabled ? AD_DOM_WATCHER_SCRIPT : undefined}
               onMessage={onMessage}
               onShouldStartLoadWithRequest={handleShouldStartLoad}
               // 🔄 原生下拉刷新 + iOS 弹性滑动

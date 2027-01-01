@@ -14,32 +14,35 @@ import { File } from 'expo-file-system';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { useAppTheme } from '../context/ThemeContext';
 import { haptic } from '../constants/haptics';
-import { supabase } from '../services/supabase';
+import { api } from '../../convex/_generated/api';
+import { convexClient } from '../services/convex';
+import { uploadLocalUriToConvex } from '../services/convexMedia';
 import GlassSurface from './ui/GlassSurface';
 import SemanticIcon from './ui/SemanticIcon';
 import SpringGlassPressable from './ui/SpringGlassPressable';
 import { chatColors } from './chat/chatDesign';
 
-// 🔒 语音转写改由受鉴权的 Edge Function 代理：
-//    客户端不再持有 Groq API Key，也不再直连 api.groq.com。
-//    服务端负责身份校验、字节/格式/时长限制、配额与超时重试。
-const TRANSCRIBE_FN = 'transcribe-audio';
-
-/** 从本地 URI 推断扩展名（expo-audio 在 iOS 产出 .m4a，Android 可能是 .m4a / .3gp / .aac） */
-const inferAudioExt = (uri: string) => {
+// 🔒 语音转写由受鉴权的 Convex Action 代理 Groq Whisper：
+//    客户端不持有任何 API Key，服务端负责鉴权与每日配额控制。
+/** 从本地 URI 推断 MIME 类型 */
+const inferAudioMime = (uri: string) => {
   const clean = String(uri || '').split('?')[0]!.split('#')[0]!;
-  const ext = clean.includes('.') ? clean.split('.').pop()!.toLowerCase() : '';
-  return /^[a-z0-9]{2,5}$/.test(ext) ? ext : 'm4a';
+  const ext = clean.includes('.') ? clean.split('.').pop()!.toLowerCase() : 'm4a';
+  if (ext === 'aac') return 'audio/aac';
+  if (ext === 'wav') return 'audio/wav';
+  if (ext === 'mp3') return 'audio/mpeg';
+  return 'audio/mp4';
 };
 
 /** 服务端稳定错误码 → 用户可读文案 */
 const TRANSCRIBE_ERROR_TEXT: Partial<Record<string, string>> = {
   UNAUTHORIZED: '登录状态已失效，请重新登录后再试。',
+  SERVER_CONFIG: '语音识别服务暂未配置密钥，请联系管理员。',
   NOT_CONFIGURED: '语音识别服务暂未配置，请联系管理员。',
   INVALID_INPUT: '录音内容不合法，请重新录制。',
   PAYLOAD_TOO_LARGE: '录音文件过大，请缩短录音时长。',
   UNSUPPORTED_FORMAT: '不支持的音频格式，请重新录制。',
-  QUOTA_EXCEEDED: '识别次数已达上限，请稍后再试。',
+  QUOTA_EXCEEDED: '今日识别次数已达上限，请明天再试。',
   QUOTA_UNAVAILABLE: '识别服务暂时不可用，请稍后再试。',
   UPSTREAM_TIMEOUT: '识别超时，请重试。',
   UPSTREAM_ERROR: '识别失败，请重试。',
@@ -53,37 +56,34 @@ type TranscribeOutcome =
 const transcribeAudioToText = async (audioUri: string): Promise<TranscribeOutcome> => {
   try {
     if (!audioUri) return { ok: false, message: '未获取到录音文件' };
+    if (!convexClient) return { ok: false, message: '转写服务未连接' };
+    if (!convexClient.connectionState().isWebSocketConnected) {
+      return { ok: false, message: '当前离线，无法转文字，录音仍保留' };
+    }
 
     let safeUri = String(audioUri).trim();
     if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(safeUri)) {
       safeUri = 'file://' + safeUri;
     }
 
-    const ext = inferAudioExt(safeUri);
     const audioFile = new File(safeUri);
     if (!audioFile.exists) {
       return { ok: false, message: '录音文件不存在' };
     }
 
-    const formData = new FormData();
-    formData.append('file', audioFile, `voice.${ext}`);
-
-    const { data, error } = await supabase!.functions.invoke(TRANSCRIBE_FN, {
-      body: formData,
+    const uploaded = await uploadLocalUriToConvex(safeUri, 'chat', inferAudioMime(safeUri));
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    const data = await Promise.race([
+      convexClient.action(api.transcribe.transcribeAudio, {
+        storageId: uploaded.storageId,
+        language: 'zh',
+      }),
+      new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => reject({ data: { code: 'UPSTREAM_TIMEOUT' } }), 28_000);
+      }),
+    ]).finally(() => {
+      if (timeoutId) clearTimeout(timeoutId);
     });
-
-    if (error) {
-      let code = '';
-      try {
-        const ctx = error.context;
-        if (ctx && typeof ctx.json === 'function') {
-          const payload = await ctx.json();
-          code = payload?.error?.code || '';
-        }
-      } catch {}
-      console.warn('语音识别失败:', code || error.message);
-      return { ok: false, message: TRANSCRIBE_ERROR_TEXT[code] || '识别失败，录音仍保留' };
-    }
 
     const text = data && typeof data.text === 'string' ? data.text.trim() : '';
     if (!text) {
@@ -91,8 +91,9 @@ const transcribeAudioToText = async (audioUri: string): Promise<TranscribeOutcom
     }
     return { ok: true, text };
   } catch (error) {
-    console.warn('语音识别异常:', (error as { message?: unknown } | null)?.message || error);
-    return { ok: false, message: '识别失败，录音仍保留' };
+    const code = (error as { data?: { code?: string } } | null)?.data?.code ?? '';
+    console.warn('语音识别异常:', code || (error as { message?: unknown } | null)?.message || error);
+    return { ok: false, message: TRANSCRIBE_ERROR_TEXT[code] || '识别失败，录音仍保留' };
   }
 };
 
@@ -234,19 +235,22 @@ const ACTION_POPOVER_ITEMS = [
   { id: 'photo', label: '照片与视频' },
   { id: 'audioCall', label: '语音通话' },
   { id: 'videoCall', label: '视频通话' },
+  { id: 'location', label: '发送位置' },
 ] as const;
 
 export interface ChatInputHandle { closePanels: () => void }
 
 interface ChatInputBarProps {
+  sessionKey?: string;
   palette: ThemeColors;
   isChatLoaded: boolean;
   onSendText: (text: string) => void;
-  onStartRecord: () => void;
+  onStartRecord: () => Promise<boolean> | boolean | void;
   onStopRecord: () => void | Promise<void>;
   onCancelRecord: () => void | Promise<void>;
   onStopRecordForTranscribe?: () => Promise<string | null>;
   onSendRecordedAudio?: (audioUri: string, durationSec: number) => void | Promise<void>;
+  onMaxRecordReached?: () => void;
   onPickMedia: () => void | Promise<void>;
   onNudge?: () => void;
   onStartCall?: (kind: 'audio' | 'video') => void;
@@ -267,6 +271,7 @@ type GestureZone = { left: number; right: number; bottom: number };
  * - `292:994` 识别失败：保留原录音，上方提示「识别失败，录音仍保留」+「取消 / 发送原语音」，底部胶囊显示「重试识别」。
  */
 const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
+  sessionKey,
   isChatLoaded,
   onSendText,
   onStartRecord,
@@ -274,8 +279,10 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   onCancelRecord,
   onStopRecordForTranscribe,
   onSendRecordedAudio,
+  onMaxRecordReached,
   onPickMedia,
   onStartCall,
+  onPickLocation,
   audioRecorder,
   onPanelVisibilityChange,
   onBottomInsetChange,
@@ -307,8 +314,9 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     return transcribeGenRef.current;
   };
 
-  // 🔒 T6.1/FIX-03：单次录音上限 115s（留 5s 容器封装余量，避免触碰服务端 120s 硬上限）
-  const MAX_RECORD_MS = 115 * 1000;
+  // ⏱️ 单次录音最长时间严格限制为 60 秒，最后 10 秒倒计时提示，到点自动发送/转文字
+  const MAX_RECORD_SEC = 60;
+  const MAX_RECORD_MS = MAX_RECORD_SEC * 1000;
   const maxRecordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearTimers = useCallback(() => {
@@ -349,9 +357,9 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     reportBottomInset(restingPadding);
   }, [restingPadding, reportBottomInset]);
 
-  const callbacksRef = useRef({ onStartRecord, onStopRecord, onCancelRecord, onStopRecordForTranscribe });
+  const callbacksRef = useRef({ onStartRecord, onStopRecord, onCancelRecord, onStopRecordForTranscribe, onMaxRecordReached });
   useEffect(() => {
-    callbacksRef.current = { onStartRecord, onStopRecord, onCancelRecord, onStopRecordForTranscribe };
+    callbacksRef.current = { onStartRecord, onStopRecord, onCancelRecord, onStopRecordForTranscribe, onMaxRecordReached };
   });
 
   const measureActionZones = useCallback(() => {
@@ -411,7 +419,33 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     activePanelRef.current = activePanel;
   }, [activePanel]);
 
-  useEffect(() => () => clearTimers(), [clearTimers]);
+  const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevSessionKeyRef = useRef(sessionKey);
+  useEffect(() => {
+    if (prevSessionKeyRef.current === sessionKey) return;
+    prevSessionKeyRef.current = sessionKey;
+    clearTimers();
+    transcribeGenRef.current += 1;
+    recordStartedAtRef.current = 0;
+    preservedAudioRef.current = null;
+    voiceStageRef.current = 'idle';
+    activePanelRef.current = 'none';
+    queueMicrotask(() => {
+      setInputText('');
+      setVoiceStage('idle');
+      setElapsedSec(0);
+      setActivePanel('none');
+    });
+  }, [sessionKey, clearTimers]);
+
+  useEffect(() => () => {
+    clearTimers();
+    transcribeGenRef.current += 1;
+    if (focusTimerRef.current) {
+      clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = null;
+    }
+  }, [clearTimers]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextAppState) => {
@@ -508,7 +542,11 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
       setInputMode('text');
       setInputText((prev) => (prev ? `${prev}${outcome.text}` : outcome.text));
       haptic.success();
-      setTimeout(() => textInputRef.current?.focus(), 80);
+      if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = setTimeout(() => {
+        focusTimerRef.current = null;
+        textInputRef.current?.focus();
+      }, 80);
     } else {
       // Figma `292:994`：识别失败，保留原录音，展示「取消 / 发送原语音 / 重试识别」
       setFailedHint(outcome.message || '识别失败，录音仍保留');
@@ -518,6 +556,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   }, [setStage]);
 
   const voiceStartYRef = useRef(0);
+  const voiceGrantGenRef = useRef(0);
 
   const handleVoiceGrant = (evt: GestureResponderEvent) => {
     voiceStartYRef.current = evt.nativeEvent.pageY;
@@ -529,20 +568,59 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     recordStartedAtRef.current = Date.now();
     setElapsedSec(0);
     setStage('recording');
-    callbacksRef.current.onStartRecord();
+    const grantGen = ++voiceGrantGenRef.current;
+    const startResult = callbacksRef.current.onStartRecord();
+    if (startResult && typeof (startResult as Promise<boolean>).then === 'function') {
+      void (startResult as Promise<boolean>).then((ok) => {
+        if (ok === false && grantGen === voiceGrantGenRef.current && isActiveVoiceStage(voiceStageRef.current)) {
+          clearTimers();
+          recordStartedAtRef.current = 0;
+          setStage('idle');
+        }
+      });
+    } else if (startResult === false) {
+      clearTimers();
+      recordStartedAtRef.current = 0;
+      setStage('idle');
+      return;
+    }
     bumpTranscribeGen();
     clearTimers();
 
     elapsedTimerRef.current = setInterval(() => {
       if (!recordStartedAtRef.current) return;
-      setElapsedSec(Math.floor((Date.now() - recordStartedAtRef.current) / 1000));
+      const secs = Math.min(MAX_RECORD_SEC, Math.floor((Date.now() - recordStartedAtRef.current) / 1000));
+      setElapsedSec(secs);
     }, 250);
 
+    // 达到 60s 时限自动发送（若用户滑到「转文字」则转文字，仅「取消」态才丢弃）
     maxRecordTimerRef.current = setTimeout(() => {
+      const stageAtLimit = voiceStageRef.current;
       clearTimers();
-      setStage('idle');
-      callbacksRef.current.onCancelRecord();
-      Alert.alert('录音时间过长', '单次语音最长约 2 分钟，请分段录制。');
+      recordStartedAtRef.current = 0;
+      if (stageAtLimit === 'cancelling') {
+        setStage('idle');
+        callbacksRef.current.onCancelRecord();
+      } else if (stageAtLimit === 'toText') {
+        haptic.success();
+        const gen = bumpTranscribeGen();
+        setStage('transcribing');
+        void (async () => {
+          const audioUri = callbacksRef.current.onStopRecordForTranscribe
+            ? await callbacksRef.current.onStopRecordForTranscribe()
+            : null;
+          if (gen !== transcribeGenRef.current) return;
+          if (audioUri) {
+            await runTranscription(audioUri, MAX_RECORD_SEC, gen);
+          } else {
+            setStage('idle');
+          }
+        })();
+      } else if (stageAtLimit === 'recording') {
+        setStage('idle');
+        callbacksRef.current.onMaxRecordReached?.();
+        callbacksRef.current.onStopRecord();
+      }
     }, MAX_RECORD_MS);
   };
 
@@ -579,7 +657,10 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   const handleVoiceRelease = () => {
     clearTimers();
     const finalStage = voiceStageRef.current;
-    const durationSec = Math.max(1, Math.round((Date.now() - recordStartedAtRef.current) / 1000));
+    const durationSec = Math.max(
+      1,
+      Math.min(MAX_RECORD_SEC, Math.round((Date.now() - recordStartedAtRef.current) / 1000)),
+    );
     recordStartedAtRef.current = 0;
 
     if (finalStage === 'cancelling') {
@@ -604,8 +685,9 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
         if (audioUri) {
           await runTranscription(audioUri, durationSec, gen);
         } else {
-          setFailedHint('识别失败，未获取到录音文件');
-          setStage('failed');
+          preservedAudioRef.current = null;
+          setStage('idle');
+          haptic.error();
         }
       })();
     } else if (finalStage === 'recording') {
@@ -616,6 +698,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   };
 
   const handleVoiceTerminate = () => {
+    if (!isActiveVoiceStage(voiceStageRef.current)) return;
     clearTimers();
     bumpTranscribeGen();
     recordStartedAtRef.current = 0;
@@ -671,23 +754,33 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     if (id === 'photo') onPickMedia();
     else if (id === 'audioCall' && onStartCall) onStartCall('audio');
     else if (id === 'videoCall' && onStartCall) onStartCall('video');
+    else if (id === 'location' && onPickLocation) onPickLocation();
     closeAll();
   };
+
+  const visibleActionItems = ACTION_POPOVER_ITEMS.filter(
+    (item) => item.id !== 'location' || Boolean(onPickLocation),
+  );
 
   const emojiCols = 8;
   const emojiCellWidth = Math.floor((winWidth - 32) / emojiCols);
 
   const isActiveRecording =
     voiceStage === 'recording' || voiceStage === 'cancelling' || voiceStage === 'toText';
+  const remainingRecordSec = Math.max(0, MAX_RECORD_SEC - elapsedSec);
+  const isNearRecordLimit = isActiveRecording && remainingRecordSec <= 10;
   const dangerColor = chatTheme.danger;
   const accentColor = chatTheme.accent;
+  const darkPillBorder = isDark
+    ? { borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.16)' }
+    : undefined;
 
   return (
     <>
       {activePanel === 'action' && (
         <View style={[styles.actionPopoverWrap, { bottom: restingPadding + 56 }]} pointerEvents="box-none">
-          <GlassSurface dark={isDark} radius={20} style={styles.actionPopoverCard}>
-            {ACTION_POPOVER_ITEMS.map((item, idx) => (
+          <GlassSurface dark={isDark} radius={20} style={[styles.actionPopoverCard, darkPillBorder]}>
+            {visibleActionItems.map((item, idx) => (
               <Pressable
                 key={item.id}
                 onPress={() => handleActionPopoverPress(item.id)}
@@ -695,7 +788,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                 accessibilityLabel={item.label}
                 style={({ pressed }) => [
                   styles.actionPopoverRow,
-                  idx < ACTION_POPOVER_ITEMS.length - 1 && {
+                  idx < visibleActionItems.length - 1 && {
                     borderBottomWidth: 1,
                     borderBottomColor: chatTheme.divider,
                   },
@@ -733,6 +826,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                   interactive={false}
                   style={[
                     styles.voiceGlassPill,
+                    darkPillBorder,
                     voiceStage === 'cancelling' && {
                       borderWidth: 1.5,
                       borderColor: dangerColor,
@@ -757,6 +851,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                   interactive={false}
                   style={[
                     styles.voiceGlassPill,
+                    darkPillBorder,
                     voiceStage === 'toText' && {
                       borderWidth: 1.5,
                       borderColor: accentColor,
@@ -784,7 +879,9 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                       ? dangerColor
                       : voiceStage === 'toText'
                         ? accentColor
-                        : chatTheme.secondaryText,
+                        : isNearRecordLimit
+                          ? '#FF9F0A'
+                          : chatTheme.secondaryText,
                 },
               ]}
             >
@@ -792,17 +889,31 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                 ? '松开手指，取消发送'
                 : voiceStage === 'toText'
                   ? '松开转为文字'
-                  : '松开发送语音，上滑选择转文字或取消'}
+                  : isNearRecordLimit
+                    ? `还可录制 ${remainingRecordSec} 秒，最长 60 秒`
+                    : '松开发送语音，上滑选择转文字或取消'}
             </Text>
           </View>
         )}
 
-        {/* 3. 语音识别中 (`292:912`)：上方居中灰字「识别完成后可编辑，不会自动发送」 */}
+        {/* 3. 语音识别中 (`292:912`)：上方提示 + 随时可点「取消」中断 */}
         {voiceStage === 'transcribing' && (
-          <View style={styles.voiceHintOnly} pointerEvents="none">
+          <View style={styles.voiceFailedSection}>
             <Text style={[styles.voiceHintText, { color: chatTheme.secondaryText }]}>
               识别完成后可编辑，不会自动发送
             </Text>
+            <View style={styles.voiceFailedActions}>
+              <Pressable
+                onPress={handleDiscardFailedAudio}
+                accessibilityRole="button"
+                accessibilityLabel="取消语音转文字"
+                style={({ pressed }) => [styles.voiceTextActionBtn, pressed && styles.pressed]}
+              >
+                <Text style={[styles.voiceTextActionLabel, { color: chatTheme.secondaryText }]}>
+                  取消识别
+                </Text>
+              </Pressable>
+            </View>
           </View>
         )}
 
@@ -860,12 +971,15 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                 setActivePanel('action');
                 Keyboard.dismiss();
                 if (onPanelVisibilityChange) onPanelVisibilityChange(true);
+                // 同步复位底部内边距与动画值，防止键盘/表情切 `+` 菜单时列表留白卡死或关闭时输入栏上跳
+                reportBottomInset(restingPadding);
+                bottomPaddingAnim.setValue(restingPadding);
               }
             }}
             accessibilityRole="button"
             accessibilityLabel="更多功能"
           >
-            <GlassSurface dark={isDark} radius={22} style={styles.plusCircleBtn}>
+            <GlassSurface dark={isDark} radius={22} style={[styles.plusCircleBtn, darkPillBorder]}>
               <SemanticIcon
                 name="add"
                 size={22}
@@ -880,6 +994,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
             interactive={inputMode !== 'voice' && voiceStage !== 'transcribing'}
             style={[
               styles.inputPill,
+              darkPillBorder,
               (inputMode === 'voice' || voiceStage === 'transcribing' || voiceStage === 'failed') &&
                 styles.inputPillCentered,
             ]}
@@ -1054,7 +1169,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   );
 });
 ChatInputBar.displayName = 'ChatInputBar';
-export default ChatInputBar;
+export default React.memo(ChatInputBar);
 
 const styles = StyleSheet.create({
   inputContainer: {

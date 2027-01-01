@@ -88,7 +88,7 @@ export default function WaterProgress({
     initialPageXRef.current = evt.nativeEvent.pageX;
     if (trackWidthRef.current > 0) {
       const nextRatio = Math.min(1, Math.max(0, initialTouchXRef.current / trackWidthRef.current));
-      actionsRef.current.onSetWater(nextRatio * maxWaterRef.current);
+      actionsRef.current.onSetWater(Math.round(nextRatio * maxWaterRef.current));
     }
   };
 
@@ -97,7 +97,7 @@ export default function WaterProgress({
       const dx = evt.nativeEvent.pageX - initialPageXRef.current;
       const currentX = initialTouchXRef.current + dx;
       const nextRatio = Math.min(1, Math.max(0, currentX / trackWidthRef.current));
-      actionsRef.current.onSetWater(nextRatio * maxWaterRef.current);
+      actionsRef.current.onSetWater(Math.round(nextRatio * maxWaterRef.current));
     }
   };
 

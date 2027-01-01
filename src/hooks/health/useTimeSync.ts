@@ -1,6 +1,7 @@
 // --- START OF FILE src/hooks/health/useTimeSync.ts ---
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { supabase } from '../../services/supabase';
+import { api } from '../../../convex/_generated/api';
+import { convexClient } from '../../services/convex';
 import { formatDateStr } from './dateUtils';
 
 /**
@@ -47,18 +48,21 @@ export function useTimeSync(): UseTimeSyncResult {
    * @returns {Promise<boolean>} 是否校准成功
    */
   const calibrate = useCallback(async (): Promise<boolean> => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const { data: serverTimeStr, error } = await supabase!.rpc('get_server_time');
-      if (error) throw error;
-      if (!serverTimeStr) return false;
+      if (!convexClient || !convexClient.connectionState().isWebSocketConnected) return false;
+      const result = await Promise.race([
+        convexClient.query(api.health.getServerTime, {}),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('TIME_SYNC_TIMEOUT')), 4000);
+        }),
+      ]);
+      if (!result?.serverTimeMs) return false;
 
-      const nextOffset = new Date(serverTimeStr as string).getTime() - Date.now();
+      const nextOffset = result.serverTimeMs - Date.now();
       if (!Number.isFinite(nextOffset)) return false;
 
-      // ref 始终写入最新值（保证 getDateStr 立刻准确）
       offsetRef.current = nextOffset;
-
-      // state 仅在偏移量发生"有意义"的变化时才更新，避免毫秒级抖动引发无谓重渲染
       setOffsetMs(prev => (Math.abs(prev - nextOffset) < 1000 ? prev : nextOffset));
       setIsSynced(true);
       refreshToday();
@@ -67,6 +71,8 @@ export function useTimeSync(): UseTimeSyncResult {
       // 🍎 校准失败：保留旧 offset，降级使用上一次的校准结果（首次失败则用本地时间）
       console.warn('⚠️ 异国时空校准失败，沿用上一次的偏移量', e);
       return false;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }, [refreshToday]);
 

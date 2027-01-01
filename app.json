@@ -2,7 +2,7 @@
   "expo": {
     "name": "Sync",
     "slug": "my-app",
-    "version": "2.0.3",
+    "version": "2.1.0",
     "orientation": "default",
     "userInterfaceStyle": "automatic",
     "icon": "./assets/icon-white.png",
@@ -50,6 +50,20 @@
             "backgroundColor": "#0d0d11"
           }
         }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "packagingOptions": {
+              "pickFirst": [
+                "lib/**/libaosl.so",
+                "lib/**/libc++_shared.so"
+              ]
+            },
+            "extraProguardRules": "-keep class io.agora.** { *; }\n-keep class com.hyphenate.** { *; }\n-keep class com.chatsdk.** { *; }"
+          }
+        }
       ]
     ],
     "ios": {
@@ -59,7 +73,9 @@
         "UIBackgroundModes": [
           "audio",
           "remote-notification"
-        ]
+        ],
+        "NSCameraUsageDescription": "Sync 需要使用相机，用于视频通话和拍摄照片。",
+        "NSMicrophoneUsageDescription": "Sync 需要使用麦克风，用于语音消息、语音转文字与音视频通话。"
       }
     },
     "android": {
@@ -72,8 +88,11 @@
         "backgroundColor": "#ffffff"
       },
       "permissions": [
+        "android.permission.CAMERA",
         "android.permission.RECORD_AUDIO",
         "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.BLUETOOTH",
+        "android.permission.BLUETOOTH_CONNECT",
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
         "android.permission.ACCESS_COARSE_LOCATION",

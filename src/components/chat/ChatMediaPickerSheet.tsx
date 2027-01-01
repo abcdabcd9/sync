@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
+  Alert,
   Animated,
   Easing,
   FlatList,
@@ -85,13 +86,30 @@ function resolveMediaTypes(kind: MediaPickerKind): MediaLibrary.MediaTypeValue[]
   return [MediaLibrary.MediaType.photo, MediaLibrary.MediaType.video];
 }
 
-async function ensureMediaPermission(): Promise<boolean> {
-  const current = await MediaLibrary.getPermissionsAsync();
-  if (current.status === 'granted' || current.accessPrivileges === 'limited') {
-    return true;
+const ALL_MODAL_ORIENTATIONS: (
+  | 'portrait'
+  | 'portrait-upside-down'
+  | 'landscape'
+  | 'landscape-left'
+  | 'landscape-right'
+)[] = ['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right'];
+
+async function ensureMediaPermission(): Promise<{ granted: boolean; limited: boolean }> {
+  try {
+    const current = await MediaLibrary.getPermissionsAsync();
+    if (current.granted || current.status === 'granted' || current.accessPrivileges === 'limited') {
+      return { granted: true, limited: current.accessPrivileges === 'limited' };
+    }
+    const requested = await MediaLibrary.requestPermissionsAsync();
+    const ok = Boolean(
+      requested.granted ||
+        requested.status === 'granted' ||
+        requested.accessPrivileges === 'limited',
+    );
+    return { granted: ok, limited: requested.accessPrivileges === 'limited' };
+  } catch {
+    return { granted: false, limited: false };
   }
-  const requested = await MediaLibrary.requestPermissionsAsync();
-  return requested.status === 'granted' || requested.accessPrivileges === 'limited';
 }
 
 // 统一的抽屉弹簧参数：展开、弹回、收回关闭全部共用同一套物理速度曲线（零过冲拖尾、120fps 纯原生驱动）
@@ -540,7 +558,9 @@ const PickerVideoPreviewPlayer = memo(function PickerVideoPreviewPlayer({
     (async () => {
       let resolved = asset.uri;
       try {
-        const info = await MediaLibrary.getAssetInfoAsync(asset);
+        const info = await MediaLibrary.getAssetInfoAsync(asset, {
+          shouldDownloadFromNetwork: true,
+        });
         if (info?.localUri) resolved = info.localUri;
       } catch {}
       if (!cancelled) setPlayableUri(resolved);
@@ -553,6 +573,7 @@ const PickerVideoPreviewPlayer = memo(function PickerVideoPreviewPlayer({
   const player = useVideoPlayer(null, (p) => {
     p.loop = true;
     p.muted = false;
+    p.audioMixingMode = 'mixWithOthers';
   });
 
   useEffect(() => {
@@ -988,6 +1009,7 @@ export default function ChatMediaPickerSheet({
   const [previewChromeOpacity] = useState(() => new Animated.Value(1));
   const previewClosingRef = useRef(false);
   const [permissionDenied, setPermissionDenied] = useState(false);
+  const [limitedAccess, setLimitedAccess] = useState(false);
   const [resolving, setResolving] = useState(false);
 
   const endCursorRef = useRef<string | undefined>(cachedAssetsByKind[mediaTypes]?.endCursor);
@@ -1089,6 +1111,7 @@ export default function ChatMediaPickerSheet({
       setPreviewChromeVisible(true);
       setUseOriginal(false);
       setPermissionDenied(false);
+      setLimitedAccess(false);
       if (cached && cached.assets.length > 0) {
         setAssets(cached.assets);
         setLoading(false);
@@ -1149,9 +1172,10 @@ export default function ChatMediaPickerSheet({
     async (gen: number) => {
       const hasCached = Boolean(cachedAssetsByKind[mediaTypes]?.assets.length);
       try {
-        const granted = await ensureMediaPermission();
+        const perm = await ensureMediaPermission();
         if (loadGenRef.current !== gen) return;
-        if (!granted) {
+        setLimitedAccess(perm.limited);
+        if (!perm.granted) {
           setPermissionDenied(true);
           if (!hasCached) setAssets([]);
           setLoading(false);
@@ -1433,16 +1457,21 @@ export default function ChatMediaPickerSheet({
     haptic.medium();
     try {
       const picked: PickedMediaAsset[] = [];
+      let failedIcloudCount = 0;
       for (const id of targetIds) {
         const asset = assets.find((a) => a.id === id);
         if (!asset) continue;
         let uri = asset.uri;
         try {
           const info = await MediaLibrary.getAssetInfoAsync(asset, {
-            shouldDownloadFromNetwork: useOriginal,
+            shouldDownloadFromNetwork: true,
           });
           if (info?.localUri) uri = info.localUri;
         } catch {}
+        if (/^ph:\/\//i.test(uri)) {
+          failedIcloudCount += 1;
+          continue;
+        }
         picked.push({
           uri,
           type: asset.mediaType === 'video' ? 'video' : 'image',
@@ -1452,6 +1481,10 @@ export default function ChatMediaPickerSheet({
           fileName: asset.filename,
           original: useOriginal,
         });
+      }
+      if (failedIcloudCount > 0 && picked.length === 0) {
+        Alert.alert('iCloud 媒体未下载', '所选照片/视频尚未从 iCloud 下载到本机，请检查网络后重试。');
+        return;
       }
       setPreviewIndex(null);
       closingSelfRef.current = true;
@@ -1572,6 +1605,27 @@ export default function ChatMediaPickerSheet({
         </View>
 
         <View style={styles.bodyFlex} {...dragCtrl.gridPanHandlers}>
+        {limitedAccess && !permissionDenied && onFallbackSystemPicker ? (
+          <View style={[styles.limitedBanner, { borderBottomColor: palette.divider }]}>
+            <Text style={[styles.limitedBannerText, font('400'), { color: palette.secondaryText }]} numberOfLines={1}>
+              仅授权部分照片，也可使用系统相册
+            </Text>
+            <Pressable
+              onPress={() => {
+                haptic.light();
+                closingSelfRef.current = true;
+                setMounted(false);
+                onClose();
+                setTimeout(() => {
+                  onFallbackSystemPicker();
+                }, Platform.OS === 'ios' ? 360 : 60);
+              }}
+              style={({ pressed }) => [pressed && styles.pressed]}
+            >
+              <Text style={[styles.limitedBannerBtn, font('600'), { color: palette.accent }]}>系统相册</Text>
+            </Pressable>
+          </View>
+        ) : null}
         <SkeletonCrossfade
           loading={loading}
           delayMs={0}
@@ -1586,43 +1640,83 @@ export default function ChatMediaPickerSheet({
                 {permissionDenied ? '未获得相册访问权限' : emptyText}
               </Text>
               {permissionDenied ? (
-                <Pressable
-                  onPress={() => {
-                    haptic.light();
-                    if (onFallbackSystemPicker) {
-                      closingSelfRef.current = true;
-                      setMounted(false);
-                      onClose();
-                      onFallbackSystemPicker();
-                    } else {
-                      void Linking.openSettings();
-                    }
-                  }}
-                  style={({ pressed }) => [pressed && styles.pressed]}
-                >
-                  <GlassSurface dark={isDark} radius={22} style={styles.fallbackBtn}>
-                    <Text style={[styles.fallbackText, font('600'), { color: palette.accent }]}>
-                      {onFallbackSystemPicker ? '前往授权或选择' : '前往系统设置开启权限'}
-                    </Text>
-                  </GlassSurface>
-                </Pressable>
+                <View style={{ alignItems: 'center', gap: 10 }}>
+                  <Pressable
+                    onPress={() => {
+                      haptic.light();
+                      if (onFallbackSystemPicker) {
+                        closingSelfRef.current = true;
+                        setMounted(false);
+                        onClose();
+                        // 等待当前 Modal 完成退场再拉起系统相册，规避 iOS 18/26 双 Modal 丢弃问题
+                        setTimeout(() => {
+                          onFallbackSystemPicker();
+                        }, Platform.OS === 'ios' ? 360 : 60);
+                      } else {
+                        void Linking.openSettings();
+                      }
+                    }}
+                    style={({ pressed }) => [pressed && styles.pressed]}
+                  >
+                    <GlassSurface dark={isDark} radius={22} style={styles.fallbackBtn}>
+                      <Text style={[styles.fallbackText, font('600'), { color: palette.accent }]}>
+                        {onFallbackSystemPicker ? '使用系统相册选择' : '前往系统设置开启权限'}
+                      </Text>
+                    </GlassSurface>
+                  </Pressable>
+                  {onFallbackSystemPicker ? (
+                    <Pressable
+                      onPress={() => {
+                        haptic.light();
+                        void Linking.openSettings();
+                      }}
+                      style={({ pressed }) => [pressed && styles.pressed, { paddingVertical: 6, paddingHorizontal: 12 }]}
+                    >
+                      <Text style={[styles.fallbackText, font('500'), { color: palette.secondaryText, fontSize: 13 }]}>
+                        前往系统设置开启完整相册权限
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
               ) : (
-                <Pressable
-                  onPress={() => {
-                    haptic.light();
-                    setLoading(true);
-                    const gen = loadGenRef.current + 1;
-                    loadGenRef.current = gen;
-                    void fetchFirstPage(gen);
-                  }}
-                  style={({ pressed }) => [pressed && styles.pressed]}
-                >
-                  <GlassSurface dark={isDark} radius={22} style={styles.fallbackBtn}>
-                    <Text style={[styles.fallbackText, font('600'), { color: palette.accent }]}>
-                      重新读取相册
-                    </Text>
-                  </GlassSurface>
-                </Pressable>
+                <View style={{ alignItems: 'center', gap: 10 }}>
+                  {onFallbackSystemPicker ? (
+                    <Pressable
+                      onPress={() => {
+                        haptic.light();
+                        closingSelfRef.current = true;
+                        setMounted(false);
+                        onClose();
+                        setTimeout(() => {
+                          onFallbackSystemPicker();
+                        }, Platform.OS === 'ios' ? 360 : 60);
+                      }}
+                      style={({ pressed }) => [pressed && styles.pressed]}
+                    >
+                      <GlassSurface dark={isDark} radius={22} style={styles.fallbackBtn}>
+                        <Text style={[styles.fallbackText, font('600'), { color: palette.accent }]}>
+                          使用系统相册选择
+                        </Text>
+                      </GlassSurface>
+                    </Pressable>
+                  ) : null}
+                  <Pressable
+                    onPress={() => {
+                      haptic.light();
+                      setLoading(true);
+                      const gen = loadGenRef.current + 1;
+                      loadGenRef.current = gen;
+                      void fetchFirstPage(gen);
+                    }}
+                    style={({ pressed }) => [pressed && styles.pressed]}
+                  >
+                    <GlassSurface dark={isDark} radius={22} style={styles.fallbackBtn}>
+                      <Text style={[styles.fallbackText, font('600'), { color: onFallbackSystemPicker ? palette.secondaryText : palette.accent }]}>
+                        重新读取相册
+                      </Text>
+                    </GlassSurface>
+                  </Pressable>
+                </View>
               )}
             </View>
           ) : (
@@ -1877,6 +1971,8 @@ export default function ChatMediaPickerSheet({
     <Modal
       visible={mounted}
       transparent
+      presentationStyle="overFullScreen"
+      supportedOrientations={ALL_MODAL_ORIENTATIONS}
       animationType="none"
       statusBarTranslucent
       onRequestClose={() => {
@@ -1920,6 +2016,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 6,
   },
+  limitedBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 12,
+  },
+  limitedBannerText: { flex: 1, fontSize: 13 },
+  limitedBannerBtn: { fontSize: 13 },
   grabber: {
     width: 40,
     height: 4.5,

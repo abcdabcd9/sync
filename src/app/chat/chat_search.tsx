@@ -1,12 +1,15 @@
 import type { ChatSearchParams } from '../../types/navigation';
-import type { MessagesRow } from '../../types/database';
-import React, { useCallback, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useLocalSearchParams } from 'expo-router';
+import type { LocalChatMessage } from '../../hooks/chat/useChatMessages';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
-import { supabase } from '../../services/supabase';
+import { useOwnerKey } from '../../hooks/useOwnerKey';
+import { haptic } from '../../constants/haptics';
+import { searchAgoraMessages } from '../../services/agoraChat';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors, chatType } from '../../components/chat/chatDesign';
 import GlassSurface from '../../components/ui/GlassSurface';
@@ -14,47 +17,174 @@ import SemanticIcon from '../../components/ui/SemanticIcon';
 import { SearchResultsSkeleton } from '../../components/ui/SkeletonPresets';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 
+interface SearchResultItem {
+  id: string;
+  text: string;
+  timestamp: number;
+}
+
+function HighlightedText({
+  text,
+  keyword,
+  baseColor,
+  accentColor,
+}: {
+  text: string;
+  keyword: string;
+  baseColor: string;
+  accentColor: string;
+}) {
+  const kw = keyword.trim();
+  if (!kw) return <Text style={{ color: baseColor }}>{text}</Text>;
+  const lower = text.toLowerCase();
+  const kwLower = kw.toLowerCase();
+  const parts: { str: string; match: boolean }[] = [];
+  let cursor = 0;
+  while (cursor < text.length) {
+    const idx = lower.indexOf(kwLower, cursor);
+    if (idx === -1) {
+      parts.push({ str: text.slice(cursor), match: false });
+      break;
+    }
+    if (idx > cursor) parts.push({ str: text.slice(cursor, idx), match: false });
+    parts.push({ str: text.slice(idx, idx + kw.length), match: true });
+    cursor = idx + kw.length;
+  }
+  return (
+    <>
+      {parts.map((p, i) => (
+        <Text
+          key={i}
+          style={p.match ? { color: accentColor, fontWeight: '600' } : { color: baseColor }}
+        >
+          {p.str}
+        </Text>
+      ))}
+    </>
+  );
+}
+
 /**
- * 聊天记录搜索页（Figma `308:1451` / `308:1507` / `320:1823`）：
- * 保留单边软删除 `deleted_by` 过滤与归属范围校验。
+ * 聊天记录搜索页（本地缓存瞬时出结果 + 在线远端补充检索）
  */
 export default function ChatSearchScreen() {
   const { isDark } = useAppTheme();
   const palette = isDark ? chatColors.dark : chatColors.light;
   const font = useSharedTypography();
+  const router = useRouter();
   const { user } = useAuth()!;
+  const { ownerKey, isOwnerKeyCurrent } = useOwnerKey();
   const { targetId, targetName } = useLocalSearchParams<Partial<ChatSearchParams>>();
 
   const [keyword, setKeyword] = useState('');
-  const [results, setResults] = useState<
-    Pick<MessagesRow, 'id' | 'text' | 'type' | 'created_at' | 'user_id'>[]
-  >([]);
+  const [activeKeyword, setActiveKeyword] = useState('');
+  const [results, setResults] = useState<SearchResultItem[]>([]);
   const [searching, setSearching] = useState(false);
   const [searched, setSearched] = useState(false);
+  const searchSeqRef = useRef(0);
+  const prevSearchScopeRef = useRef(`${ownerKey}::${targetId ?? ''}`);
 
+  useEffect(() => {
+    const nextScope = `${ownerKey}::${targetId ?? ''}`;
+    if (prevSearchScopeRef.current === nextScope) return;
+    prevSearchScopeRef.current = nextScope;
+    searchSeqRef.current += 1;
+    queueMicrotask(() => {
+      setKeyword('');
+      setActiveKeyword('');
+      setResults([]);
+      setSearched(false);
+      setSearching(false);
+    });
+  }, [ownerKey, targetId]);
+
+  const currentUserId = user?.id ?? null;
   const handleSearch = useCallback(async () => {
     const kw = keyword.trim();
-    if (!kw || !user || !targetId) return;
+    if (!kw || !currentUserId || !targetId) {
+      searchSeqRef.current += 1;
+      setResults([]);
+      setSearched(false);
+      setActiveKeyword('');
+      setSearching(false);
+      return;
+    }
+    const seq = ++searchSeqRef.current;
+    const ownerSnap = ownerKey;
+    setActiveKeyword(kw);
     setSearching(true);
     setSearched(true);
+    const kwLower = kw.toLowerCase();
+    const map = new Map<string, SearchResultItem>();
+
     try {
-      const { data } = await supabase!
-        .from('messages')
-        .select('id, text, type, created_at, user_id')
-        .or(
-          `and(user_id.eq.${user.id},receiver_id.eq.${targetId}),and(user_id.eq.${targetId},receiver_id.eq.${user.id})`,
-        )
-        .not('deleted_by', 'cs', `{${user.id}}`)
-        .ilike('text', `%${kw}%`)
-        .order('created_at', { ascending: false })
-        .limit(50);
-      setResults(data || []);
+      // ① 优先读取本地缓存（离线与弱网也能 0 延迟瞬时出结果）
+      const [cachedRaw, deletedRaw] = await Promise.all([
+        AsyncStorage.getItem(`@chatMessages_${currentUserId}_${targetId}`).catch(() => null),
+        AsyncStorage.getItem(`@deletedMsgIds_${currentUserId}_${targetId}`).catch(() => null),
+      ]);
+      if (seq !== searchSeqRef.current || !isOwnerKeyCurrent(ownerSnap)) return;
+
+      let deletedArr: string[] = [];
+      if (deletedRaw) {
+        try {
+          const parsedDel = JSON.parse(deletedRaw);
+          if (Array.isArray(parsedDel)) deletedArr = parsedDel as string[];
+        } catch {}
+      }
+      const deletedSet = new Set<string>(deletedArr);
+      if (cachedRaw) {
+        try {
+          const cached = JSON.parse(cachedRaw) as LocalChatMessage[];
+          if (Array.isArray(cached)) {
+            for (const m of cached) {
+              if (!m?.id || deletedSet.has(m.id) || m.type === 'action') continue;
+              if (typeof m.text === 'string' && m.text.toLowerCase().includes(kwLower)) {
+                map.set(m.id, { id: m.id, text: m.text, timestamp: m.timestamp || Date.now() });
+              }
+            }
+          }
+        } catch {}
+      }
+
+      if (map.size > 0) {
+        setResults(
+          Array.from(map.values())
+            .sort((a, b) => b.timestamp - a.timestamp)
+            .slice(0, 50),
+        );
+      }
+
+      // ② 并行补充远端/Agora 历史索引（离线时 searchAgoraMessages 会立即返回空数组，永不挂起）
+      const agoraHits = await searchAgoraMessages(currentUserId, targetId, kw).catch(() => []);
+      if (seq !== searchSeqRef.current || !isOwnerKeyCurrent(ownerSnap)) return;
+
+      for (const m of agoraHits) {
+        if (!m?.id || deletedSet.has(m.id) || m.type === 'action') continue;
+        if (m.text && m.text.toLowerCase().includes(kwLower)) {
+          map.set(m.id, { id: m.id, text: m.text, timestamp: m.timestamp || Date.now() });
+        }
+      }
+
+      const sorted = Array.from(map.values())
+        .sort((a, b) => b.timestamp - a.timestamp)
+        .slice(0, 50);
+      setResults(sorted);
     } catch {
-      setResults([]);
+      if (seq === searchSeqRef.current && isOwnerKeyCurrent(ownerSnap) && map.size === 0) setResults([]);
     } finally {
-      setSearching(false);
+      if (seq === searchSeqRef.current && isOwnerKeyCurrent(ownerSnap)) setSearching(false);
     }
-  }, [keyword, user, targetId]);
+  }, [keyword, currentUserId, targetId, ownerKey, isOwnerKeyCurrent]);
+
+  const handleOpenChat = useCallback(() => {
+    if (!targetId) return;
+    haptic.light();
+    router.push({
+      pathname: '/chat_room',
+      params: { targetId, targetName: targetName || '好友' },
+    });
+  }, [router, targetId, targetName]);
 
   return (
     <ChatSubPageFrame dark={isDark} title="查找聊天记录">
@@ -71,7 +201,16 @@ export default function ChatSearchScreen() {
           placeholder="搜索聊天内容"
           placeholderTextColor={palette.mutedText}
           value={keyword}
-          onChangeText={setKeyword}
+          onChangeText={(val) => {
+            setKeyword(val);
+            if (!val.trim()) {
+              searchSeqRef.current += 1;
+              setResults([]);
+              setSearched(false);
+              setActiveKeyword('');
+              setSearching(false);
+            }
+          }}
           onSubmitEditing={handleSearch}
           returnKeyType="search"
           autoFocus
@@ -84,7 +223,7 @@ export default function ChatSearchScreen() {
       </Text>
 
       <View style={[styles.card, { backgroundColor: palette.cardBg }]}>
-        {searching ? (
+        {searching && results.length === 0 ? (
           <SearchResultsSkeleton
             count={4}
             dividerColor={palette.rowSeparator}
@@ -100,26 +239,35 @@ export default function ChatSearchScreen() {
           </Text>
         ) : (
           results.map((m, index) => (
-            <View
+            <Pressable
               key={m.id}
-              style={[
+              onPress={handleOpenChat}
+              accessibilityRole="button"
+              accessibilityLabel={`查看消息：${m.text}`}
+              style={({ pressed }) => [
                 styles.resultRow,
                 index > 0 && {
                   borderTopWidth: StyleSheet.hairlineWidth,
                   borderTopColor: palette.rowSeparator,
                 },
+                pressed && Platform.OS === 'ios' && { opacity: 0.65 },
               ]}
             >
               <Text
                 numberOfLines={2}
                 style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}
               >
-                {m.text || '[非文本消息]'}
+                <HighlightedText
+                  text={m.text || '[非文本消息]'}
+                  keyword={activeKeyword}
+                  baseColor={palette.primaryText}
+                  accentColor={palette.accent}
+                />
               </Text>
               <Text style={[chatType.timestamp, font('400'), styles.resultTime, { color: palette.mutedText }]}>
-                {new Date(m.created_at!).toLocaleString('zh-CN')}
+                {new Date(m.timestamp).toLocaleString('zh-CN')}
               </Text>
-            </View>
+            </Pressable>
           ))
         )}
       </View>

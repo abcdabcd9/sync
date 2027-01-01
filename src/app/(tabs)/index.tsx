@@ -1,23 +1,22 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router } from 'expo-router';
+import { useQuery } from 'convex/react';
 import SyncHomeView from '../../components/home/SyncHomeView';
 import { selectCinemaHomeHistory } from '../../components/cinema/cinemaHomeHistory';
 import { haptic } from '../../constants/haptics';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
-import { useOwnerKey } from '../../hooks/useOwnerKey';
 import { useHealthData } from '../../hooks/useHealthData';
 import { useWatchHistory } from '../../hooks/browser/useWatchHistory';
-import { supabase } from '../../services/supabase';
-import type { ProfilesRow } from '../../types/database';
-
-type PartnerProfileSummary = Pick<ProfilesRow, 'id' | 'nickname' | 'username' | 'avatar_url'>;
+import { useOutboxProfileOverlay } from '../../services/offlineOutbox';
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
 
 export default function HomeScreen() {
   const { isDark } = useAppTheme();
   const { user, authEpoch } = useAuth()!;
-  const { ownerKey, isOwnerKeyCurrent } = useOwnerKey();
   const {
     streakDays,
     motto,
@@ -25,61 +24,73 @@ export default function HomeScreen() {
     profile,
   } = useHealthData()!;
 
+  const liveMe = useQuery(api.users.getMe, user ? {} : 'skip');
+  const profileOverlay = useOutboxProfileOverlay(user?.id);
+  const resolvedPartnerId =
+    liveMe !== undefined ? (liveMe?.partnerId ?? null) : (partnerId ?? null);
+  const partnerRows = useQuery(
+    api.users.getProfilesByIds,
+    user && resolvedPartnerId ? { ids: [resolvedPartnerId as Id<'users'>] } : 'skip',
+  );
+  const partnerHit = partnerRows?.[0] ?? null;
+
+  const partnerCardCacheKey =
+    user?.id && resolvedPartnerId ? `@home_partner_card_${user.id}_${resolvedPartnerId}` : null;
+  const [cachedPartnerCard, setCachedPartnerCard] = useState<{
+    key: string;
+    name: string | null;
+    avatarUrl: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!partnerCardCacheKey) return undefined;
+    let cancelled = false;
+    AsyncStorage.getItem(partnerCardCacheKey)
+      .then((raw) => {
+        if (cancelled || !raw) return;
+        const parsed = JSON.parse(raw) as { name?: string | null; avatarUrl?: string | null };
+        if (parsed && typeof parsed === 'object') {
+          setCachedPartnerCard({
+            key: partnerCardCacheKey,
+            name: parsed.name ?? null,
+            avatarUrl: parsed.avatarUrl ?? null,
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [partnerCardCacheKey]);
+
+  useEffect(() => {
+    if (!partnerCardCacheKey || !partnerHit) return;
+    const name = partnerHit.nickname?.trim() || partnerHit.username?.trim() || null;
+    const avatarUrl = partnerHit.avatarUrl ?? null;
+    AsyncStorage.setItem(partnerCardCacheKey, JSON.stringify({ name, avatarUrl })).catch(() => {});
+  }, [partnerCardCacheKey, partnerHit]);
+
   const { watchList } = useWatchHistory(user?.id ?? null, authEpoch);
   const { featured } = useMemo(() => selectCinemaHomeHistory(watchList), [watchList]);
 
-  const [partnerState, setPartnerState] = useState<{
-    ownerKey: string;
-    partnerId: string | null;
-    profile: PartnerProfileSummary | null;
-  }>({ ownerKey, partnerId: null, profile: null });
-
-  useEffect(() => {
-    let active = true;
-    const ownerSnapshot = ownerKey;
-    const targetPartnerId = partnerId;
-
-    (async () => {
-      if (!targetPartnerId || !supabase) {
-        if (active && isOwnerKeyCurrent(ownerSnapshot)) {
-          setPartnerState({ ownerKey: ownerSnapshot, partnerId: null, profile: null });
-        }
-        return;
-      }
-      try {
-        const { data } = await supabase
-          .from('profiles')
-          .select('id, nickname, username, avatar_url')
-          .eq('id', targetPartnerId)
-          .maybeSingle();
-        if (active && isOwnerKeyCurrent(ownerSnapshot)) {
-          setPartnerState({
-            ownerKey: ownerSnapshot,
-            partnerId: targetPartnerId,
-            profile: (data as PartnerProfileSummary | null) ?? null,
-          });
-        }
-      } catch {
-        if (active && isOwnerKeyCurrent(ownerSnapshot)) {
-          setPartnerState({ ownerKey: ownerSnapshot, partnerId: targetPartnerId, profile: null });
-        }
-      }
-    })();
-
-    return () => {
-      active = false;
-    };
-  }, [partnerId, ownerKey, isOwnerKeyCurrent]);
-
-  const partnerProfile =
-    partnerState.ownerKey === ownerKey && partnerState.partnerId === partnerId
-      ? partnerState.profile
-      : null;
-
-  const selfDisplayName = profile?.nickname?.trim() || profile?.username?.trim() || '';
+  const selfDisplayName =
+    profileOverlay?.nickname?.trim() ||
+    liveMe?.nickname?.trim() ||
+    profile?.nickname?.trim() ||
+    profile?.username?.trim() ||
+    '';
   const selfInitial = selfDisplayName ? selfDisplayName.slice(0, 1).toUpperCase() : '';
+  const selfAvatarUrl =
+    profileOverlay?.avatarLocalUri || liveMe?.avatarUrl || profile?.avatar_url || null;
+  const activeCachedPartner =
+    partnerCardCacheKey && cachedPartnerCard?.key === partnerCardCacheKey ? cachedPartnerCard : null;
   const partnerDisplayName =
-    partnerProfile?.nickname?.trim() || partnerProfile?.username?.trim() || null;
+    partnerHit?.nickname?.trim() ||
+    partnerHit?.username?.trim() ||
+    activeCachedPartner?.name ||
+    profile?.bound_partner_nickname ||
+    null;
+  const partnerAvatarUrl = partnerHit?.avatarUrl ?? activeCachedPartner?.avatarUrl ?? null;
   const partnerInitial = partnerDisplayName ? partnerDisplayName.slice(0, 1).toUpperCase() : '';
 
   // 保持 Figma `247:428` 原稿固定副标题，不随当日饮水/三餐数据覆盖
@@ -100,11 +111,11 @@ export default function HomeScreen() {
 
   const handlePressPartner = () => {
     haptic.light();
-    if (partnerId) {
+    if (resolvedPartnerId) {
       router.push({
         pathname: '/chat_room',
         params: {
-          targetId: partnerId,
+          targetId: resolvedPartnerId,
           targetName: partnerDisplayName || '我的搭子',
         },
       });
@@ -118,11 +129,11 @@ export default function HomeScreen() {
       <SyncHomeView
         dark={isDark}
         subtitle={motto?.trim() || '与你的搭子，共享日常'}
-        selfAvatarUrl={profile?.avatar_url ?? null}
+        selfAvatarUrl={selfAvatarUrl}
         selfInitial={selfInitial}
-        partnerBound={Boolean(partnerId)}
+        partnerBound={Boolean(resolvedPartnerId)}
         partnerName={partnerDisplayName}
-        partnerAvatarUrl={partnerProfile?.avatar_url ?? null}
+        partnerAvatarUrl={partnerAvatarUrl}
         partnerInitial={partnerInitial}
         partnerFooterText={partnerFooterText}
         healthSummaryText={healthSummaryText}

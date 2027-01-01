@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAppTheme } from '../../context/ThemeContext';
@@ -35,6 +35,19 @@ export default function ActionSheetModal({
   const { isDark } = useAppTheme();
   const font = useSharedTypography();
   const insets = useSafeAreaInsets();
+  const pendingActionRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    if (visible) {
+      pendingActionRef.current = null;
+    }
+  }, [visible]);
+
+  const handleDismissed = useCallback(() => {
+    const fn = pendingActionRef.current;
+    pendingActionRef.current = null;
+    fn?.();
+  }, []);
 
   const sheetBg = isDark ? 'rgba(42, 43, 48, 0.96)' : 'rgba(255, 255, 255, 0.96)';
   const pressedBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(23, 23, 26, 0.05)';
@@ -51,7 +64,12 @@ export default function ActionSheetModal({
   };
 
   return (
-    <AppleSpringModal visible={visible} variant="sheet" onClose={onClose}>
+    <AppleSpringModal
+      visible={visible}
+      variant="sheet"
+      onClose={onClose}
+      onDismissed={handleDismissed}
+    >
       <View
         style={[
           styles.wrapper,
@@ -80,7 +98,14 @@ export default function ActionSheetModal({
                 accessibilityLabel={action.label}
                 onPress={() => {
                   haptic.light();
-                  action.onPress();
+                  // iOS 上先让当前 ActionSheet 的原生 Modal 彻底退场卸载，再执行后续动作（如打开自制相册/裁剪页/系统相册/通话页），
+                  // 根治 iPhone 17 Pro / 新版 iOS UIKit 双 Modal 并发呈现导致点击无反应的隐患。
+                  if (Platform.OS === 'ios') {
+                    pendingActionRef.current = action.onPress;
+                    onClose();
+                  } else {
+                    action.onPress();
+                  }
                 }}
                 style={({ pressed }) => [
                   styles.actionRow,
@@ -110,6 +135,7 @@ export default function ActionSheetModal({
           accessibilityLabel={cancelLabel}
           onPress={() => {
             haptic.light();
+            pendingActionRef.current = null;
             onClose();
           }}
           style={({ pressed }) => [

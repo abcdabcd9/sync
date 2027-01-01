@@ -124,7 +124,7 @@ export default function SettingsScreen() {
   const isTabletSplit = layout !== 'compact' && width >= 768;
 
   const router = useRouter();
-  const { signOut, isIdentityTransitioning } = useAuth()!;
+  const { user, signOut, isIdentityTransitioning } = useAuth()!;
   const [selectedRoute, setSelectedRoute] = useState<SettingsDetailRoute | null>(null);
   const splitContextValue = useMemo(
     () => ({ embedded: true, selectRoute: setSelectedRoute }),
@@ -357,7 +357,7 @@ export default function SettingsScreen() {
         <View style={styles.tabletDetailHost}>
           {ActiveDetailScreen ? (
             <SettingsSplitContext.Provider value={splitContextValue}>
-              <ActiveDetailScreen key={selectedRoute} />
+              <ActiveDetailScreen key={`${user?.id ?? 'guest'}::${selectedRoute}`} />
             </SettingsSplitContext.Provider>
           ) : (
             <View style={styles.tabletDetailPane}>

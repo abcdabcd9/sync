@@ -4,7 +4,7 @@ import type { PendingResumeTask } from '../context/BrowserSessionContext';
 import type { EpisodeItem } from '../types/cinema';
 import type { CinemaParams } from '../types/navigation';
 import React, { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Pressable, ScrollView, Platform, useWindowDimensions, PanResponder, Animated, TextInput, KeyboardAvoidingView, Keyboard, Dimensions, StatusBar, BackHandler, ActivityIndicator, AppState, Alert } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Pressable, ScrollView, Platform, useWindowDimensions, PanResponder, Animated, TextInput, KeyboardAvoidingView, Keyboard, Dimensions, StatusBar, BackHandler, ActivityIndicator, AppState, Alert, DeviceEventEmitter } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import * as Crypto from 'expo-crypto';
@@ -80,7 +80,6 @@ import {
   splitDuration,
 } from '../hooks/browser/skipIntroOutroLogic';
 
-const IS_ANDROID = Platform.OS === 'android';
 const IS_IOS = Platform.OS === 'ios';
 
 // 🐞 模块级「最近一次使用的影院房间号」：
@@ -102,6 +101,9 @@ interface RememberedCinemaRoom { ownerKey: string | null; roomId: string | null 
 type GestureMode = 'none' | 'horizontal' | 'brightness' | 'volume';
 
 let lastCinemaRoom: RememberedCinemaRoom = { ownerKey: null, roomId: null };
+DeviceEventEmitter.addListener('cinemaRoomClosed', () => {
+  lastCinemaRoom = { ownerKey: null, roomId: null };
+});
 // 模块级记录已消费的选集/切集请求 nonce：避免影院页最小化卸载后，
 // 从悬浮窗重新进入时把上一次已完成的切集请求再次消费（导致重新嗅探并把暂停中的视频自动播放）。
 let lastConsumedSwitchNonce: number | null = null;
@@ -642,8 +644,45 @@ export default function CinemaScreen() {
     queueMicrotask(() => {
       setActiveRoomId(targetRoom);
     });
-    (async () => { await Brightness.requestPermissionsAsync(); })();
   }, [routeRoomId, roomId, cinemaRoomId, setCinemaRoomId, currentOwnerKey]);
+
+  // 进入影院前记录原始亮度，离开影院或切后台时恢复系统亮度（窗口级调节无需申请 Android WRITE_SETTINGS 权限）
+  const initialBrightnessRef = useRef<number | null>(null);
+  useEffect(() => {
+    let mounted = true;
+    Brightness.getBrightnessAsync()
+      .then((val) => {
+        if (mounted && typeof val === 'number' && val >= 0) {
+          initialBrightnessRef.current = val;
+        }
+      })
+      .catch(() => {});
+    const restoreBrightness = () => {
+      if (Platform.OS === 'android') {
+        Brightness.restoreSystemBrightnessAsync().catch(() => {});
+      } else if (initialBrightnessRef.current !== null) {
+        Brightness.setBrightnessAsync(initialBrightnessRef.current).catch(() => {});
+      }
+    };
+    const appSub = AppState.addEventListener('change', (state) => {
+      if (state === 'background') restoreBrightness();
+    });
+    return () => {
+      mounted = false;
+      appSub.remove();
+      restoreBrightness();
+    };
+  }, []);
+
+  // 接通实时语音/视频通话时自动暂停影院播放，防止电影外放串入麦克风
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('SYNC_CALL_CONNECTED', () => {
+      try {
+        if (safePlayer?.playing) safePlayer.pause();
+      } catch {}
+    });
+    return () => sub.remove();
+  }, [safePlayer]);
 
   const wasImmersiveRef = useRef(false);
   const effectiveScreenLocked = isImmersive && isScreenLocked;
@@ -671,9 +710,10 @@ export default function CinemaScreen() {
   }, [isImmersive, effectiveScreenLocked]));
 
   useEffect(() => {
-    if (IS_ANDROID && isImmersive) StatusBar.setHidden(true, 'fade');
+    // 双端全屏统一平滑隐藏状态栏（覆盖 iPad 与竖屏全屏场景）
+    StatusBar.setHidden(isImmersive, 'fade');
     return () => {
-      if (IS_ANDROID) StatusBar.setHidden(false, 'fade');
+      StatusBar.setHidden(false, 'fade');
     };
   }, [isImmersive]);
 
@@ -1438,6 +1478,96 @@ export default function CinemaScreen() {
   useEffect(() => () => {
     if (indicatorClearTimerRef.current) clearTimeout(indicatorClearTimerRef.current);
   }, []);
+
+  // 🔔 双端断联 / 重连状态提示：仅响应房间连接状态跃迁，不影响任何视频播放与加载逻辑
+  const [partnerTemporarilyOffline, setPartnerTemporarilyOffline] = useState(false);
+  const prevRoomIdForNoticeRef = useRef<string | null>(roomId);
+  const prevPartnerStatusNoticeRef = useRef<string>(safePartnerStatus);
+  const hadPartnerJoinedRef = useRef<boolean>(partnerJoined);
+  const lastPartnerNameRef = useRef<string>('');
+
+  useEffect(() => {
+    const remote = roomMembers.find((m) => !m.isSelf && m.name && m.name !== '房间成员');
+    if (remote?.name) {
+      lastPartnerNameRef.current = remote.name;
+    }
+  }, [roomMembers]);
+
+  useEffect(() => {
+    const scheduleNotice = (
+      nextOffline: boolean | null,
+      message?: string,
+      durationMs: number = 2600,
+    ) => {
+      queueMicrotask(() => {
+        if (nextOffline !== null) setPartnerTemporarilyOffline(nextOffline);
+        if (message) flashIndicator(message, durationMs);
+      });
+    };
+
+    if (prevRoomIdForNoticeRef.current !== roomId) {
+      prevRoomIdForNoticeRef.current = roomId;
+      prevPartnerStatusNoticeRef.current = safePartnerStatus;
+      hadPartnerJoinedRef.current = partnerJoined;
+      lastPartnerNameRef.current = '';
+      scheduleNotice(false);
+      return;
+    }
+    if (isLocalMedia || isOwnerMismatch) {
+      prevPartnerStatusNoticeRef.current = safePartnerStatus;
+      return;
+    }
+
+    const prevStatus = prevPartnerStatusNoticeRef.current;
+    if (prevStatus === safePartnerStatus) return;
+    prevPartnerStatusNoticeRef.current = safePartnerStatus;
+
+    const partnerLabel = lastPartnerNameRef.current || '对方';
+    const wasSelfDisconnected = prevStatus.includes('已断开');
+    const isSelfDisconnected = safePartnerStatus.includes('已断开');
+
+    if (isSelfDisconnected) {
+      scheduleNotice(null, '网络已断开，正在尝试重连...', 3200);
+      return;
+    }
+    if (safePartnerStatus === '放映已结束') {
+      hadPartnerJoinedRef.current = false;
+      scheduleNotice(false, '对方已结束本次放映', 3000);
+      return;
+    }
+    if (wasSelfDisconnected) {
+      if (safePartnerStatus === '对方已加入房间') {
+        hadPartnerJoinedRef.current = true;
+        scheduleNotice(false, '网络已恢复，已重新连接并同步', 2800);
+      } else {
+        scheduleNotice(null, '网络已恢复，等待对方加入', 2400);
+      }
+      return;
+    }
+    if (safePartnerStatus === '对方已加入房间') {
+      const wasOffline =
+        partnerTemporarilyOffline ||
+        (hadPartnerJoinedRef.current && prevStatus === '等待对方加入...');
+      hadPartnerJoinedRef.current = true;
+      scheduleNotice(
+        false,
+        wasOffline ? `${partnerLabel} 已重新连接，同步已恢复` : `${partnerLabel} 已加入观影房间`,
+        2600,
+      );
+      return;
+    }
+    if (prevStatus === '对方已加入房间' && safePartnerStatus === '等待对方加入...') {
+      scheduleNotice(true, `${partnerLabel} 暂时断开了连接，等待重连...`, 3200);
+    }
+  }, [
+    roomId,
+    safePartnerStatus,
+    partnerJoined,
+    partnerTemporarilyOffline,
+    isLocalMedia,
+    isOwnerMismatch,
+    flashIndicator,
+  ]);
 
   const handleSkipOutro = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -2448,14 +2578,22 @@ export default function CinemaScreen() {
                 ? '无需联网 · 秒开秒拖'
                 : safePartnerStatus.includes('已断开')
                   ? safePartnerStatus
-                  : (partnerJoined ? '播放已同步' : '等待对方加入')
+                  : partnerJoined
+                    ? '播放已同步'
+                    : partnerTemporarilyOffline
+                      ? '对方暂时断联，等待重连...'
+                      : '等待对方加入'
             }
             connectionLabel={
               isLocalMedia
                 ? '离线本地'
                 : safePartnerStatus.includes('已断开')
                   ? '连接断开'
-                  : (partnerJoined ? '连接正常' : '等待连接')
+                  : partnerJoined
+                    ? '连接正常'
+                    : partnerTemporarilyOffline
+                      ? '对方断联'
+                      : '等待连接'
             }
             onlineLabel={`${roomMembers.length} 人在线`}
             connected={partnerJoined}
@@ -2537,7 +2675,13 @@ export default function CinemaScreen() {
               playing={isPlaying}
               mediaTitle={mediaTitle}
               episodeLabel={isLocalMedia ? '本地视频' : (currentEpisodeLabel || '第 1 集')}
-              syncLabel={isLocalMedia ? '本地离线播放' : safePartnerStatus}
+              syncLabel={
+                isLocalMedia
+                  ? '本地离线播放'
+                  : partnerTemporarilyOffline && !safePartnerStatus.includes('已断开') && !partnerJoined
+                    ? '对方暂时断联，等待重连...'
+                    : safePartnerStatus
+              }
               connected={partnerJoined}
               rate={selectedRate}
               opacity={controlsOpacity}

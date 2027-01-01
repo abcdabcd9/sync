@@ -25,7 +25,6 @@ import { useAppTheme } from '../context/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import { useAccountSwitcher } from '../hooks/useAccountSwitcher';
 import { readProfileCache } from '../hooks/profile/useProfileCache';
-import { supabase } from '../services/supabase';
 import GlassSurface from '../components/ui/GlassSurface';
 import SemanticIcon from '../components/ui/SemanticIcon';
 import ActionSheetModal from '../components/ui/ActionSheetModal';
@@ -34,28 +33,36 @@ import { chatColors } from '../components/chat/chatDesign';
 
 type AuthStep = 'welcome' | 'login' | 'relogin' | 'register';
 
-// 🔒 安全审计 #12：将 Supabase 原始错误映射为友好文案，避免泄露表名/约束名/SQL 细节
+// 🔒 安全审计 #12：将认证原始错误映射为友好中文文案，避免泄露底层细节；已本地化的中文文案直接透传
 const mapAuthError = (error: AuthErrorLike | null, isLoginMode: boolean) => {
   const code = error?.code || '';
-  const raw = (error?.message || '').toLowerCase();
+  const msg = (error?.message || '').trim();
+  const raw = msg.toLowerCase();
 
-  if (code === 'invalid_credentials' || raw.includes('invalid login credentials')) {
+  if (code === 'invalid_credentials' || raw.includes('invalid login credentials') || raw.includes('invalid_credentials')) {
     return '登录失败，请检查账号密码';
   }
   if (code === 'email_not_confirmed' || raw.includes('email not confirmed')) {
     return '邮箱尚未验证，请先前往邮箱点击验证链接';
   }
-  if (code === 'user_already_exists' || code === 'email_exists' || raw.includes('already registered')) {
+  if (code === 'user_already_exists' || code === 'email_exists' || raw.includes('already registered') || raw.includes('username_taken')) {
     return '该邮箱已被注册，请直接登录';
   }
-  if (code === 'weak_password' || raw.includes('password should be at least')) {
-    return '密码强度不足，请设置至少 8 位密码';
+  if (code === 'weak_password' || raw.includes('password should be at least') || raw.includes('password_too_short')) {
+    if (msg && /[\u4e00-\u9fa5]/.test(msg) && msg.length <= 60) {
+      return msg;
+    }
+    return '密码强度不足，请设置至少 8 位包含字母与数字的密码';
   }
-  if (code === 'over_email_send_rate_limit' || raw.includes('rate limit')) {
+  if (code === 'over_email_send_rate_limit' || raw.includes('rate limit') || raw.includes('rate_limited')) {
     return '操作过于频繁，请稍后再试';
   }
   if (raw.includes('network') || raw.includes('fetch')) {
     return '网络连接失败，请稍后重试';
+  }
+  // useAuth.tsx 已映射好的安全中文错误直接透传，避免吞掉如「邮箱格式错误」等明确提示
+  if (msg && /[\u4e00-\u9fa5]/.test(msg) && msg.length <= 60) {
+    return msg;
   }
   return isLoginMode ? '登录失败，请检查账号密码' : '注册失败，请稍后重试';
 };
@@ -98,17 +105,26 @@ export default function AuthScreen() {
 
   const [shakeAnim] = useState(() => new Animated.Value(0));
 
-  // 加载上次记住账号的实时缓存头像
+  // 加载上次记住账号的实时缓存头像（切换或清空时显式置 null）
   useEffect(() => {
-    if (!lastAccount?.id) return;
     let cancelled = false;
+    if (!lastAccount?.id) {
+      setTimeout(() => {
+        if (!cancelled) setCachedAvatarUrl(null);
+      }, 0);
+      return () => {
+        cancelled = true;
+      };
+    }
     readProfileCache(lastAccount.id)
       .then((rec) => {
-        if (!cancelled && rec?.avatar_url) {
-          setCachedAvatarUrl(rec.avatar_url);
+        if (!cancelled) {
+          setCachedAvatarUrl(rec?.avatar_url || null);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setCachedAvatarUrl(null);
+      });
     return () => {
       cancelled = true;
     };
@@ -135,10 +151,11 @@ export default function AuthScreen() {
     ]).start();
   };
 
-  // 🔒 安全审计 #11：密码强度校验（至少 8 位），返回 null 表示通过
+  // 🔒 密码强度校验（与服务端 convex/auth.ts MIN_PASSWORD_LEN = 8 严格一致）
   const validatePassword = (pwd: string) => {
     if (!pwd) return '请输入密码';
-    if (pwd.length < 8) return '密码至少需要 8 位字符';
+    if (/^\s|\s$/.test(pwd)) return '密码首尾不能包含空格';
+    if ([...pwd].length < 8) return '密码至少需要 8 位字符';
     if (!/[a-zA-Z]/.test(pwd)) return '密码需包含至少一个字母';
     if (!/\d/.test(pwd)) return '密码需包含至少一个数字';
     return null;
@@ -212,57 +229,17 @@ export default function AuthScreen() {
   };
 
   const handleOtpLogin = async () => {
-    const targetEmail = email.trim();
-    if (!targetEmail.includes('@')) {
-      triggerErrorShake('请先填写完整邮箱地址，再发送登录验证码');
-      return;
-    }
-    if (!supabase) {
-      triggerErrorShake('登录服务暂不可用');
-      return;
-    }
-    setLoading(true);
-    setErrorMsg('');
-    try {
-      const { error } = await supabase.auth.signInWithOtp({ email: targetEmail });
-      if (error) {
-        triggerErrorShake(mapAuthError({ code: error.code ?? '', message: error.message }, true));
-      } else {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        Alert.alert('登录验证邮件已发送', `已向 ${targetEmail} 发送登录验证邮件，请查收邮箱完成登录。`);
-      }
-    } catch {
-      triggerErrorShake('发送失败，请稍后重试');
-    } finally {
-      setLoading(false);
-    }
+    Alert.alert(
+      '暂未开启邮箱验证码登录',
+      '当前版本已升级至 Convex 极速直连认证，请直接使用邮箱与密码登录。',
+    );
   };
 
   const handleResetPassword = async () => {
-    const targetEmail = email.trim();
-    if (!targetEmail.includes('@')) {
-      triggerErrorShake('请先填写完整邮箱地址，再发送密码重置邮件');
-      return;
-    }
-    if (!supabase) {
-      triggerErrorShake('服务暂不可用');
-      return;
-    }
-    setLoading(true);
-    setErrorMsg('');
-    try {
-      const { error } = await supabase.auth.resetPasswordForEmail(targetEmail);
-      if (error) {
-        triggerErrorShake(mapAuthError({ code: error.code ?? '', message: error.message }, true));
-      } else {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        Alert.alert('重置邮件已发送', `已向 ${targetEmail} 发送找回密码邮件，请查收邮箱重设密码。`);
-      }
-    } catch {
-      triggerErrorShake('发送失败，请稍后重试');
-    } finally {
-      setLoading(false);
-    }
+    Alert.alert(
+      '找回密码',
+      '当前版本暂未开通邮件重置通道，请使用原密码登录或注册新账号。',
+    );
   };
 
   const handleClose = () => {
@@ -478,7 +455,7 @@ export default function AuthScreen() {
 
             <Text style={[styles.formSubHint, font('400'), { color: mutedText }]}>
               {isRegister
-                ? '注册后需前往邮箱点击验证链接激活账号'
+                ? '注册后自动登录，无需等待验证邮件'
                 : '上述邮箱与密码仅用于 Sync 登录验证'}
             </Text>
 

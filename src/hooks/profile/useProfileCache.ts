@@ -1,7 +1,9 @@
 // --- START OF FILE src/hooks/profile/useProfileCache.ts ---
 import { useCallback, useEffect, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { supabase } from '../../services/supabase';
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
+import { convexClient } from '../../services/convex';
 import type { NormalizedProfile } from '../../types/user';
 
 /**
@@ -40,6 +42,7 @@ export type ProfileCacheRecord = Partial<NormalizedProfile> & {
   id?: string | null;
   sync_id?: string | null;
   nickname?: string | null;
+  cover_url?: string | null;
   bound_partner_nickname?: string | null;
 };
 
@@ -163,14 +166,18 @@ export interface FetchProfileResult {
 }
 
 /**
- * 带超时保护的云端 profiles 查询。
- * 超时不会抛错到调用方，而是返回 { data: null, error }，由调用方决定降级策略。
+ * 带超时保护的云端个人资料查询（Convex）。
+ * 超时或异常不会抛错到调用方，而是返回 { data: null, error }，由调用方决定降级策略。
  */
 export async function fetchProfileFromCloud(
   userId: string | null | undefined,
-  columns = 'id, username, sync_id, nickname'
+  _columns = 'id, username, sync_id, nickname'
 ): Promise<FetchProfileResult> {
   if (!userId) return { data: null, error: new Error('no-user') };
+  if (!convexClient) return { data: null, error: new Error('convex-not-configured') };
+  if (!convexClient.connectionState().isWebSocketConnected) {
+    return { data: null, error: new Error('offline') };
+  }
 
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
@@ -178,19 +185,48 @@ export async function fetchProfileFromCloud(
       timer = setTimeout(() => reject(new Error('profile-fetch-timeout')), CLOUD_TIMEOUT_MS);
     });
 
-    // `supabase` 在配置校验失败时为 null（见 services/supabase.ts）。
-    // 原 JS 实现直接调用 `.from(...)`，此处保持同一调用形态：
-    // 若为 null 则抛 TypeError，由下方 catch 统一降级为 { data: null, error }。
-    const client = supabase as NonNullable<typeof supabase>;
-    const queryPromise = client
-      .from('profiles')
-      .select(columns)
-      .eq('id', userId)
-      .single();
+    const queryPromise = convexClient.query(api.users.getMe, {});
+    const me = await Promise.race([queryPromise, timeoutPromise]);
 
-    const { data, error } = await Promise.race([queryPromise, timeoutPromise]);
-    if (error) return { data: null, error };
-    return { data: normalizeProfile(data as ProfileCacheRecord | null), error: null };
+    if (me && me.id === userId) {
+      return {
+        data: normalizeProfile({
+          id: me.id,
+          username: me.username,
+          sync_id: me.syncId,
+          nickname: me.nickname,
+          motto: me.bio ?? null,
+          avatar_url: me.avatarUrl ?? null,
+          cover_url: me.coverUrl ?? null,
+          bound_partner_id: me.partnerId ?? null,
+          last_id_modified_at: me.syncIdUpdatedAt
+            ? new Date(me.syncIdUpdatedAt).toISOString()
+            : null,
+        }),
+        error: null,
+      };
+    }
+
+    // 回退：若查询非当前登录用户，走 getProfilesByIds
+    const others = await Promise.race([
+      convexClient.query(api.users.getProfilesByIds, { ids: [userId as Id<'users'>] }),
+      timeoutPromise,
+    ]);
+    const hit = others?.[0];
+    if (!hit) return { data: null, error: new Error('profile-not-found') };
+    return {
+      data: normalizeProfile({
+        id: hit.id,
+        username: hit.username,
+        sync_id: hit.syncId,
+        nickname: hit.nickname,
+        motto: hit.bio ?? null,
+        avatar_url: hit.avatarUrl ?? null,
+        cover_url: hit.coverUrl ?? null,
+        bound_partner_id: hit.partnerId ?? null,
+      }),
+      error: null,
+    };
   } catch (e) {
     return { data: null, error: e };
   } finally {
@@ -321,9 +357,14 @@ export function useProfileCache(
 
   /** 本地乐观更新（如保存昵称/Sync ID 成功后），同时回写缓存 */
   const updateLocalProfile = useCallback((patch: ProfileCacheRecord) => {
+    const activeUid = paramsRef.current.userId;
     setProfile(prev => {
       const next = normalizeProfile({ ...(prev || {}), ...patch });
-      if (next?.id) writeProfileCache(next, generationRef.current);
+      if (next?.id && (!activeUid || next.id === activeUid)) {
+        const curGen = getProfileCacheGeneration();
+        generationRef.current = curGen;
+        writeProfileCache(next, curGen);
+      }
       return next;
     });
   }, []);

@@ -157,6 +157,22 @@ export default function HiddenSnifferWebView({
     [log, mode, onMediaFound, onEpisodeList]
   );
 
+  // 兜底全局总超时：即使页面 onError / 被站点拦截挂起从未触发 onLoadEnd，25 秒后也会安全释放隐藏 WebView
+  React.useEffect(() => {
+    const hardTimer = setTimeout(() => {
+      if (mode === 'list') {
+        if (!episodeListRef.current) {
+          onEpisodeList?.([]);
+        }
+        onTimeout?.();
+      } else if (!foundRef.current) {
+        log('⏱ 全局总超时，强制释放隐藏 WebView');
+        onTimeout?.();
+      }
+    }, 25000);
+    return () => clearTimeout(hardTimer);
+  }, [url, mode, log, onEpisodeList, onTimeout]);
+
   const handleLoadEnd = useCallback<NonNullable<WebViewHandlers['onLoadEnd']>>(
     (e) => {
       loadEndCountRef.current += 1;
@@ -236,7 +252,17 @@ export default function HiddenSnifferWebView({
         onMessage={handleMessage}
         onLoadEnd={handleLoadEnd}
         onShouldStartLoadWithRequest={handleShouldStartLoad}
-        onError={(e) => log(`WebView onError: ${e?.nativeEvent?.description || ''}`)}
+        onError={(e) => {
+          log(`WebView onError: ${e?.nativeEvent?.description || ''}`);
+          schedule(() => {
+            if (mode === 'list') {
+              if (!episodeListRef.current) onEpisodeList?.([]);
+              onTimeout?.();
+            } else if (!foundRef.current) {
+              onTimeout?.();
+            }
+          }, 3000);
+        }}
         setSupportMultipleWindows={false}
         userAgent={MOBILE_UA}
         sharedCookiesEnabled

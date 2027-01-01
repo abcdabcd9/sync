@@ -3,7 +3,10 @@ import React, { useEffect, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams } from 'expo-router';
+import { useQuery } from 'convex/react';
 
+import { api } from '../../../convex/_generated/api';
+import { enqueueOutboxOp, useOutboxFriendMetaOverlay } from '../../services/offlineOutbox';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
@@ -35,26 +38,61 @@ export default function FriendPermissionScreen() {
   const { id, nickname } = useLocalSearchParams<Partial<FriendPermissionParams> & { id?: string }>();
 
   const storageKey = `@friend_permission_${user?.id || 'guest'}_${id || 'default'}`;
-  const [selected, setSelected] = useState<string>('all');
+  const liveFriends = useQuery(api.friends.listFriends, user && id ? {} : 'skip');
+  const liveFriend = liveFriends?.find((f) => f.id === id) ?? null;
+  const metaOverlay = useOutboxFriendMetaOverlay(user?.id, id);
+  const [localOverride, setLocalOverride] = useState<{ key: string; value: string } | null>(null);
+  const [diskVal, setDiskVal] = useState<{ key: string; value: string } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     AsyncStorage.getItem(storageKey)
       .then((val) => {
-        if (!cancelled && (val === 'all' || val === 'chat')) {
-          setSelected(val);
+        if (!cancelled) {
+          setDiskVal({ key: storageKey, value: val === 'chat' ? 'chat' : 'all' });
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setDiskVal({ key: storageKey, value: 'all' });
+      });
     return () => {
       cancelled = true;
     };
   }, [storageKey]);
 
+  const outboxVal =
+    metaOverlay &&
+    (metaOverlay.hideMyMoments !== undefined || metaOverlay.hideTheirMoments !== undefined)
+      ? metaOverlay.hideMyMoments || metaOverlay.hideTheirMoments
+        ? 'chat'
+        : 'all'
+      : null;
+  const cloudVal = liveFriend
+    ? liveFriend.hideMyMoments || liveFriend.hideTheirMoments
+      ? 'chat'
+      : 'all'
+    : null;
+  const selected =
+    outboxVal ??
+    (localOverride && localOverride.key === storageKey ? localOverride.value : null) ??
+    cloudVal ??
+    (diskVal && diskVal.key === storageKey ? diskVal.value : 'all');
+
   const handlePick = (key: string) => {
     haptic.selection();
-    setSelected(key);
+    setLocalOverride({ key: storageKey, value: key });
     AsyncStorage.setItem(storageKey, key).catch(() => {});
+    if (user?.id && id) {
+      const chatOnly = key === 'chat';
+      enqueueOutboxOp(user.id, {
+        kind: 'friend.updateMeta',
+        payload: {
+          friendId: id,
+          hideMyMoments: chatOnly,
+          hideTheirMoments: chatOnly,
+        },
+      });
+    }
     haptic.success();
   };
 

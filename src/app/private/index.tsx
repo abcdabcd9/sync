@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Animated,
@@ -19,6 +19,15 @@ import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useQuery } from 'convex/react';
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
+import {
+  cancelPendingNoteCreate,
+  enqueueOutboxOp,
+  onOutboxNoteSynced,
+  useOutboxPrivateNoteOverlay,
+} from '../../services/offlineOutbox';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
@@ -31,6 +40,7 @@ import { profileColors, profileType } from '../../components/profile/profileDesi
 
 interface PrivateNote {
   id: string;
+  cloudId?: Id<'privateNotes'>;
   title: string;
   body: string;
   updatedAt: number;
@@ -233,10 +243,41 @@ export default function PrivateSpaceScreen() {
   const insets = useSafeAreaInsets();
   const { user } = useAuth()!;
 
-  const storageKey = `@sync_private_vault_v1_${user?.id || 'guest'}`;
+  const uid = user?.id || 'guest';
+  const storageKey = `@sync_private_vault_v1_${uid}`;
+  const cloudCacheKey = `@sync_private_cloud_notes_v1_${uid}`;
   const [tab, setTab] = useState<'notes' | 'photos'>('notes');
-  const [vault, setVault] = useState<PrivateVaultData>({ notes: [], photos: [] });
+  const [vaultState, setVaultState] = useState<{ owner: string; data: PrivateVaultData }>({
+    owner: uid,
+    data: { notes: [], photos: [] },
+  });
+  const vault = useMemo<PrivateVaultData>(
+    () => (vaultState.owner === uid ? vaultState.data : { notes: [], photos: [] }),
+    [vaultState, uid],
+  );
+  const setVault = useCallback(
+    (updater: PrivateVaultData | ((prev: PrivateVaultData) => PrivateVaultData)) => {
+      setVaultState((prev) => {
+        const base = prev.owner === uid ? prev.data : { notes: [], photos: [] };
+        const next = typeof updater === 'function' ? updater(base) : updater;
+        return { owner: uid, data: next };
+      });
+    },
+    [uid],
+  );
+
+  type CachedCloudNote = { _id: Id<'privateNotes'>; title: string; content: string; updatedAt: number };
+  const [cachedCloudState, setCachedCloudState] = useState<{ owner: string; notes: CachedCloudNote[] }>({
+    owner: uid,
+    notes: [],
+  });
+  const cachedCloudNotes = useMemo(
+    () => (cachedCloudState.owner === uid ? cachedCloudState.notes : []),
+    [cachedCloudState, uid],
+  );
   const [swipedNoteId, setSwipedNoteId] = useState<string | null>(null);
+
+  const cloudNotes = useQuery(api.social.listPrivateNotes, user ? {} : 'skip');
 
   const [editingNote, setEditingNote] = useState<PrivateNote | null>(null);
   const [noteModalOpen, setNoteModalOpen] = useState(false);
@@ -247,20 +288,114 @@ export default function PrivateSpaceScreen() {
 
   useEffect(() => {
     let cancelled = false;
-    AsyncStorage.getItem(storageKey)
-      .then((raw) => {
-        if (cancelled || !raw) return;
-        const parsed = JSON.parse(raw) as Partial<PrivateVaultData>;
-        setVault({
-          notes: Array.isArray(parsed.notes) ? parsed.notes : [],
-          photos: Array.isArray(parsed.photos) ? parsed.photos : [],
-        });
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setSwipedNoteId(null);
+      setEditingNote(null);
+      setNoteModalOpen(false);
+      setPreviewPhoto(null);
+      setPhotoPickerOpen(false);
+    });
+    Promise.all([
+      AsyncStorage.getItem(storageKey).catch(() => null),
+      AsyncStorage.getItem(cloudCacheKey).catch(() => null),
+    ])
+      .then(([raw, rawCloud]) => {
+        if (cancelled) return;
+        let nextVault: PrivateVaultData = { notes: [], photos: [] };
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw) as Partial<PrivateVaultData>;
+            nextVault = {
+              notes: Array.isArray(parsed.notes) ? parsed.notes : [],
+              photos: Array.isArray(parsed.photos) ? parsed.photos : [],
+            };
+          } catch {}
+        }
+        let nextCloud: CachedCloudNote[] = [];
+        if (rawCloud) {
+          try {
+            const parsed = JSON.parse(rawCloud) as CachedCloudNote[];
+            if (Array.isArray(parsed)) nextCloud = parsed;
+          } catch {}
+        }
+        setVaultState({ owner: uid, data: nextVault });
+        setCachedCloudState({ owner: uid, notes: nextCloud });
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) {
+          setVaultState({ owner: uid, data: { notes: [], photos: [] } });
+          setCachedCloudState({ owner: uid, notes: [] });
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [storageKey]);
+  }, [uid, storageKey, cloudCacheKey]);
+
+  useEffect(() => {
+    if (!cloudNotes || !user?.id) return;
+    const slim: CachedCloudNote[] = cloudNotes.map((cn) => ({
+      _id: cn._id,
+      title: cn.title,
+      content: cn.content,
+      updatedAt: cn.updatedAt,
+    }));
+    AsyncStorage.setItem(cloudCacheKey, JSON.stringify(slim)).catch(() => {});
+  }, [cloudNotes, user?.id, cloudCacheKey]);
+
+  const noteOverlay = useOutboxPrivateNoteOverlay(user?.id);
+
+  // 离线新建笔记自动上云成功后，移除对应的本地临时占位条
+  useEffect(() => {
+    return onOutboxNoteSynced((localId) => {
+      setVault((prev) => {
+        const nextNotes = prev.notes.filter((n) => n.id !== localId);
+        if (nextNotes.length === prev.notes.length) return prev;
+        const next = { ...prev, notes: nextNotes };
+        AsyncStorage.setItem(storageKey, JSON.stringify(next)).catch(() => {});
+        return next;
+      });
+    });
+  }, [storageKey, setVault]);
+
+  // 纯派生合并 Convex 云端笔记（含离线冷启动本地快照）+ 离线队列增改删覆盖层 + 本机未同步笔记
+  const visibleNotes = useMemo<PrivateNote[]>(() => {
+    const upsertByNoteId = new Map<string, (typeof noteOverlay.upserts)[number]>();
+    const pendingCreates: PrivateNote[] = [];
+    for (const u of noteOverlay.upserts) {
+      if (u.noteId) {
+        upsertByNoteId.set(u.noteId, u);
+      } else {
+        pendingCreates.push({
+          id: u.localId,
+          title: u.title || '无标题笔记',
+          body: u.content,
+          updatedAt: u.updatedAt,
+        });
+      }
+    }
+
+    const baseCloud = cloudNotes ?? cachedCloudNotes;
+    const cloudMapped: PrivateNote[] = baseCloud
+      .filter((cn) => !noteOverlay.deletedIds.has(String(cn._id)))
+      .map((cn) => {
+        const pendingEdit = upsertByNoteId.get(String(cn._id));
+        return {
+          id: cn._id,
+          cloudId: cn._id,
+          title: (pendingEdit ? pendingEdit.title : cn.title) || '无标题笔记',
+          body: pendingEdit ? pendingEdit.content : cn.content,
+          updatedAt: pendingEdit ? pendingEdit.updatedAt : cn.updatedAt,
+        };
+      });
+
+    const knownIds = new Set([...cloudMapped.map((n) => n.id), ...pendingCreates.map((n) => n.id)]);
+    const unsyncedLocal = vault.notes.filter(
+      (n) => !n.cloudId && !knownIds.has(n.id) && !noteOverlay.deletedIds.has(n.id),
+    );
+    return [...cloudMapped, ...pendingCreates, ...unsyncedLocal].sort((a, b) => b.updatedAt - a.updatedAt);
+  }, [cloudNotes, cachedCloudNotes, vault.notes, noteOverlay]);
 
   const commitVault = useCallback(
     (updater: (prev: PrivateVaultData) => PrivateVaultData) => {
@@ -270,7 +405,7 @@ export default function PrivateSpaceScreen() {
         return next;
       });
     },
-    [storageKey],
+    [storageKey, setVault],
   );
 
   const openNewNote = () => {
@@ -296,16 +431,18 @@ export default function PrivateSpaceScreen() {
       Alert.alert('请输入内容', '笔记标题和正文不能同时为空。');
       return;
     }
-    if (editingNote) {
+    const localTempId = editingNote ? editingNote.id : `pn_${Date.now()}`;
+    const existingCloudId = editingNote?.cloudId;
+    if (editingNote && !existingCloudId) {
       commitVault((prev) => ({
         ...prev,
         notes: prev.notes.map((n) =>
           n.id === editingNote.id ? { ...n, title: t, body: b, updatedAt: Date.now() } : n,
         ),
       }));
-    } else {
+    } else if (!editingNote && !user?.id) {
       const nextNote: PrivateNote = {
-        id: `pn_${Date.now()}`,
+        id: localTempId,
         title: t,
         body: b,
         updatedAt: Date.now(),
@@ -314,9 +451,22 @@ export default function PrivateSpaceScreen() {
     }
     setNoteModalOpen(false);
     haptic.success();
+
+    if (user?.id) {
+      enqueueOutboxOp(user.id, {
+        kind: 'social.upsertPrivateNote',
+        payload: {
+          localId: localTempId,
+          ...(existingCloudId ? { noteId: String(existingCloudId) } : {}),
+          title: t,
+          content: b,
+        },
+      });
+    }
   };
 
   const handleDeleteNote = (noteId: string) => {
+    const target = visibleNotes.find((n) => n.id === noteId);
     haptic.warning();
     Alert.alert('删除私密笔记', '删除后无法恢复，确定删除吗？', [
       { text: '取消', style: 'cancel' },
@@ -326,6 +476,16 @@ export default function PrivateSpaceScreen() {
         onPress: () => {
           commitVault((prev) => ({ ...prev, notes: prev.notes.filter((n) => n.id !== noteId) }));
           setNoteModalOpen(false);
+          if (user?.id) {
+            if (target?.cloudId) {
+              enqueueOutboxOp(user.id, {
+                kind: 'social.deletePrivateNote',
+                payload: { noteId: String(target.cloudId) },
+              });
+            } else {
+              cancelPendingNoteCreate(user.id, noteId);
+            }
+          }
           haptic.success();
         },
       },
@@ -395,7 +555,7 @@ export default function PrivateSpaceScreen() {
       <View style={[styles.segmentBar, { backgroundColor: palette.cardBg }]}>
         {(
           [
-            { key: 'notes', label: `私密笔记 (${vault.notes.length})` },
+            { key: 'notes', label: `私密笔记 (${visibleNotes.length})` },
             { key: 'photos', label: `私密相册 (${vault.photos.length})` },
           ] as const
         ).map((item) => {
@@ -427,7 +587,7 @@ export default function PrivateSpaceScreen() {
       </View>
 
       {tab === 'notes' ? (
-        vault.notes.length === 0 ? (
+        visibleNotes.length === 0 ? (
           <View style={styles.emptyOpenWrap}>
             <SemanticIcon name="lock" size={38} color={palette.mutedText} />
             <Text style={[profileType.tileTitle, font('500'), styles.title, { color: palette.primaryText }]}>
@@ -449,7 +609,7 @@ export default function PrivateSpaceScreen() {
           </View>
         ) : (
           <View style={styles.noteListOpen}>
-            {vault.notes.map((note, index) => (
+            {visibleNotes.map((note, index) => (
               <SwipeablePrivateNoteRow
                 key={note.id}
                 note={note}
@@ -528,7 +688,9 @@ export default function PrivateSpaceScreen() {
               </GlassSurface>
             </Pressable>
             <Pressable
-              onPress={handleSaveNote}
+              onPress={() => {
+                void handleSaveNote();
+              }}
               accessibilityRole="button"
               accessibilityLabel="保存笔记"
               style={({ pressed }) => [pressed && styles.pressed]}

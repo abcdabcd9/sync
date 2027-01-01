@@ -147,16 +147,21 @@ export const buildAdCleanupScript = (): string => `
       // 4️⃣ 动态内容持续清理（节流 800ms，避免性能损耗）
       var scheduled = false;
       var scheduleCleanup = function() {
+        if (window.__syncAdBlockEnabled === false) return;
         if (scheduled) return;
         scheduled = true;
         setTimeout(function() {
           scheduled = false;
+          if (window.__syncAdBlockEnabled === false) return;
           runCleanup();
         }, 800);
       };
       try {
         var observer = new MutationObserver(scheduleCleanup);
+        window.__syncAdObservers = window.__syncAdObservers || [];
+        window.__syncAdObservers.push(observer);
         var startObserve = function() {
+          if (window.__syncAdBlockEnabled === false) return;
           if (document.body) observer.observe(document.body, { childList: true, subtree: true });
         };
         if (document.body) startObserve();

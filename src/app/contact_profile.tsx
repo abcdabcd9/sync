@@ -2,9 +2,15 @@ import type { ContactProfileParams } from '../types/navigation';
 import React, { useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useQuery } from 'convex/react';
 
+import { api } from '../../convex/_generated/api';
+import type { Id } from '../../convex/_generated/dataModel';
 import { useAppTheme } from '../context/ThemeContext';
+import { useAuth } from '../hooks/useAuth';
 import { useHealthData } from '../hooks/useHealthData';
+import { sendAgoraChatMessage } from '../services/agoraChat';
+import { useOutboxFriendMetaOverlay } from '../services/offlineOutbox';
 import { haptic } from '../constants/haptics';
 import ChatAvatar from '../components/chat/ChatAvatar';
 import ChatSubPageFrame from '../components/chat/ChatSubPageFrame';
@@ -25,13 +31,32 @@ export default function ContactProfileScreen() {
   const palette = isDark ? chatColors.dark : chatColors.light;
   const font = useSharedTypography();
   const router = useRouter();
+  const { user } = useAuth()!;
   const health = useHealthData();
 
   const { id, nickname, sync_id, username, remark } =
     useLocalSearchParams<Partial<ContactProfileParams>>();
 
-  const displayName = remark || nickname || username || '未知用户';
-  const displayId = sync_id || username || '';
+  const liveProfiles = useQuery(
+    api.users.getProfilesByIds,
+    user && id ? { ids: [id as Id<'users'>] } : 'skip',
+  );
+  const liveFriends = useQuery(api.friends.listFriends, user && id ? {} : 'skip');
+  const metaOverlay = useOutboxFriendMetaOverlay(user?.id, id);
+  const liveProfile = liveProfiles?.[0] ?? null;
+  const liveFriendEntry = liveFriends?.find((f) => f.id === id) ?? null;
+
+  const liveRemark =
+    metaOverlay?.remark !== undefined
+      ? metaOverlay.remark
+      : liveFriendEntry
+        ? liveFriendEntry.remark || ''
+        : remark || '';
+  const liveNickname = liveProfile?.nickname || liveFriendEntry?.nickname || nickname || username || '';
+  const displayName = liveRemark || liveNickname || '未知用户';
+  const displayId = liveProfile?.syncId || liveFriendEntry?.syncId || sync_id || username || '';
+  const avatarUrl = liveProfile?.avatarUrl ?? liveFriendEntry?.avatarUrl ?? null;
+  const bioText = liveProfile?.bio?.trim() || liveFriendEntry?.bio?.trim() || '';
   const isBoundPartner = Boolean(id && health?.partnerId === id);
 
   const handleOpenFriendSettings = () => {
@@ -43,8 +68,8 @@ export default function ContactProfileScreen() {
         id,
         nickname: nickname || '',
         username: username || '',
-        sync_id: sync_id || '',
-        remark: remark || '',
+        sync_id: displayId,
+        remark: liveRemark,
       },
     });
   };
@@ -92,6 +117,7 @@ export default function ContactProfileScreen() {
   };
 
   return (
+    <>
     <ChatSubPageFrame
       dark={isDark}
       rightSlot={
@@ -111,6 +137,7 @@ export default function ContactProfileScreen() {
         <ChatAvatar
           seed={id || displayName}
           name={displayName}
+          avatarUrl={avatarUrl}
           size={96}
           radius={24}
           dark={isDark}
@@ -126,11 +153,19 @@ export default function ContactProfileScreen() {
             Sync ID {displayId}
           </Text>
         )}
-        {remark ? (
+        {liveRemark && liveNickname ? (
           <Text style={[chatType.timestamp, font('400'), { color: palette.mutedText }]}>
-            原昵称 {nickname || username}
+            原昵称 {liveNickname}
           </Text>
         ) : null}
+        {bioText !== '' && (
+          <Text
+            numberOfLines={2}
+            style={[chatType.timestamp, font('400'), { color: palette.secondaryText, textAlign: 'center', marginTop: 2 }]}
+          >
+            {bioText}
+          </Text>
+        )}
       </View>
 
       <View style={styles.actionStack}>
@@ -228,14 +263,33 @@ export default function ContactProfileScreen() {
           { label: '视频通话', tone: 'accent', onPress: () => launchCall('video') },
         ]}
       />
+    </ChatSubPageFrame>
 
       <ChatCallOverlay
         visible={callState.visible}
         initialKind={callState.kind}
+        peerId={id}
         peerName={displayName}
-        onHangup={() => setCallState((prev) => ({ ...prev, visible: false }))}
+        onHangup={(summary) => {
+          setCallState((prev) => ({ ...prev, visible: false }));
+          if (!user?.id || !id) return;
+          const kindLabel = summary.kind === 'video' ? '视频通话' : '语音通话';
+          const label =
+            summary.outcome === 'completed' && summary.durationSec > 0
+              ? `${kindLabel} ${String(Math.floor(summary.durationSec / 60)).padStart(2, '0')}:${String(summary.durationSec % 60).padStart(2, '0')}`
+              : summary.outcome === 'no_answer'
+                ? `${kindLabel} 对方未接听`
+                : summary.outcome === 'declined'
+                  ? `已拒绝${kindLabel}`
+                  : `${kindLabel}已取消`;
+          void sendAgoraChatMessage(user.id, String(id), {
+            type: 'action',
+            text: label,
+            duration: summary.durationSec,
+          });
+        }}
       />
-    </ChatSubPageFrame>
+    </>
   );
 }
 

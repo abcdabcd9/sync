@@ -1,5 +1,5 @@
 // --- START OF FILE src/hooks/useOwnerKey.ts ---
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useLayoutEffect, useRef } from 'react';
 import { useAuth } from './useAuth';
 
 /**
@@ -31,9 +31,9 @@ export function useOwnerKey() {
   const { ownerId, authEpoch } = useAuth()!; // Owner-scoped hooks run inside AuthProvider.
   const ownerKey = `${ownerId ?? 'anon'}::${authEpoch ?? 0}`;
 
-  // 供异步回调 / Realtime 回调即时读取（不触发重渲染）
+  // 供异步回调 / Realtime 回调即时读取（useLayoutEffect 确保先于所有子组件 useEffect 同步推进）
   const ownerKeyRef = useRef(ownerKey);
-  useEffect(() => {
+  useLayoutEffect(() => {
     ownerKeyRef.current = ownerKey;
   }, [ownerKey]);
 

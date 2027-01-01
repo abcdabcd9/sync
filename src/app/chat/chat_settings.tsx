@@ -1,14 +1,18 @@
 import type { ChatSettingsParams } from '../../types/navigation';
-import type { ProfilesRow } from '../../types/database';
 import React, { useEffect, useState } from 'react';
 import { Platform, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useQuery } from 'convex/react';
 
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
+import { convexClient } from '../../services/convex';
+import { deleteAgoraConversation } from '../../services/agoraChat';
+import { enqueueOutboxOp, useOutboxFriendMetaOverlay } from '../../services/offlineOutbox';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { useHealthData } from '../../hooks/useHealthData';
-import { supabase } from '../../services/supabase';
 import { haptic } from '../../constants/haptics';
 import { useChatPrefs } from '../../hooks/chat/useChatPrefs';
 import { CHAT_BACKGROUNDS, labelOf } from '../../constants/settings';
@@ -35,32 +39,73 @@ export default function ChatSettingsScreen() {
   }>();
 
   const prefs = useChatPrefs(user);
+  const liveFriends = useQuery(api.friends.listFriends, user && targetId ? {} : 'skip');
+  const liveFriend = liveFriends?.find((f) => f.id === targetId) ?? null;
+  const metaOverlay = useOutboxFriendMetaOverlay(user?.id, targetId);
 
-  const [profile, setProfile] = useState<Pick<
-    ProfilesRow,
-    'id' | 'nickname' | 'username' | 'sync_id' | 'avatar_url'
-  > | null>(null);
+  const profileScopeKey = `${user?.id ?? 'guest'}::${targetId ?? ''}`;
+  const [profileState, setProfileState] = useState<{
+    scope: string;
+    data: {
+      id: string;
+      nickname: string | null;
+      username: string | null;
+      sync_id: string | null;
+      avatar_url: string | null;
+    } | null;
+  }>({ scope: profileScopeKey, data: null });
+  const profile = profileState.scope === profileScopeKey ? profileState.data : null;
 
   useEffect(() => {
     let cancelled = false;
-    if (!targetId) return () => { cancelled = true; };
+    if (!user?.id || !targetId || !convexClient || !convexClient.connectionState().isWebSocketConnected) {
+      return () => { cancelled = true; };
+    }
+    const scopeSnap = profileScopeKey;
     (async () => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
       try {
-        const { data } = await supabase!
-          .from('profiles')
-          .select('id, nickname, username, sync_id, avatar_url')
-          .eq('id', targetId)
-          .maybeSingle();
-        if (!cancelled) setProfile(data || null);
+        const rows = await Promise.race([
+          convexClient.query(api.users.getProfilesByIds, {
+            ids: [targetId as Id<'users'>],
+          }),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('PROFILE_QUERY_TIMEOUT')), 6000);
+          }),
+        ]);
+        const hit = rows?.[0];
+        if (!cancelled) {
+          setProfileState({
+            scope: scopeSnap,
+            data: hit
+              ? {
+                  id: hit.id,
+                  nickname: hit.nickname,
+                  username: hit.username,
+                  sync_id: hit.syncId,
+                  avatar_url: hit.avatarUrl,
+                }
+              : null,
+          });
+        }
       } catch {
-        if (!cancelled) setProfile(null);
+        if (!cancelled) setProfileState({ scope: scopeSnap, data: null });
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     })();
     return () => { cancelled = true; };
-  }, [targetId]);
+  }, [user?.id, targetId, profileScopeKey]);
 
-  const displayName = profile?.nickname || profile?.username || targetName || '好友';
-  const displayId = profile?.sync_id || profile?.username || '';
+  const liveRemark = metaOverlay?.remark !== undefined ? metaOverlay.remark : (liveFriend?.remark || '');
+  const displayName = liveRemark || profile?.nickname || liveFriend?.nickname || profile?.username || targetName || '好友';
+  const displayId = profile?.sync_id || liveFriend?.syncId || profile?.username || '';
+  const isMutedEffective =
+    metaOverlay?.isMuted !== undefined
+      ? Boolean(metaOverlay.isMuted)
+      : liveFriend
+        ? Boolean(liveFriend.isMuted)
+        : prefs.isMuted(targetId);
   const currentBgKey = prefs.getBackground(targetId);
   const currentBg = currentBgKey.startsWith('photo:')
     ? '自定义照片'
@@ -78,10 +123,10 @@ export default function ChatSettingsScreen() {
       pathname: '/chat/friend_settings',
       params: {
         id: targetId,
-        nickname: profile?.nickname || '',
-        username: profile?.username || '',
-        sync_id: profile?.sync_id || '',
-        remark: '',
+        nickname: profile?.nickname || liveFriend?.nickname || '',
+        username: profile?.username || liveFriend?.username || '',
+        sync_id: displayId,
+        remark: liveRemark,
       },
     });
   };
@@ -93,10 +138,10 @@ export default function ChatSettingsScreen() {
       pathname: '/contact_profile',
       params: {
         id: targetId,
-        nickname: profile?.nickname || '',
-        username: profile?.username || '',
-        sync_id: profile?.sync_id || '',
-        remark: '',
+        nickname: profile?.nickname || liveFriend?.nickname || '',
+        username: profile?.username || liveFriend?.username || '',
+        sync_id: displayId,
+        remark: liveRemark,
       },
     });
   };
@@ -114,10 +159,7 @@ export default function ChatSettingsScreen() {
           onPress: async () => {
             if (!user || !targetId) return;
             try {
-              const { error } = await supabase!.rpc('delete_conversation', {
-                p_partner_id: targetId,
-              });
-              if (error) throw error;
+              await deleteAgoraConversation(targetId, user.id);
 
               await AsyncStorage.multiRemove([
                 `@chatMessages_${user.id}_${targetId}`,
@@ -195,10 +237,16 @@ export default function ChatSettingsScreen() {
             消息免打扰
           </Text>
           <FigmaSwitch
-            value={prefs.isMuted(targetId)}
+            value={isMutedEffective}
             onValueChange={() => {
               haptic.light();
-              prefs.toggleMute(targetId);
+              const nextMuted = !isMutedEffective;
+              if (prefs.isMuted(targetId) !== nextMuted) prefs.toggleMute(targetId);
+              if (!targetId || !user?.id) return;
+              enqueueOutboxOp(user.id, {
+                kind: 'friend.updateMeta',
+                payload: { friendId: targetId, isMuted: nextMuted },
+              });
             }}
             activeColor={palette.success}
             inactiveColor={isDark ? '#3a3b40' : '#e4e4e9'}

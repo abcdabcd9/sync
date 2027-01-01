@@ -117,30 +117,51 @@ export default function HealthDetailScreen() {
 
   const { data: v2, updateData: updateV2 } = useHealthV2Store(user?.id);
 
+  const uid = user?.id || 'guest';
   const [segment, setSegment] = useState<HealthSegment>('summary');
   const [sharedGoalModal, setSharedGoalModal] = useState<HealthModalKind>(null);
   const [todayLabel] = useState(() => formatHealthDateLabel(new Date()));
-  const [summaryPrefs, setSummaryPrefs] = useState<Record<string, boolean> | null>(null);
-  const [sharingPrefs, setSharingPrefs] = useState<Record<string, boolean>>({ water: true, diet: true });
+  const [prefsState, setPrefsState] = useState<{
+    owner: string;
+    summaryPrefs: Record<string, boolean> | null;
+    sharingPrefs: Record<string, boolean>;
+  }>({
+    owner: uid,
+    summaryPrefs: null,
+    sharingPrefs: { water: true, diet: true },
+  });
+  const summaryPrefs = prefsState.owner === uid ? prefsState.summaryPrefs : null;
+  const sharingPrefs = prefsState.owner === uid ? prefsState.sharingPrefs : { water: true, diet: true };
 
   useFocusEffect(
     useCallback(() => {
       let cancelled = false;
-      AsyncStorage.getItem(`@health_v2_prefs_${user?.id || 'guest'}`)
+      AsyncStorage.getItem(`@health_v2_prefs_${uid}`)
         .then((raw) => {
-          if (cancelled || !raw) return;
+          if (cancelled) return;
+          if (!raw) {
+            setPrefsState({
+              owner: uid,
+              summaryPrefs: null,
+              sharingPrefs: { water: true, diet: true },
+            });
+            return;
+          }
           const parsed = JSON.parse(raw) as {
             summaryItems?: Record<string, boolean>;
             sharingPerms?: Record<string, boolean>;
           };
-          if (parsed?.summaryItems) setSummaryPrefs(parsed.summaryItems);
-          if (parsed?.sharingPerms) setSharingPrefs(parsed.sharingPerms);
+          setPrefsState({
+            owner: uid,
+            summaryPrefs: parsed?.summaryItems ?? null,
+            sharingPrefs: parsed?.sharingPerms ?? { water: true, diet: true },
+          });
         })
         .catch(() => {});
       return () => {
         cancelled = true;
       };
-    }, [user?.id]),
+    }, [uid]),
   );
 
   const enabledSharingNames = Object.entries(sharingPrefs)
@@ -243,7 +264,7 @@ export default function HealthDetailScreen() {
       color: palette.streak,
       soft: palette.streakSoft,
       showBars: true,
-      ratio: Math.min(1, v2.activeMinutes / 45),
+      ratio: Math.min(1, v2.activeMinutes / Math.max(1, v2.activeMinutesGoal)),
       bars: [14, 26, 18, 36, 28, 32],
     },
     {

@@ -18,6 +18,10 @@ import { useAppTheme } from '../../context/ThemeContext';
 import { useHealthData } from '../../hooks/useHealthData';
 import { useHealthV2Store } from '../../hooks/health/useHealthV2Store';
 import { useAuth } from '../../hooks/useAuth';
+import { useQuery } from 'convex/react';
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
+import { enqueueOutboxOp, useOutboxPartnerAuthOverlay } from '../../services/offlineOutbox';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
 import FigmaSwitch from '../../components/ui/FigmaSwitch';
@@ -105,24 +109,55 @@ export default function HealthSettingsScreen() {
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const { user } = useAuth()!;
-  const { waterAmount, maxWater, updateMaxWater, motto, updateMotto, mealsStatus, mealGuides, updateMealGuide, streakDays, resetToday } =
+  const { waterAmount, maxWater, updateMaxWater, motto, updateMotto, mealsStatus, mealGuides, updateMealGuide, streakDays, resetToday, partnerId } =
     useHealthData()!;
-  const { data: v2Data } = useHealthV2Store(user?.id);
+  const { data: v2Data, updateData: updateV2 } = useHealthV2Store(user?.id);
+  const cloudAuth = useQuery(
+    api.health.getMyAuthorization,
+    user && partnerId ? { granteeId: partnerId as Id<'users'> } : 'skip',
+  );
+  const authOverlay = useOutboxPartnerAuthOverlay(user?.id, partnerId);
 
   const prefsKey = `@health_v2_prefs_${user?.id || 'guest'}`;
-  const [prefs, setPrefs] = useState<HealthPrefsState>(DEFAULT_HEALTH_PREFS);
+  const [prefsState, setPrefsState] = useState<{ key: string; data: HealthPrefsState }>({
+    key: prefsKey,
+    data: DEFAULT_HEALTH_PREFS,
+  });
+  const prefs = prefsState.key === prefsKey ? prefsState.data : DEFAULT_HEALTH_PREFS;
+  const setPrefs = React.useCallback(
+    (updater: HealthPrefsState | ((prev: HealthPrefsState) => HealthPrefsState)) => {
+      setPrefsState((prev) => {
+        const base = prev.key === prefsKey ? prev.data : DEFAULT_HEALTH_PREFS;
+        const next = typeof updater === 'function' ? updater(base) : updater;
+        return { key: prefsKey, data: next };
+      });
+    },
+    [prefsKey],
+  );
   const [activeSubModal, setActiveSubModal] = useState<HealthSubModal>(null);
 
   const [localMotto, setLocalMotto] = useState(motto);
+  const [prevMotto, setPrevMotto] = useState(motto);
+  if (motto !== prevMotto) {
+    setPrevMotto(motto);
+    setLocalMotto(motto);
+  }
   const [editingMeal, setEditingMeal] = useState<string | null>(null);
   const [tempMealText, setTempMealText] = useState<string | undefined>('');
 
   useEffect(() => {
     let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) {
+        setActiveSubModal(null);
+        setEditingMeal(null);
+      }
+    });
     (async () => {
       try {
         const raw = await AsyncStorage.getItem(prefsKey);
-        if (!cancelled && raw) {
+        if (cancelled) return;
+        if (raw) {
           const parsed = JSON.parse(raw) as Partial<HealthPrefsState>;
           setPrefs({
             ...DEFAULT_HEALTH_PREFS,
@@ -131,6 +166,9 @@ export default function HealthSettingsScreen() {
             reminders: { ...DEFAULT_HEALTH_PREFS.reminders, ...(parsed.reminders || {}) },
             sharingPerms: { ...DEFAULT_HEALTH_PREFS.sharingPerms, ...(parsed.sharingPerms || {}) },
           });
+        } else {
+          // 切换到新账号且无本地偏好时必须复位默认态，防止残留上一账号开关状态
+          setPrefs(DEFAULT_HEALTH_PREFS);
         }
       } catch {
         // 忽略本地偏好读取异常
@@ -139,7 +177,21 @@ export default function HealthSettingsScreen() {
     return () => {
       cancelled = true;
     };
-  }, [prefsKey]);
+  }, [prefsKey, setPrefs]);
+
+  const effectiveSharingMap = React.useMemo<Record<string, boolean>>(() => {
+    const result: Record<string, boolean> = {};
+    for (const mod of HEALTH_MODULE_LABELS) {
+      if (authOverlay && partnerId) {
+        result[mod.key] = authOverlay.active && authOverlay.allowedCategories.includes(mod.key);
+      } else if (cloudAuth && partnerId) {
+        result[mod.key] = cloudAuth.active && cloudAuth.allowedCategories.includes(mod.key);
+      } else {
+        result[mod.key] = Boolean(prefs.sharingPerms[mod.key]);
+      }
+    }
+    return result;
+  }, [authOverlay, cloudAuth, partnerId, prefs.sharingPerms]);
 
   const updatePrefs = (updater: (prev: HealthPrefsState) => HealthPrefsState) => {
     setPrefs((prev) => {
@@ -194,7 +246,7 @@ export default function HealthSettingsScreen() {
   const isMottoOverLimit = localMotto.trim().length > MOTTO_MAX;
   const enabledSummaryCount = Object.values(prefs.summaryItems).filter(Boolean).length;
   const enabledReminderCount = Object.values(prefs.reminders).filter(Boolean).length;
-  const enabledSharingCount = Object.values(prefs.sharingPerms).filter(Boolean).length;
+  const enabledSharingCount = Object.values(effectiveSharingMap).filter(Boolean).length;
 
   const personalEntries: readonly {
     key: Exclude<HealthSubModal, null>;
@@ -433,25 +485,23 @@ export default function HealthSettingsScreen() {
                         style={[styles.stepBtn, { backgroundColor: palette.pageBg }]}
                         onPress={() => {
                           haptic.light();
-                          updatePrefs((prev) => ({
-                            ...prev,
-                            stepGoal: Math.max(2000, prev.stepGoal - 1000),
-                          }));
+                          const nextStep = Math.max(2000, v2Data.stepGoal - 1000);
+                          updateV2((curr) => ({ ...curr, stepGoal: nextStep }));
+                          updatePrefs((prev) => ({ ...prev, stepGoal: nextStep }));
                         }}
                       >
                         <Text style={[styles.stepBtnText, font('600'), { color: palette.accent }]}>−</Text>
                       </Pressable>
                       <Text style={[styles.stepValue, font('600'), { color: palette.primaryText }]}>
-                        {prefs.stepGoal} 步
+                        {v2Data.stepGoal} 步
                       </Text>
                       <Pressable
                         style={[styles.stepBtn, { backgroundColor: palette.pageBg }]}
                         onPress={() => {
                           haptic.light();
-                          updatePrefs((prev) => ({
-                            ...prev,
-                            stepGoal: Math.min(30000, prev.stepGoal + 1000),
-                          }));
+                          const nextStep = Math.min(30000, v2Data.stepGoal + 1000);
+                          updateV2((curr) => ({ ...curr, stepGoal: nextStep }));
+                          updatePrefs((prev) => ({ ...prev, stepGoal: nextStep }));
                         }}
                       >
                         <SemanticIcon name="add" size={16} color={palette.accent} />
@@ -468,25 +518,23 @@ export default function HealthSettingsScreen() {
                         style={[styles.stepBtn, { backgroundColor: palette.pageBg }]}
                         onPress={() => {
                           haptic.light();
-                          updatePrefs((prev) => ({
-                            ...prev,
-                            sleepGoalHours: Math.max(5, prev.sleepGoalHours - 0.5),
-                          }));
+                          const nextSleep = Math.max(5, v2Data.sleepGoalHours - 0.5);
+                          updateV2((curr) => ({ ...curr, sleepGoalHours: nextSleep }));
+                          updatePrefs((prev) => ({ ...prev, sleepGoalHours: nextSleep }));
                         }}
                       >
                         <Text style={[styles.stepBtnText, font('600'), { color: palette.accent }]}>−</Text>
                       </Pressable>
                       <Text style={[styles.stepValue, font('600'), { color: palette.primaryText }]}>
-                        {prefs.sleepGoalHours} 小时
+                        {v2Data.sleepGoalHours} 小时
                       </Text>
                       <Pressable
                         style={[styles.stepBtn, { backgroundColor: palette.pageBg }]}
                         onPress={() => {
                           haptic.light();
-                          updatePrefs((prev) => ({
-                            ...prev,
-                            sleepGoalHours: Math.min(12, prev.sleepGoalHours + 0.5),
-                          }));
+                          const nextSleep = Math.min(12, v2Data.sleepGoalHours + 0.5);
+                          updateV2((curr) => ({ ...curr, sleepGoalHours: nextSleep }));
+                          updatePrefs((prev) => ({ ...prev, sleepGoalHours: nextSleep }));
                         }}
                       >
                         <SemanticIcon name="add" size={16} color={palette.accent} />
@@ -607,13 +655,30 @@ export default function HealthSettingsScreen() {
                       </Text>
                     </View>
                     <FigmaSwitch
-                      value={Boolean(prefs.sharingPerms[m.key])}
+                      value={Boolean(effectiveSharingMap[m.key])}
                       onValueChange={(v) => {
                         haptic.selection();
+                        const nextPerms: Record<string, boolean> = {
+                          ...effectiveSharingMap,
+                          [m.key]: v,
+                        };
                         updatePrefs((prev) => ({
                           ...prev,
-                          sharingPerms: { ...prev.sharingPerms, [m.key]: v },
+                          sharingPerms: nextPerms,
                         }));
+                        if (partnerId && user?.id) {
+                          const allowedCategories = Object.entries(nextPerms)
+                            .filter(([, enabled]) => Boolean(enabled))
+                            .map(([k]) => k);
+                          enqueueOutboxOp(user.id, {
+                            kind: 'health.setPartnerAuthorization',
+                            payload: {
+                              granteeId: partnerId,
+                              active: allowedCategories.length > 0,
+                              allowedCategories,
+                            },
+                          });
+                        }
                       }}
                       activeColor={palette.success}
                       inactiveColor={isDark ? '#3a3b40' : '#e4e4e9'}

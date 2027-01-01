@@ -25,16 +25,27 @@ import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { useAppSettings } from '../../hooks/useAppSettings';
 import { useProfileCache } from '../../hooks/profile/useProfileCache';
-import { supabase } from '../../services/supabase';
+import { useQuery } from 'convex/react';
+import { api } from '../../../convex/_generated/api';
+import {
+  cancelPendingMomentCreate,
+  enqueueOutboxOp,
+  getPendingDeletedMomentIds,
+  onOutboxMomentSynced,
+  useOutboxMomentLikeOverlay,
+  useOutboxProfileOverlay,
+} from '../../services/offlineOutbox';
+import { useSignedMediaUrl } from '../../hooks/chat/useSignedMediaUrl';
 import { haptic } from '../../constants/haptics';
 import GlassSurface from '../../components/ui/GlassSurface';
 import SemanticIcon from '../../components/ui/SemanticIcon';
 import ActionSheetModal from '../../components/ui/ActionSheetModal';
 import ChatMediaPickerSheet, { type PickedMediaAsset } from '../../components/chat/ChatMediaPickerSheet';
+import { pickSingleSystemPhoto, saveNormalizedProfileImage } from '../../utils/profileImage';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 import { chatColors } from '../../components/chat/chatDesign';
 
-type MomentVisibility = 'friends' | 'partner' | 'self';
+type MomentVisibility = 'all' | 'friends' | 'partner' | 'self';
 
 interface MomentFeedPost {
   id: string;
@@ -97,6 +108,14 @@ function getAvatarTone(seed: string, isDark: boolean) {
   return palette[hash % palette.length] ?? palette[0]!;
 }
 
+function MomentPhoto({ uri, style }: { uri: string; style: import('react-native').StyleProp<import('expo-image').ImageStyle> }) {
+  const { url } = useSignedMediaUrl(uri);
+  if (!url) {
+    return <View style={[style, { backgroundColor: 'rgba(142,142,147,0.16)' }]} />;
+  }
+  return <Image source={{ uri: url }} contentFit="cover" style={style} />;
+}
+
 /**
  * 朋友圈总动态页（对齐 Figma `08 · 朋友圈` 聚合时间线 / 发布 / 空态定稿）：
  * - 聚合所有好友 + 自己的可见动态（Supabase Realtime + 本地离线兜底）；
@@ -111,13 +130,19 @@ export default function MomentsScreen() {
   const insets = useSafeAreaInsets();
   const { user } = useAuth()!;
   const { settings } = useAppSettings();
-  const { profile } = useProfileCache(user);
+  const { profile, updateLocalProfile } = useProfileCache(user);
 
   const uid = user?.id || 'guest';
   const storageKey = `@sync_moments_v1_${uid}`;
+  const remoteCacheKey = `@sync_moments_remote_v1_${uid}`;
   const likesKey = `@sync_moments_likes_v1_${uid}`;
   const coverKey = `@profile_cover_${uid}`;
-  const defaultVis: MomentVisibility = settings.momentsVisibility === 'self' ? 'self' : 'friends';
+  const defaultVis: MomentVisibility =
+    settings.momentsVisibility === 'self'
+      ? 'self'
+      : settings.momentsVisibility === 'all'
+        ? 'all'
+        : 'friends';
 
   const pageBg = isDark ? '#202124' : '#F2F2F7';
   const primaryText = isDark ? '#F5F5F7' : '#17171A';
@@ -127,16 +152,74 @@ export default function MomentsScreen() {
   const accent = isDark ? '#0A84FF' : '#007AFF';
   const likedColor = isDark ? '#E06C65' : '#D9534F';
 
+  const profileOverlay = useOutboxProfileOverlay(user?.id);
   const selfDisplayName =
-    profile?.nickname?.trim() || profile?.username?.trim() || user?.email?.split('@')[0] || '我';
-  const selfAvatarUrl = profile?.avatar_url ?? null;
+    profileOverlay?.nickname?.trim() ||
+    profile?.nickname?.trim() ||
+    profile?.username?.trim() ||
+    user?.email?.split('@')[0] ||
+    '我';
+  const selfAvatarUrl = profileOverlay?.avatarLocalUri || profile?.avatar_url || null;
 
-  const [localPosts, setLocalPosts] = useState<LocalMomentPost[]>([]);
-  const [remotePosts, setRemotePosts] = useState<MomentFeedPost[]>([]);
-  const [likedIds, setLikedIds] = useState<Record<string, boolean>>({});
+  const [localState, setLocalState] = useState<{ owner: string; posts: LocalMomentPost[] }>({
+    owner: uid,
+    posts: [],
+  });
+  const localPosts = useMemo(
+    () => (localState.owner === uid ? localState.posts : []),
+    [localState, uid],
+  );
+  const setLocalPosts = useCallback(
+    (updater: LocalMomentPost[] | ((prev: LocalMomentPost[]) => LocalMomentPost[])) => {
+      setLocalState((prev) => {
+        const base = prev.owner === uid ? prev.posts : [];
+        const next = typeof updater === 'function' ? updater(base) : updater;
+        return { owner: uid, posts: next };
+      });
+    },
+    [uid],
+  );
+
+  const [cachedRemoteState, setCachedRemoteState] = useState<{
+    owner: string;
+    posts: MomentFeedPost[];
+  }>({ owner: uid, posts: [] });
+  const cachedRemotePosts = useMemo(
+    () => (cachedRemoteState.owner === uid ? cachedRemoteState.posts : []),
+    [cachedRemoteState, uid],
+  );
+
+  const [localOnlyLikes, setLocalOnlyLikes] = useState<Record<string, boolean>>({});
   const [refreshing, setRefreshing] = useState(false);
 
-  const [coverUri, setCoverUri] = useState<string | null>(null);
+  const remoteRows = useQuery(api.social.listMoments, user ? { limit: 60 } : 'skip');
+  const pendingLikeOverlay = useOutboxMomentLikeOverlay(user?.id);
+
+  // 离线动态自动上云成功后，立刻清理对应的本地待发占位条，避免重复展示
+  useEffect(() => {
+    return onOutboxMomentSynced((localId) => {
+      setLocalPosts((prev) => {
+        const next = prev.filter((p) => p.id !== localId);
+        if (next.length !== prev.length) {
+          AsyncStorage.setItem(storageKey, JSON.stringify(next)).catch(() => {});
+        }
+        return next;
+      });
+    });
+  }, [storageKey, setLocalPosts]);
+
+  const [coverState, setCoverState] = useState<{ owner: string; uri: string | null }>({
+    owner: uid,
+    uri: null,
+  });
+  const coverUri =
+    profileOverlay?.clearCover
+      ? null
+      : profileOverlay?.coverLocalUri || (coverState.owner === uid ? coverState.uri : null);
+  const setCoverUri = useCallback(
+    (uri: string | null) => setCoverState({ owner: uid, uri }),
+    [uid],
+  );
   const [coverSheetOpen, setCoverSheetOpen] = useState(false);
   const [coverPickerOpen, setCoverPickerOpen] = useState(false);
 
@@ -145,130 +228,116 @@ export default function MomentsScreen() {
   const [draftText, setDraftText] = useState('');
   const [draftImages, setDraftImages] = useState<string[]>([]);
   const [draftVis, setDraftVis] = useState<MomentVisibility>(defaultVis);
+  const [deletedRemoteState, setDeletedRemoteState] = useState<{ owner: string; ids: string[] }>({
+    owner: uid,
+    ids: [],
+  });
+  const deletedRemoteIds = useMemo(
+    () => (deletedRemoteState.owner === uid ? deletedRemoteState.ids : []),
+    [deletedRemoteState, uid],
+  );
+  const setDeletedRemoteIds = useCallback(
+    (updater: (prev: string[]) => string[]) => {
+      setDeletedRemoteState((prev) => {
+        const base = prev.owner === uid ? prev.ids : [];
+        return { owner: uid, ids: updater(base) };
+      });
+    },
+    [uid],
+  );
 
-  // 1. Load local cache (posts, likes, custom cover)
+  // 1. Load local cache (posts, remote snapshot, likes, custom cover) — 切号时显式重置
   useEffect(() => {
     let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setDeletedRemoteState({ owner: uid, ids: [] });
+      setComposerOpen(false);
+      setCoverSheetOpen(false);
+      setCoverPickerOpen(false);
+      setPhotoPickerOpen(false);
+    });
     Promise.all([
       AsyncStorage.getItem(storageKey).catch(() => null),
+      AsyncStorage.getItem(remoteCacheKey).catch(() => null),
       AsyncStorage.getItem(likesKey).catch(() => null),
       AsyncStorage.getItem(coverKey).catch(() => null),
-    ]).then(([rawPosts, rawLikes, rawCover]) => {
+    ]).then(([rawPosts, rawRemote, rawLikes, rawCover]) => {
       if (cancelled) return;
+      let nextPosts: LocalMomentPost[] = [];
       if (rawPosts) {
         try {
           const parsed = JSON.parse(rawPosts) as LocalMomentPost[];
-          if (Array.isArray(parsed)) setLocalPosts(parsed);
+          if (Array.isArray(parsed)) nextPosts = parsed;
         } catch {}
       }
+      let nextRemote: MomentFeedPost[] = [];
+      if (rawRemote) {
+        try {
+          const parsed = JSON.parse(rawRemote) as MomentFeedPost[];
+          if (Array.isArray(parsed)) nextRemote = parsed;
+        } catch {}
+      }
+      let nextLikes: Record<string, boolean> = {};
       if (rawLikes) {
         try {
           const parsed = JSON.parse(rawLikes) as Record<string, boolean>;
-          if (parsed && typeof parsed === 'object') setLikedIds(parsed);
+          if (parsed && typeof parsed === 'object') nextLikes = parsed;
         } catch {}
       }
-      if (rawCover) setCoverUri(rawCover);
+      setLocalState({ owner: uid, posts: nextPosts });
+      setCachedRemoteState({ owner: uid, posts: nextRemote });
+      setLocalOnlyLikes(nextLikes);
+      setCoverState({ owner: uid, uri: rawCover || null });
     });
     return () => {
       cancelled = true;
     };
-  }, [storageKey, likesKey, coverKey]);
+  }, [uid, storageKey, remoteCacheKey, likesKey, coverKey]);
 
-  // 2. Load aggregated remote moments (self + all friends)
-  const userId = user?.id;
-  const loadAggregatedRemote = useCallback(async () => {
-    if (!userId || !supabase) return;
-    try {
-      const { data: fRows } = await supabase
-        .from('friends')
-        .select('user_id, friend_id')
-        .or(`user_id.eq.${userId},friend_id.eq.${userId}`);
-
-      const friendIds = new Set<string>();
-      for (const r of fRows || []) {
-        if (r.user_id && r.user_id !== userId) friendIds.add(r.user_id);
-        if (r.friend_id && r.friend_id !== userId) friendIds.add(r.friend_id);
-      }
-      const authorIds = [userId, ...Array.from(friendIds)];
-
-      const [{ data: mRows, error: mErr }, { data: pRows }] = await Promise.all([
-        supabase
-          .from('moments')
-          .select('id, author_id, content, images, visibility, created_at')
-          .in('author_id', authorIds)
-          .order('created_at', { ascending: false })
-          .limit(60),
-        supabase
-          .from('profiles')
-          .select('id, nickname, username, avatar_url')
-          .in('id', authorIds),
-      ]);
-      if (mErr || !mRows) return;
-
-      const profileMap = new Map<string, { name: string; avatar: string | null }>();
-      for (const pr of pRows || []) {
-        profileMap.set(pr.id, {
-          name: pr.nickname?.trim() || pr.username?.trim() || '好友',
-          avatar: pr.avatar_url ?? null,
-        });
-      }
-
-      const mapped: MomentFeedPost[] = [];
-      for (const row of mRows) {
-        const aid = row.author_id || '';
-        const isMe = aid === userId;
-        const vis = (row.visibility === 'self' || row.visibility === 'partner' ? row.visibility : 'friends') as MomentVisibility;
-        if (!isMe && vis === 'self') continue;
-        const prof = profileMap.get(aid);
-        const imgs = Array.isArray(row.images)
-          ? row.images.filter((x): x is string => typeof x === 'string' && x.length > 0)
-          : [];
-        mapped.push({
-          id: row.id,
-          authorId: aid,
-          authorName: isMe ? selfDisplayName : prof?.name || '好友',
-          authorAvatarUrl: isMe ? selfAvatarUrl : prof?.avatar ?? null,
-          isMe,
-          content: row.content || '',
-          imageUris: imgs,
-          visibility: vis,
-          liked: false,
-          createdAt: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
-          source: 'remote',
-        });
-      }
-      setRemotePosts(mapped);
-    } catch {
-      // 静默降级为本机动态，不阻塞页面
-    }
-  }, [userId, selfDisplayName, selfAvatarUrl]);
+  // 2. Convex 实时响应的朋友圈动态流（离线冷启动无缝回退到本地快照）
+  const currentUserId = user?.id ?? null;
+  const liveRemotePosts = useMemo<MomentFeedPost[] | null>(() => {
+    if (!remoteRows || !currentUserId) return null;
+    return remoteRows.map((row) => {
+      const isMe = row.authorId === currentUserId;
+      const vis: MomentVisibility =
+        row.visibility === 'self' || row.visibility === 'partner' || row.visibility === 'all'
+          ? row.visibility
+          : 'friends';
+      return {
+        id: row.id,
+        authorId: row.authorId,
+        authorName: isMe ? selfDisplayName : row.authorName || '好友',
+        authorAvatarUrl: isMe ? selfAvatarUrl : row.authorAvatar ?? null,
+        isMe,
+        content: row.content || '',
+        imageUris: row.mediaUrls ?? [],
+        visibility: vis,
+        liked: Boolean(row.likedByMe),
+        createdAt: row.createdAt,
+        source: 'remote',
+      };
+    });
+  }, [remoteRows, currentUserId, selfDisplayName, selfAvatarUrl]);
 
   useEffect(() => {
-    let active = true;
-    (async () => {
-      if (active) await loadAggregatedRemote();
-    })();
-    return () => {
-      active = false;
-    };
-  }, [loadAggregatedRemote]);
+    if (!liveRemotePosts || !currentUserId) return;
+    AsyncStorage.setItem(remoteCacheKey, JSON.stringify(liveRemotePosts)).catch(() => {});
+  }, [liveRemotePosts, currentUserId, remoteCacheKey]);
 
-  // Realtime refresh when any moment changes
-  useEffect(() => {
-    if (!user?.id || !supabase) return undefined;
-    const ch = supabase
-      .channel(`moments_feed_${user.id}_${Date.now()}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'moments' }, () => {
-        void loadAggregatedRemote();
-      })
-      .subscribe();
-    return () => {
-      supabase?.removeChannel(ch);
-    };
-  }, [user?.id, loadAggregatedRemote]);
+  const remotePosts = useMemo<MomentFeedPost[]>(() => {
+    if (liveRemotePosts) return liveRemotePosts;
+    return cachedRemotePosts.map((p) =>
+      p.isMe ? { ...p, authorName: selfDisplayName, authorAvatarUrl: selfAvatarUrl } : p,
+    );
+  }, [liveRemotePosts, cachedRemotePosts, selfDisplayName, selfAvatarUrl]);
 
   const feedPosts = useMemo<MomentFeedPost[]>(() => {
-    const remoteIds = new Set(remotePosts.map((p) => p.id));
+    const pendingDeleted = getPendingDeletedMomentIds(user?.id);
+    for (const id of deletedRemoteIds) pendingDeleted.add(id);
+    const visibleRemote = remotePosts.filter((p) => !pendingDeleted.has(p.id));
+    const remoteIds = new Set(visibleRemote.map((p) => p.id));
     const localMapped: MomentFeedPost[] = localPosts
       .filter((lp) => !remoteIds.has(lp.id))
       .map((lp) => ({
@@ -280,16 +349,20 @@ export default function MomentsScreen() {
         content: lp.content,
         imageUris: lp.imageUris,
         visibility: lp.visibility,
-        liked: Boolean(likedIds[lp.id] ?? lp.liked),
+        liked: Boolean(localOnlyLikes[lp.id] ?? lp.liked),
         createdAt: lp.createdAt,
         source: 'local',
       }));
     const merged = [
-      ...remotePosts.map((rp) => ({ ...rp, liked: Boolean(likedIds[rp.id]) })),
+      ...visibleRemote.map((rp) => ({
+        ...rp,
+        // 仅在离线队列尚有未确认点赞操作时叠加本地态；确认后完全尊重云端实时态，消除跨端点赞不同步
+        liked: rp.id in pendingLikeOverlay ? Boolean(pendingLikeOverlay[rp.id]) : rp.liked,
+      })),
       ...localMapped,
     ];
     return merged.sort((a, b) => b.createdAt - a.createdAt);
-  }, [remotePosts, localPosts, likedIds, uid, selfDisplayName, selfAvatarUrl]);
+  }, [remotePosts, localPosts, localOnlyLikes, pendingLikeOverlay, deletedRemoteIds, uid, user?.id, selfDisplayName, selfAvatarUrl]);
 
   const commitLocalPosts = useCallback(
     (updater: (prev: LocalMomentPost[]) => LocalMomentPost[]) => {
@@ -299,16 +372,24 @@ export default function MomentsScreen() {
         return next;
       });
     },
-    [storageKey],
+    [storageKey, setLocalPosts],
   );
 
-  const toggleLike = (postId: string) => {
+  const toggleLike = (post: MomentFeedPost) => {
     haptic.selection();
-    setLikedIds((prev) => {
-      const next = { ...prev, [postId]: !prev[postId] };
-      AsyncStorage.setItem(likesKey, JSON.stringify(next)).catch(() => {});
-      return next;
-    });
+    const nextLiked = !post.liked;
+    if (post.source === 'remote' && user?.id) {
+      enqueueOutboxOp(user.id, {
+        kind: 'social.setMomentLike',
+        payload: { momentId: post.id, liked: nextLiked },
+      });
+    } else {
+      setLocalOnlyLikes((prev) => {
+        const next = { ...prev, [post.id]: nextLiked };
+        AsyncStorage.setItem(likesKey, JSON.stringify(next)).catch(() => {});
+        return next;
+      });
+    }
   };
 
   const handlePickedMomentAssets = (assets: PickedMediaAsset[]) => {
@@ -318,25 +399,51 @@ export default function MomentsScreen() {
     haptic.light();
   };
 
-  const handlePickedCoverAssets = (assets: PickedMediaAsset[]) => {
-    const first = assets[0];
-    if (!first?.uri) return;
-    const saved = persistLocalPhoto(first.uri, uid);
+  const applyCoverSourceUri = async (sourceUri: string) => {
+    if (!sourceUri) return;
+    const saved = await saveNormalizedProfileImage(sourceUri, 'profile_cover', uid, 1920);
     setCoverUri(saved);
     AsyncStorage.setItem(coverKey, saved).catch(() => {});
     haptic.success();
+    if (user?.id) {
+      enqueueOutboxOp(user.id, {
+        kind: 'profile.update',
+        payload: { coverLocalUri: saved },
+      });
+    }
+  };
+
+  const handlePickedCoverAssets = (assets: PickedMediaAsset[]) => {
+    const first = assets[0];
+    if (!first?.uri) return;
+    void applyCoverSourceUri(first.uri);
+  };
+
+  const handlePickCoverSystem = async () => {
+    setCoverSheetOpen(false);
+    const uri = await pickSingleSystemPhoto({ quality: 0.85 });
+    if (uri) await applyCoverSourceUri(uri);
   };
 
   const handleResetCover = () => {
     setCoverSheetOpen(false);
     setCoverUri(null);
     AsyncStorage.removeItem(coverKey).catch(() => {});
+    if (user?.id) {
+      updateLocalProfile({ id: user.id, cover_url: null });
+      enqueueOutboxOp(user.id, {
+        kind: 'profile.update',
+        payload: { clearCover: true },
+      });
+    }
     haptic.light();
   };
 
   const handlePublish = async () => {
     const content = draftText.trim();
-    if (!content && draftImages.length === 0) {
+    const imagesToUpload = [...draftImages];
+    const visToSave = draftVis;
+    if (!content && imagesToUpload.length === 0) {
       Alert.alert('请输入内容', '至少输入一段文字或选择一张照片。');
       return;
     }
@@ -344,8 +451,8 @@ export default function MomentsScreen() {
     const entry: LocalMomentPost = {
       id: localId,
       content,
-      imageUris: draftImages,
-      visibility: draftVis,
+      imageUris: imagesToUpload,
+      visibility: visToSave,
       liked: false,
       createdAt: Date.now(),
     };
@@ -356,26 +463,18 @@ export default function MomentsScreen() {
     setComposerOpen(false);
     haptic.success();
 
-    // Sync to cloud moments table if authenticated (best-effort)
-    if (user?.id && supabase) {
-      try {
-        const { data } = await supabase
-          .from('moments')
-          .insert({
-            author_id: user.id,
-            content,
-            images: draftImages,
-            visibility: draftVis,
-          })
-          .select('id')
-          .single();
-        if (data?.id) {
-          commitLocalPosts((prev) => prev.filter((p) => p.id !== localId));
-          void loadAggregatedRemote();
-        }
-      } catch {
-        // 离线保留本地记录
-      }
+    if (user?.id) {
+      const convexVis: 'all' | 'friends' | 'partner' | 'self' =
+        visToSave === 'self' || visToSave === 'partner' || visToSave === 'all' ? visToSave : 'friends';
+      enqueueOutboxOp(user.id, {
+        kind: 'social.createMoment',
+        payload: {
+          localId,
+          content,
+          localMediaUris: imagesToUpload,
+          visibility: convexVis,
+        },
+      });
     }
   };
 
@@ -387,13 +486,16 @@ export default function MomentsScreen() {
       {
         text: '删除',
         style: 'destructive',
-        onPress: async () => {
+        onPress: () => {
           commitLocalPosts((prev) => prev.filter((p) => p.id !== post.id));
-          setRemotePosts((prev) => prev.filter((p) => p.id !== post.id));
-          if (post.source === 'remote' && supabase) {
-            try {
-              await supabase.from('moments').delete().eq('id', post.id);
-            } catch {}
+          if (post.source === 'local' && user?.id) {
+            cancelPendingMomentCreate(user.id, post.id);
+          } else if (post.source === 'remote' && user?.id) {
+            setDeletedRemoteIds((prev) => (prev.includes(post.id) ? prev : [...prev, post.id]));
+            enqueueOutboxOp(user.id, {
+              kind: 'social.deleteMoment',
+              payload: { momentId: post.id },
+            });
           }
           haptic.success();
         },
@@ -403,8 +505,7 @@ export default function MomentsScreen() {
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    await loadAggregatedRemote();
-    setRefreshing(false);
+    setTimeout(() => setRefreshing(false), 350);
   };
 
   const handleBack = () => {
@@ -465,8 +566,12 @@ export default function MomentsScreen() {
           accessibilityLabel="更换朋友圈封面"
           style={styles.coverWrap}
         >
-          {coverUri ? (
-            <Image source={{ uri: coverUri }} contentFit="cover" style={StyleSheet.absoluteFill} />
+          {coverUri || profile?.cover_url ? (
+            <Image
+              source={{ uri: coverUri || profile?.cover_url || '' }}
+              contentFit="cover"
+              style={StyleSheet.absoluteFill}
+            />
           ) : (
             <LinearGradient
               colors={isDark ? ['#1A293B', '#2A3D52', pageBg] : ['#4C6A8C', '#8FA8C2', pageBg]}
@@ -588,10 +693,9 @@ export default function MomentsScreen() {
                       {post.imageUris.length > 0 && (
                         <View style={styles.photoGrid}>
                           {post.imageUris.map((uri, pIdx) => (
-                            <Image
+                            <MomentPhoto
                               key={`${post.id}_${pIdx}`}
-                              source={{ uri }}
-                              contentFit="cover"
+                              uri={uri}
                               style={[
                                 styles.photoTile,
                                 post.imageUris.length === 1 && styles.photoSingle,
@@ -618,7 +722,7 @@ export default function MomentsScreen() {
                             </Pressable>
                           ) : null}
                           <Pressable
-                            onPress={() => toggleLike(post.id)}
+                            onPress={() => toggleLike(post)}
                             hitSlop={10}
                             accessibilityRole="button"
                             accessibilityLabel={post.liked ? '取消点赞' : '点赞'}
@@ -654,7 +758,13 @@ export default function MomentsScreen() {
               setCoverPickerOpen(true);
             },
           },
-          ...(coverUri
+          {
+            label: '使用系统相册选择',
+            onPress: () => {
+              void handlePickCoverSystem();
+            },
+          },
+          ...(coverUri || profile?.cover_url
             ? [
                 {
                   label: '恢复默认风景封面',
@@ -673,6 +783,9 @@ export default function MomentsScreen() {
         maxSelection={1}
         title="选择封面照片"
         confirmLabel="使用"
+        onFallbackSystemPicker={() => {
+          void handlePickCoverSystem();
+        }}
         onSendAssets={handlePickedCoverAssets}
       />
 
@@ -680,6 +793,8 @@ export default function MomentsScreen() {
       <Modal
         visible={composerOpen}
         transparent={false}
+        presentationStyle="fullScreen"
+        supportedOrientations={['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right']}
         animationType="slide"
         onRequestClose={() => setComposerOpen(false)}
       >

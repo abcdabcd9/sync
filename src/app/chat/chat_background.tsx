@@ -2,7 +2,7 @@ import type { ChatBackgroundParams } from '../../types/navigation';
 import React, { useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
-import { File, Paths } from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
@@ -12,6 +12,7 @@ import { useChatPrefs } from '../../hooks/chat/useChatPrefs';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors } from '../../components/chat/chatDesign';
 import ChatMediaPickerSheet, { type PickedMediaAsset } from '../../components/chat/ChatMediaPickerSheet';
+import { pickSingleSystemPhoto } from '../../utils/profileImage';
 import SemanticIcon from '../../components/ui/SemanticIcon';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
 
@@ -58,14 +59,23 @@ function parseBackgroundValue(raw: string): {
   return { mode: 'preset', preset: validPreset, photoUri: null, dimPercent: 35 };
 }
 
-function persistChatBgPhoto(uri: string, uid: string, targetId: string): string {
+async function persistChatBgPhoto(uri: string, uid: string, targetId: string): Promise<string> {
   try {
-    const dest = new File(Paths.document, `chatbg_${uid}_${targetId}_${Date.now()}.jpg`);
-    new File(uri).copy(dest);
-    return dest.uri;
+    if (uri.includes(`/chatbg_${uid}_${targetId}_`)) return uri;
+    const baseDir = FileSystem.documentDirectory;
+    if (!baseDir) return uri;
+    const dest = `${baseDir}chatbg_${uid}_${targetId}_${Date.now()}.jpg`;
+    await FileSystem.copyAsync({ from: uri, to: dest });
+    return dest;
   } catch {
     return uri;
   }
+}
+
+function removeOldChatBgPhoto(oldUri: string | null, keepUri: string | null): void {
+  if (!oldUri || oldUri === keepUri) return;
+  if (!oldUri.includes('/chatbg_')) return;
+  void FileSystem.deleteAsync(oldUri, { idempotent: true }).catch(() => {});
 }
 
 /**
@@ -84,17 +94,18 @@ export default function ChatBackgroundScreen() {
 
   const prefs = useChatPrefs(user);
   const savedRaw = prefs.getBackground(targetId);
+  const syncCompositeKey = `${user?.id ?? 'guest'}::${targetId ?? ''}::${savedRaw}`;
 
-  const [syncedRaw, setSyncedRaw] = useState(savedRaw);
+  const [syncedKey, setSyncedKey] = useState(syncCompositeKey);
   const [mode, setMode] = useState<'preset' | 'photo'>(() => parseBackgroundValue(savedRaw).mode);
   const [preset, setPreset] = useState<PresetKey>(() => parseBackgroundValue(savedRaw).preset);
   const [photoUri, setPhotoUri] = useState<string | null>(() => parseBackgroundValue(savedRaw).photoUri);
   const [dimPercent, setDimPercent] = useState<number>(() => parseBackgroundValue(savedRaw).dimPercent);
   const [pickerOpen, setPickerOpen] = useState(false);
 
-  if (savedRaw !== syncedRaw) {
+  if (syncCompositeKey !== syncedKey) {
     const parsed = parseBackgroundValue(savedRaw);
-    setSyncedRaw(savedRaw);
+    setSyncedKey(syncCompositeKey);
     setMode(parsed.mode);
     setPreset(parsed.preset);
     setPhotoUri(parsed.photoUri);
@@ -109,25 +120,34 @@ export default function ChatBackgroundScreen() {
   const handlePickedAssets = (assets: PickedMediaAsset[]) => {
     const first = assets[0];
     if (!first?.uri) return;
-    const saved = persistChatBgPhoto(first.uri, user?.id || 'guest', targetId || 'room');
-    setPhotoUri(saved);
+    // 预览阶段不立即写盘，仅在用户点击「应用到当前会话」时持久化并清理旧背景文件
+    setPhotoUri(first.uri);
     setMode('photo');
     haptic.selection();
   };
 
-  const handleApply = () => {
-    const nextValue = mode === 'photo' && photoUri ? `photo:${dimPercent}:${photoUri}` : preset;
+  const handleApply = async () => {
+    const prevSavedUri = parseBackgroundValue(savedRaw).photoUri;
+    let finalPhotoUri: string | null = null;
+    if (mode === 'photo' && photoUri) {
+      finalPhotoUri = await persistChatBgPhoto(photoUri, user?.id || 'guest', targetId || 'room');
+    }
+    const nextValue =
+      mode === 'photo' && finalPhotoUri ? `photo:${dimPercent}:${finalPhotoUri}` : preset;
     prefs.setBackground(targetId, nextValue);
+    removeOldChatBgPhoto(prevSavedUri, finalPhotoUri);
     haptic.success();
     if (router.canGoBack()) router.back();
   };
 
   const handleReset = () => {
+    const prevSavedUri = parseBackgroundValue(savedRaw).photoUri;
     setMode('preset');
     setPreset('default');
     setPhotoUri(null);
     setDimPercent(35);
     prefs.setBackground(targetId, 'default');
+    removeOldChatBgPhoto(prevSavedUri, null);
     haptic.light();
   };
 
@@ -290,7 +310,9 @@ export default function ChatBackgroundScreen() {
       </View>
 
       <Pressable
-        onPress={handleApply}
+        onPress={() => {
+          void handleApply();
+        }}
         accessibilityRole="button"
         accessibilityLabel="应用到当前会话"
         style={({ pressed }) => [
@@ -320,6 +342,14 @@ export default function ChatBackgroundScreen() {
         maxSelection={1}
         title="选择聊天背景"
         confirmLabel="预览"
+        onFallbackSystemPicker={() => {
+          void pickSingleSystemPhoto({ quality: 0.85 }).then((uri) => {
+            if (!uri) return;
+            setPhotoUri(uri);
+            setMode('photo');
+            haptic.selection();
+          });
+        }}
         onSendAssets={handlePickedAssets}
       />
     </ChatSubPageFrame>

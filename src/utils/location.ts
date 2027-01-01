@@ -67,4 +67,55 @@ export async function resolveAddress(
     return '';
   }
 }
+
+export interface PendingChatLocation {
+  ownerId?: string | null;
+  targetId: string;
+  lat: string;
+  lng: string;
+  label: string;
+  nonce: string;
+}
+
+let pendingChatLocation: PendingChatLocation | null = null;
+const pendingLocationListeners = new Set<() => void>();
+
+export function setPendingChatLocation(loc: PendingChatLocation): void {
+  pendingChatLocation = loc;
+  for (const fn of pendingLocationListeners) {
+    try {
+      fn();
+    } catch {}
+  }
+}
+
+export function getPendingChatLocation(
+  targetId: string | undefined,
+  ownerId?: string | null,
+): PendingChatLocation | null {
+  if (!targetId || !pendingChatLocation) return null;
+  if (ownerId && pendingChatLocation.ownerId && pendingChatLocation.ownerId !== ownerId) {
+    return null;
+  }
+  return pendingChatLocation.targetId === targetId ? pendingChatLocation : null;
+}
+
+export function clearPendingChatLocation(targetId?: string): void {
+  if (!pendingChatLocation) return;
+  if (!targetId || pendingChatLocation.targetId === targetId) {
+    pendingChatLocation = null;
+    for (const fn of pendingLocationListeners) {
+      try {
+        fn();
+      } catch {}
+    }
+  }
+}
+
+export function subscribePendingChatLocation(listener: () => void): () => void {
+  pendingLocationListeners.add(listener);
+  return () => {
+    pendingLocationListeners.delete(listener);
+  };
+}
 // --- END OF FILE src/utils/location.ts ---

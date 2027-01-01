@@ -1,14 +1,19 @@
 import type { FriendSettingsParams } from '../../types/navigation';
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Platform, Alert, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
 import * as Clipboard from 'expo-clipboard';
 
+import { useQuery } from 'convex/react';
+import { api } from '../../../convex/_generated/api';
+import { deleteAgoraConversation } from '../../services/agoraChat';
+import { enqueueOutboxOp, useOutboxFriendMetaOverlay } from '../../services/offlineOutbox';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
-import { useChatPrefs } from '../../hooks/chat/useChatPrefs';
+import { cleanupFriendChatPrefs, useChatPrefs } from '../../hooks/chat/useChatPrefs';
 import { useFriendActions } from '../../hooks/chat/useFriendActions';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors, chatType } from '../../components/chat/chatDesign';
@@ -31,31 +36,47 @@ export default function FriendSettingsScreen() {
   }>();
 
   const prefs = useChatPrefs(user);
-  const { deleteFriend, updateRemark } = useFriendActions(user);
+  const { deleteFriend } = useFriendActions(user);
+  const liveFriends = useQuery(api.friends.listFriends, user ? {} : 'skip');
+  const liveFriend = liveFriends?.find((f) => String(f.id) === String(id)) ?? null;
+  const metaOverlay = useOutboxFriendMetaOverlay(user?.id, id);
 
-  // 修复 P04-BUG-01（备注修改后界面不刷新）：
-  // `remark` 来自路由参数，是不可变快照；保存成功后立即更新本地 state 并同步刷新草稿。
-  const [currentRemark, setCurrentRemark] = useState(remark || '');
+  // 本地优先：离线编辑与云端实时值自动融合，按当前账号+好友作用域隔离，不串号
+  const remarkScopeKey = `${user?.id ?? 'guest'}_${id ?? ''}`;
+  const [localRemarkState, setLocalRemarkState] = useState<{ scope: string; value: string } | null>(null);
+  const localRemarkOverride =
+    localRemarkState && localRemarkState.scope === remarkScopeKey ? localRemarkState.value : null;
+  const currentRemark =
+    localRemarkOverride ??
+    metaOverlay?.remark ??
+    liveFriend?.remark ??
+    remark ??
+    '';
 
-  const displayName = currentRemark || nickname || username || '未知用户';
-  const displayId = sync_id || username || '暂无 ID';
+  const effectiveStarred =
+    metaOverlay?.isStarred ?? (liveFriend ? Boolean(liveFriend.isStarred) : prefs.isStarred(id));
+  const effectiveBlocked =
+    metaOverlay?.isBlocked ?? (liveFriend ? Boolean(liveFriend.isBlocked) : prefs.isBlocked(id));
+
+  const displayName = currentRemark || liveFriend?.nickname || nickname || username || '未知用户';
+  const displayId = liveFriend?.syncId || sync_id || username || '暂无 ID';
 
   const [remarkEditing, setRemarkEditing] = useState(false);
   const [remarkDraft, setRemarkDraft] = useState(remark || '');
+  const isDeletingRef = useRef(false);
 
-  // ===== 1. 设置朋友资料（备注）=====
+  // ===== 1. 设置朋友资料（备注，本地优先立刻生效 + 离线队列后台静默同步）=====
   const handleSaveRemark = async () => {
     const nextRemark = remarkDraft.trim();
-    const res = await updateRemark(id, nextRemark);
-    if (res.ok) {
-      haptic.success();
-      setCurrentRemark(nextRemark);
-      setRemarkDraft(nextRemark);
-      setRemarkEditing(false);
-      Alert.alert('已保存', '备注已更新。');
-    } else {
-      haptic.error();
-      Alert.alert('保存失败', res.error || '请稍后重试。');
+    haptic.success();
+    setLocalRemarkState({ scope: remarkScopeKey, value: nextRemark });
+    setRemarkDraft(nextRemark);
+    setRemarkEditing(false);
+    if (user?.id && id) {
+      enqueueOutboxOp(user.id, {
+        kind: 'friend.updateMeta',
+        payload: { friendId: String(id), remark: nextRemark },
+      });
     }
   };
 
@@ -122,7 +143,7 @@ export default function FriendSettingsScreen() {
   // ===== 6. 加入黑名单 =====
   const handleBlock = () => {
     haptic.warning();
-    const blocked = prefs.isBlocked(id);
+    const blocked = effectiveBlocked;
     Alert.alert(
       blocked ? '移出黑名单' : '加入黑名单',
       blocked
@@ -134,7 +155,14 @@ export default function FriendSettingsScreen() {
           text: blocked ? '移出' : '加入',
           style: blocked ? 'default' : 'destructive',
           onPress: () => {
-            prefs.toggleBlock(id);
+            const nextBlocked = !blocked;
+            if (prefs.isBlocked(id) !== nextBlocked) prefs.toggleBlock(id);
+            if (user?.id && id) {
+              enqueueOutboxOp(user.id, {
+                kind: 'friend.updateMeta',
+                payload: { friendId: String(id), isBlocked: nextBlocked },
+              });
+            }
             haptic.success();
           },
         },
@@ -153,6 +181,7 @@ export default function FriendSettingsScreen() {
 
   // ===== 8. 删除好友 =====
   const handleDeleteFriend = () => {
+    if (isDeletingRef.current) return;
     haptic.warning();
     Alert.alert(
       '删除好友',
@@ -163,14 +192,57 @@ export default function FriendSettingsScreen() {
           text: '删除',
           style: 'destructive',
           onPress: async () => {
-            const res = await deleteFriend(id);
-            if (res.ok) {
-              haptic.success();
-              if (router.canGoBack()) router.back();
-              else router.replace('/chat/contacts');
-            } else {
-              haptic.error();
-              Alert.alert('删除失败', res.error || '请稍后重试。');
+            if (isDeletingRef.current) return;
+            isDeletingRef.current = true;
+            try {
+              const res = await deleteFriend(id);
+              if (res.ok) {
+                if (user?.id && id) {
+                  void deleteAgoraConversation(String(id), user.id);
+                  cleanupFriendChatPrefs(user.id, String(id));
+                  AsyncStorage.multiRemove([
+                    `@chatMessages_${user.id}_${id}`,
+                    `@deletedMsgIds_${user.id}_${id}`,
+                  ]).catch(() => {});
+                  // 立刻从好友列表与搭子页本地缓存移除，避免返回瞬间闪烁残留
+                  AsyncStorage.getItem(`@friends_list_${user.id}`)
+                    .then((raw) => {
+                      if (!raw) return;
+                      const parsed = JSON.parse(raw);
+                      if (Array.isArray(parsed)) {
+                        const filtered = parsed.filter((f: { id?: string }) => String(f?.id) !== String(id));
+                        return AsyncStorage.setItem(`@friends_list_${user.id}`, JSON.stringify(filtered));
+                      }
+                    })
+                    .catch(() => {});
+                  AsyncStorage.getItem(`@partner_page_data_${user.id}`)
+                    .then((raw) => {
+                      if (!raw) return;
+                      const parsed = JSON.parse(raw) as { friends?: { id?: string }[]; boundPartnerId?: string | null };
+                      if (parsed && typeof parsed === 'object') {
+                        const nextFriends = Array.isArray(parsed.friends)
+                          ? parsed.friends.filter((f) => String(f?.id) !== String(id))
+                          : [];
+                        const nextPartner =
+                          parsed.boundPartnerId && String(parsed.boundPartnerId) === String(id)
+                            ? null
+                            : parsed.boundPartnerId ?? null;
+                        return AsyncStorage.setItem(
+                          `@partner_page_data_${user.id}`,
+                          JSON.stringify({ ...parsed, friends: nextFriends, boundPartnerId: nextPartner }),
+                        );
+                      }
+                    })
+                    .catch(() => {});
+                }
+                haptic.success();
+                router.replace('/(tabs)/chat');
+              } else {
+                haptic.error();
+                Alert.alert('删除失败', res.error || '请稍后重试。');
+              }
+            } finally {
+              isDeletingRef.current = false;
             }
           },
         },
@@ -273,10 +345,17 @@ export default function FriendSettingsScreen() {
             </Text>
           </View>
           <FigmaSwitch
-            value={prefs.isStarred(id)}
+            value={effectiveStarred}
             onValueChange={() => {
+              const nextStarred = !effectiveStarred;
               haptic.light();
-              prefs.toggleStar(id);
+              if (prefs.isStarred(id) !== nextStarred) prefs.toggleStar(id);
+              if (user?.id && id) {
+                enqueueOutboxOp(user.id, {
+                  kind: 'friend.updateMeta',
+                  payload: { friendId: String(id), isStarred: nextStarred },
+                });
+              }
             }}
             activeColor={palette.success}
             inactiveColor={isDark ? '#3a3b40' : '#e4e4e9'}
@@ -328,10 +407,10 @@ export default function FriendSettingsScreen() {
           ]}
           onPress={handleBlock}
           accessibilityRole="button"
-          accessibilityLabel={prefs.isBlocked(id) ? '移出黑名单' : '加入黑名单'}
+          accessibilityLabel={effectiveBlocked ? '移出黑名单' : '加入黑名单'}
         >
           <Text style={[chatType.rowTitle, font('400'), { color: palette.primaryText }]}>
-            {prefs.isBlocked(id) ? '移出黑名单' : '加入黑名单'}
+            {effectiveBlocked ? '移出黑名单' : '加入黑名单'}
           </Text>
           <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
         </Pressable>

@@ -10,7 +10,8 @@
 //
 // 该 symbol 是「02 · 普通模式播放器」页面唯一可读的邀请控件，作为权威视觉基准。
 
-import { Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image } from 'expo-image';
 import { glassControlColors, glassControlMetrics, glassControlType, typeStyle } from './glassControls';
 import { useSharedTypography } from './sharedTypography';
 
@@ -62,7 +63,15 @@ export default function InviteFriendRow({
           },
         ]}
       >
-        {avatarUrl ? <Image source={{ uri: avatarUrl }} style={StyleSheet.absoluteFill} /> : (
+        {avatarUrl ? (
+          <Image
+            source={{ uri: avatarUrl }}
+            style={StyleSheet.absoluteFill}
+            contentFit="cover"
+            cachePolicy="memory-disk"
+            transition={0}
+          />
+        ) : (
           // §8.3：首字母头像用 flex 居中 + 关闭 Android 字体额外内边距，
           // 不再用 marginLeft 视觉补偿，保证真机/占位头像字符都真正居中。
           <Text

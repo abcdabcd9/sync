@@ -17,7 +17,11 @@ import SemanticIcon from './ui/SemanticIcon';
 import { getDeviceLayout } from './ui/adaptiveLayout';
 import { primaryNavigationIcons } from './ui/semanticIcons';
 import { ANDROID_GLASS_MATERIAL_DARK, ANDROID_GLASS_MATERIAL_LIGHT } from './ui/androidBlur';
-import { supabase } from '../services/supabase';
+import {
+  getActiveChatPeer,
+  getTotalAgoraUnreadCount,
+  subscribeAgoraChatEvents,
+} from '../services/agoraChat';
 
 type ExpoTabBarProps = Parameters<NonNullable<ComponentProps<typeof Tabs>['tabBar']>>[0];
 type CustomTabBarProps = Pick<ExpoTabBarProps, 'state' | 'descriptors'> & {
@@ -41,7 +45,7 @@ export default function CustomTabBar({
   const [slideAnim] = useState(() => new Animated.Value(0));
   const { user } = useAuth()!; // The tabs mount inside AuthProvider.
   const router = useRouter(); // 👈 初始化 router
-  const { ownerKey } = useOwnerKey();
+  const { ownerKey, isOwnerKeyCurrent } = useOwnerKey();
   const cinemaHomeBlurTarget = useContext(CinemaHomeBlurContext);
   const { width, height } = useWindowDimensions();
   const compact = getDeviceLayout(width, height) === 'compact';
@@ -72,35 +76,74 @@ export default function CustomTabBar({
   //    改为派生值：聊天 tab 下角标恒为 0，其余 tab 显示真实未读数。
   const displayUnread = isChatTab || unread.ownerKey !== ownerKey ? 0 : unread.count;
 
-  // 🍎 全局雷达：自动获取未读数量，并实时监听新消息（按 ownerKey 生命周期保活，不再随切 Tab 重建）
+  // 切出聊天 Tab 时同步一次真实总未读数，避免停留在聊天 Tab 期间收到其他会话消息切出后红点归零
+  const prevIsChatTabRef = useRef(isChatTab);
   useEffect(() => {
-    if (!user) return;
+    const wasChat = prevIsChatTabRef.current;
+    prevIsChatTabRef.current = isChatTab;
+    if (wasChat && !isChatTab && user?.id) {
+      let cancelled = false;
+      const uid = user.id;
+      const ownerSnap = ownerKey;
+      void getTotalAgoraUnreadCount(uid).then((count) => {
+        if (!cancelled && isOwnerKeyCurrent(ownerSnap)) {
+          setUnread({ ownerKey: ownerSnap, count });
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    return undefined;
+  }, [isChatTab, user?.id, ownerKey, isOwnerKeyCurrent]);
+
+  // 🍎 全局雷达：通过 Agora Chat 自动获取未读总数并实时监听新消息
+  useEffect(() => {
+    if (!user?.id) return;
     let active = true;
+    const uid = user.id;
 
     const fetchUnread = async () => {
-      // ⚠️ 软删除过滤：deleted_by 包含当前用户的消息不计入未读角标。
-      //    与 useChatMessages / useChatList 的过滤条件保持一致（单边删除语义）。
-      const { count } = await supabase!
-        .from('messages')
-        .select('*', { count: 'exact', head: true })
-        .eq('receiver_id', user.id)
-        .eq('is_read', false)
-        .not('deleted_by', 'cs', `{${user.id}}`);
-      if (active && count !== null) setUnread({ ownerKey, count });
+      const count = await getTotalAgoraUnreadCount(uid);
+      if (active) setUnread({ ownerKey, count });
     };
-    fetchUnread();
+    void fetchUnread();
 
-    const channel = supabase!.channel('global_unread_radar')
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `receiver_id=eq.${user.id}` }, () => {
-        if (active && !isChatTabRef.current) {
-          setUnread((prev) => ({ ownerKey, count: (prev.ownerKey === ownerKey ? prev.count : 0) + 1 }));
-          haptic.success();
+    const unsub = subscribeAgoraChatEvents({
+      onMessagesReceived(incoming, peerAgoraId) {
+        if (!active) return;
+        // 若用户正停留在与该好友的聊天室中，消息会被即时标记已读，避免底栏红点误涨
+        if (peerAgoraId && peerAgoraId === getActiveChatPeer()) return;
+        const fromOthers = incoming.filter((m) => !m.isMe).length;
+        if (fromOthers > 0) {
+          setUnread((prev) => ({
+            ownerKey,
+            count: (prev.ownerKey === ownerKey ? prev.count : 0) + fromOthers,
+          }));
+          if (!isChatTabRef.current) {
+            haptic.success();
+          }
         }
-      })
-      .subscribe();
+      },
+      onSelfReadConversation() {
+        void fetchUnread();
+      },
+      onConversationRead() {
+        void fetchUnread();
+      },
+      onConversationCleared() {
+        void fetchUnread();
+      },
+      onMessageDeleted() {
+        void fetchUnread();
+      },
+    });
 
-    return () => { active = false; supabase!.removeChannel(channel); };
-  }, [user, ownerKey]);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [user?.id, ownerKey]);
 
   // 仅旧版底栏才使用 slideAnim；Liquid Dock 模式下跳过空跑动画与键盘监听重绑
   useEffect(() => {
@@ -159,8 +202,9 @@ export default function CustomTabBar({
   });
 
   if (useLiquidDock) {
+    // 交给 CinemaHomeDock 统一依据 useSafeAreaInsets().bottom 适配（兼容 Android 三键导航栏与 iPhone Home Bar）
     return <CinemaHomeDock dark={isDark} blurTarget={cinemaHomeBlurTarget ?? undefined}
-      phoneBottom={iPhone ? legacyDockBottom.ios : androidPhone ? legacyDockBottom.android : undefined}
+      phoneBottom={iPhone ? legacyDockBottom.ios : undefined}
       pagerProgress={pagerProgress}
       items={items.map((item) => ({
         key: item.route.key, label: item.label,

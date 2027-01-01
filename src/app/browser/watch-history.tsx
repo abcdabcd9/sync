@@ -51,7 +51,8 @@ export default function WatchHistoryScreen() {
   const { user, authEpoch } = useAuth()!; // The browser routes have an AuthProvider.
   const { watchList, loadStatus: watchStatus, deleteWatchRecord, clearWatchHistory } = useWatchHistory(
     user?.id ?? null,
-    authEpoch
+    authEpoch,
+    { reportLoadStatus: true },
   );
   const { setPendingUrl, setPendingResume } = useBrowserSession();
   const { posters, titles, retryRecordPoster } = useCinemaRecordMedia(watchList);
