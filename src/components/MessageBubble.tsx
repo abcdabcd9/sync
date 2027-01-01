@@ -469,11 +469,25 @@ export default React.memo(function MessageBubble({
     ? { borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.13)' }
     : undefined;
 
+  const measureSelf = (
+    cb: (rect: { pageX: number; pageY: number; width: number; height: number } | null) => void,
+  ) => {
+    if (!bubbleRef.current?.measureInWindow) {
+      cb(null);
+      return;
+    }
+    bubbleRef.current.measureInWindow((pageX, pageY, width, height) => {
+      if (width > 0 && height > 0) cb({ pageX, pageY, width, height });
+      else cb(null);
+    });
+  };
+
   const triggerLongPressMenu = () => {
     if (!onLongPressMessage) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-    bubbleRef.current?.measureInWindow((pageX, pageY, width, height) => {
-      onLongPressMessage({ ...item, layout: { pageX, pageY, width, height } });
+    measureSelf((rect) => {
+      if (!rect) return;
+      onLongPressMessage({ ...item, layout: rect, measureSelf });
     });
   };
 

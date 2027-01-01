@@ -22,13 +22,25 @@ import type { SemanticIconName } from './ui/semanticIcons';
 import { useSharedTypography } from './ui/sharedTypography';
 import { chatColors } from './chat/chatDesign';
 
+export interface BubbleRect {
+  pageX: number;
+  pageY: number;
+  width: number;
+  height: number;
+}
+
 export type ChatActionMessage = LocalChatMessage & {
-  layout: { pageX: number; pageY: number; width: number; height: number };
+  layout: BubbleRect;
   openedAt?: number;
+  measureSelf?: (cb: (rect: BubbleRect | null) => void) => void;
 };
 
 interface ChatContextMenuProps {
   actionMessage: ChatActionMessage | null;
+  /** 列表上下拖动期间暂时隐藏菜单与浮标，停止拖动后按新坐标重新出现 */
+  temporarilyHidden?: boolean;
+  /** 底部输入栏占位高度，用于智能判断功能栏放气泡上方还是下方 */
+  bottomInset?: number;
   onClose: () => void;
   onCopy: (text: string | null | undefined) => void;
   onSave: (url: string | null | undefined, msg?: ChatActionMessage | null) => void;
@@ -54,11 +66,13 @@ interface MeasuredLine {
 interface HandleGestureBridge {
   onGrant: () => void;
   onMove: (dx: number, dy: number) => void;
+  onRelease: () => void;
 }
 
 function updateHandleGestureBridge(bridge: HandleGestureBridge, next: HandleGestureBridge) {
   bridge.onGrant = next.onGrant;
   bridge.onMove = next.onMove;
+  bridge.onRelease = next.onRelease;
 }
 
 function createSelectionHandlePanResponder(bridge: HandleGestureBridge) {
@@ -70,12 +84,15 @@ function createSelectionHandlePanResponder(bridge: HandleGestureBridge) {
     onPanResponderTerminationRequest: () => false,
     onPanResponderGrant: () => bridge.onGrant(),
     onPanResponderMove: (_evt, gs) => bridge.onMove(gs.dx, gs.dy),
+    onPanResponderRelease: () => bridge.onRelease(),
+    onPanResponderTerminate: () => bridge.onRelease(),
   });
 }
 
 const RECT_BUBBLE_RADIUS = 12;
 const BUBBLE_PAD_X = 14;
 const BUBBLE_PAD_Y = 10;
+const LINE_HEIGHT = 22;
 
 function estimateCharWeight(ch: string): number {
   const code = ch.codePointAt(0) ?? 0;
@@ -105,6 +122,84 @@ function estimateCharWeight(ch: string): number {
   return 1.0;
 }
 
+/**
+ * 兜底行坐标估算：在 onTextLayout 尚未回调或原生跳过回调时，
+ * 直接依据气泡实测宽高与字符权重生成精确首帧行模型，确保两端浮标 100% 稳定出现。
+ */
+function buildFallbackLines(
+  chars: readonly string[],
+  bubbleWidth: number,
+  bubbleHeight: number,
+): MeasuredLine[] {
+  if (!chars.length) return [];
+  const innerW = Math.max(16, bubbleWidth - BUBBLE_PAD_X * 2);
+  const innerH = Math.max(LINE_HEIGHT, bubbleHeight - BUBBLE_PAD_Y * 2);
+
+  // 先按显式换行符分段，再按单行最大宽度自动折行
+  const rawSegments: { startIdx: number; endIdx: number }[] = [];
+  let segStart = 0;
+  let accPx = 0;
+  const approxEm = 16;
+
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i]!;
+    if (ch === '\n' || ch === '\r') {
+      rawSegments.push({ startIdx: segStart, endIdx: i });
+      if (ch === '\r' && chars[i + 1] === '\n') i += 1;
+      segStart = i + 1;
+      accPx = 0;
+      continue;
+    }
+    const charPx = estimateCharWeight(ch) * approxEm;
+    if (accPx + charPx > innerW && i > segStart) {
+      rawSegments.push({ startIdx: segStart, endIdx: i });
+      segStart = i;
+      accPx = charPx;
+    } else {
+      accPx += charPx;
+    }
+  }
+  if (segStart <= chars.length) {
+    rawSegments.push({ startIdx: segStart, endIdx: chars.length });
+  }
+
+  const lineCount = Math.max(1, rawSegments.length);
+  const stepH = Math.max(18, innerH / lineCount);
+  const result: MeasuredLine[] = [];
+
+  for (let idx = 0; idx < rawSegments.length; idx += 1) {
+    const seg = rawSegments[idx]!;
+    const len = seg.endIdx - seg.startIdx;
+    const weights: number[] = [];
+    let totalWeight = 0;
+    for (let k = 0; k < len; k += 1) {
+      const w = estimateCharWeight(chars[seg.startIdx + k] ?? 'a');
+      weights.push(w);
+      totalWeight += w;
+    }
+    const lineW =
+      rawSegments.length === 1
+        ? innerW
+        : Math.min(innerW, Math.max(12, totalWeight * approxEm));
+    const xOffsets: number[] = [0];
+    let acc = 0;
+    for (let k = 0; k < len; k += 1) {
+      acc += weights[k]!;
+      xOffsets.push(totalWeight > 0 ? (acc / totalWeight) * lineW : 0);
+    }
+    result.push({
+      startIdx: seg.startIdx,
+      endIdx: seg.endIdx,
+      x: 0,
+      y: idx * stepH,
+      width: lineW,
+      height: Math.min(LINE_HEIGHT + 2, stepH),
+      xOffsets,
+    });
+  }
+  return result;
+}
+
 function buildMeasuredLines(
   rawLines: readonly { text: string; x: number; y: number; width: number; height: number }[],
   chars: readonly string[],
@@ -114,11 +209,9 @@ function buildMeasuredLines(
 
   for (let i = 0; i < rawLines.length; i += 1) {
     const raw = rawLines[i]!;
-    // 去掉行尾换行符，保留可见字符测量
     const cleanLineText = raw.text.replace(/\r?\n$/, '');
     const lineChars = Array.from(cleanLineText);
 
-    // 跳过跨行换行符以严格对齐 chars 索引
     while (cursor < chars.length && (chars[cursor] === '\n' || chars[cursor] === '\r')) {
       cursor += 1;
     }
@@ -150,7 +243,7 @@ function buildMeasuredLines(
       x: raw.x,
       y: raw.y,
       width: safeWidth,
-      height: Math.max(18, raw.height || 22),
+      height: Math.max(18, raw.height || LINE_HEIGHT),
       xOffsets,
     });
   }
@@ -177,7 +270,6 @@ function getCaretPosition(
     }
   }
 
-  // 边界兜底（例如落在换行符或首尾边界）
   if (charIdx <= lines[0]!.startIdx) {
     return { x: lines[0]!.x, y: lines[0]!.y, height: lines[0]!.height };
   }
@@ -189,7 +281,6 @@ function getCaretPosition(
       height: last.height,
     };
   }
-  // 命中两行之间的空换行符：归属到下一行起始或上一行末尾
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
     if (charIdx <= line.startIdx) {
@@ -235,15 +326,18 @@ function hitTestCharIndex(lines: readonly MeasuredLine[], targetX: number, targe
 }
 
 /**
- * 消息长按上下文菜单 + 纯自定义微信式原位文字拖选浮标：
- * - 完全基于 `<Text onTextLayout>` + 自定义双端水滴浮标，彻底屏蔽 Android/iOS 系统级
- *   「全选 / 剪切 / 复制 / 粘贴」原生浮动菜单；
- * - 长按文本气泡瞬间自动全选高亮并显示两端浮标，拖动浮标可逐字截选任意片段，
- *   菜单栏「复制 / 引用」同步作用于当前选中的片段；
- * - 非 Modal 同窗叠层（zIndex: 85），点击「引用」无窗口焦点冲突、秒拉起输入法键盘。
+ * 微信式消息长按横向工具栏 + 100% 稳定原位双端浮标选词：
+ * - 非阻塞叠层（pointerEvents="box-none"）：长按后仍可自由上下拖动聊天列表，
+ *   拖动期间自动暂时收起，停止拖动后按气泡最新坐标重新出现并动态切换上下位置，
+ *   超出拖动距离阈值后自动彻底收起；
+ * - 左右浮标作为全屏叠层直接子节点渲染（彻底解决 Android 超出气泡边框触摸失灵问题），
+ *   并内置首帧几何兜底行模型 + onTextLayout 精确校准，100% 稳定出现；
+ * - 零系统原生 TextInput ActionMode，彻底屏蔽系统级「全选 / 剪切 / 复制」菜单。
  */
 export default function ChatContextMenu({
   actionMessage,
+  temporarilyHidden = false,
+  bottomInset = 78,
   onClose,
   onCopy,
   onSave,
@@ -260,26 +354,24 @@ export default function ChatContextMenu({
   const insets = useSafeAreaInsets();
   const { width: winWidth, height: winHeight } = useWindowDimensions();
 
-  const [renderedMsg, setRenderedMsg] = useState<ChatActionMessage | null>(null);
   const [scaleAnim] = useState(() => new Animated.Value(0.92));
   const [opacityAnim] = useState(() => new Animated.Value(0));
-  const afterCloseRef = useRef<(() => void) | null>(null);
   const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isFloatingHiddenRef = useRef(false);
 
-  const activeTarget = actionMessage ?? renderedMsg;
   const isInlineTextSelectable = Boolean(
-    activeTarget &&
-      activeTarget.type === 'text' &&
-      !activeTarget.subtype &&
-      activeTarget.text &&
-      activeTarget.text.trim(),
+    actionMessage &&
+      actionMessage.type === 'text' &&
+      !actionMessage.subtype &&
+      actionMessage.text &&
+      actionMessage.text.trim(),
   );
-  const fullText = isInlineTextSelectable ? (activeTarget?.text ?? '') : '';
+  const fullText = isInlineTextSelectable ? (actionMessage?.text ?? '') : '';
   const chars = useMemo(() => (fullText ? Array.from(fullText) : []), [fullText]);
 
   const [selection, setSelection] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
   const selectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
+  const [isDraggingHandle, setIsDraggingHandle] = useState(false);
   const [measuredLines, setMeasuredLines] = useState<MeasuredLine[]>([]);
   const linesRef = useRef<MeasuredLine[]>([]);
   const dragOriginRef = useRef<{
@@ -288,50 +380,61 @@ export default function ChatContextMenu({
     originY: number;
   }>({ fixedIdx: 0, originX: 0, originY: 0 });
 
-  useEffect(() => {
-    linesRef.current = measuredLines;
-  }, [measuredLines]);
+  const sessionToken = actionMessage ? `${actionMessage.id}::${actionMessage.openedAt ?? 0}` : '';
+
+  const fallbackLines = useMemo(() => {
+    if (!isInlineTextSelectable || !actionMessage) return [];
+    return buildFallbackLines(chars, actionMessage.layout.width, actionMessage.layout.height);
+  }, [isInlineTextSelectable, actionMessage, chars]);
+
+  const effectiveLines = measuredLines.length > 0 ? measuredLines : fallbackLines;
 
   useEffect(() => {
-    if (!actionMessage) {
+    linesRef.current = effectiveLines;
+  }, [effectiveLines]);
+
+  // 仅当打开新的一条长按会话时重置选区与行缓存；滚动后更新 layout 不丢选区！
+  useEffect(() => {
+    if (!sessionToken) {
       if (isFloatingHiddenRef.current) {
         isFloatingHiddenRef.current = false;
         DeviceEventEmitter.emit('hideFloatingPlayer', false);
       }
       queueMicrotask(() => {
-        setRenderedMsg(null);
         setMeasuredLines([]);
+        setIsDraggingHandle(false);
       });
       return;
     }
-    const nextChars =
-      actionMessage.type === 'text' && !actionMessage.subtype && actionMessage.text
-        ? Array.from(actionMessage.text)
-        : [];
-    selectionRef.current = { start: 0, end: nextChars.length };
+    selectionRef.current = { start: 0, end: chars.length };
     queueMicrotask(() => {
-      setSelection({ start: 0, end: nextChars.length });
+      setSelection({ start: 0, end: chars.length });
       setMeasuredLines([]);
-      setRenderedMsg(actionMessage);
+      setIsDraggingHandle(false);
     });
     isFloatingHiddenRef.current = true;
     DeviceEventEmitter.emit('hideFloatingPlayer', true);
-    scaleAnim.setValue(0.92);
+  }, [sessionToken, chars.length]);
+
+  // 首次打开、滚动停稳或拖选浮标松手后播放轻快入场动效
+  useEffect(() => {
+    if (!actionMessage || temporarilyHidden || isDraggingHandle) return;
+    scaleAnim.setValue(0.93);
     opacityAnim.setValue(0);
     Animated.parallel([
       Animated.timing(scaleAnim, {
         toValue: 1,
-        duration: 140,
+        duration: 120,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
       Animated.timing(opacityAnim, {
         toValue: 1,
-        duration: 140,
+        duration: 120,
         useNativeDriver: true,
       }),
     ]).start();
-  }, [actionMessage, scaleAnim, opacityAnim]);
+  }, [actionMessage, temporarilyHidden, isDraggingHandle, scaleAnim, opacityAnim]);
 
   useEffect(() => {
     if (!actionMessage || Platform.OS !== 'android') return;
@@ -355,19 +458,22 @@ export default function ChatContextMenu({
     };
   }, []);
 
-  // 左右浮标持久桥接 + PanResponder（符合 React Compiler 规则，渲染期零读取 ref）
+  // 左右浮标持久桥接 + PanResponder（零震动、流畅逐字拖动；拖动期间自动隐藏功能栏，松手再出现）
   const [startBridge] = useState<HandleGestureBridge>(() => ({
     onGrant: () => {},
     onMove: () => {},
+    onRelease: () => {},
   }));
   const [endBridge] = useState<HandleGestureBridge>(() => ({
     onGrant: () => {},
     onMove: () => {},
+    onRelease: () => {},
   }));
 
   useEffect(() => {
     const makeHandlers = (side: 'start' | 'end'): HandleGestureBridge => ({
       onGrant: () => {
+        setIsDraggingHandle(true);
         const cur = selectionRef.current;
         const lines = linesRef.current;
         const fixedIdx = side === 'start' ? cur.end : cur.start;
@@ -376,7 +482,7 @@ export default function ChatContextMenu({
         dragOriginRef.current = {
           fixedIdx,
           originX: pos?.x ?? 0,
-          originY: (pos?.y ?? 0) + (pos?.height ?? 22) / 2,
+          originY: (pos?.y ?? 0) + (pos?.height ?? LINE_HEIGHT) / 2,
         };
       },
       onMove: (dx: number, dy: number) => {
@@ -386,7 +492,6 @@ export default function ChatContextMenu({
         const hitIdx = hitTestCharIndex(lines, originX + dx, originY + dy);
         let nextStart = Math.min(hitIdx, fixedIdx);
         let nextEnd = Math.max(hitIdx, fixedIdx);
-        // 至少保留 1 个字符高亮，避免拖重合时选区消失
         if (nextStart === nextEnd) {
           if (side === 'start') {
             nextStart = Math.max(0, fixedIdx - 1);
@@ -402,6 +507,9 @@ export default function ChatContextMenu({
           setSelection({ start: nextStart, end: nextEnd });
         }
       },
+      onRelease: () => {
+        setIsDraggingHandle(false);
+      },
     });
     updateHandleGestureBridge(startBridge, makeHandlers('start'));
     updateHandleGestureBridge(endBridge, makeHandlers('end'));
@@ -413,44 +521,37 @@ export default function ChatContextMenu({
   const handleCloseImmediate = (afterDismiss?: () => void) => {
     scaleAnim.stopAnimation();
     opacityAnim.stopAnimation();
-    setRenderedMsg(null);
     if (isFloatingHiddenRef.current) {
       isFloatingHiddenRef.current = false;
       DeviceEventEmitter.emit('hideFloatingPlayer', false);
     }
     onClose();
-    if (afterDismiss) {
-      afterDismiss();
-    }
+    if (afterDismiss) afterDismiss();
   };
 
   const handleClose = (afterDismiss?: () => void) => {
-    afterCloseRef.current = afterDismiss ?? null;
     Animated.parallel([
-      Animated.timing(scaleAnim, { toValue: 0.92, duration: 95, useNativeDriver: true }),
-      Animated.timing(opacityAnim, { toValue: 0, duration: 95, useNativeDriver: true }),
+      Animated.timing(scaleAnim, { toValue: 0.92, duration: 85, useNativeDriver: true }),
+      Animated.timing(opacityAnim, { toValue: 0, duration: 85, useNativeDriver: true }),
     ]).start(() => {
-      setRenderedMsg(null);
       if (isFloatingHiddenRef.current) {
         isFloatingHiddenRef.current = false;
         DeviceEventEmitter.emit('hideFloatingPlayer', false);
       }
       onClose();
-      const cb = afterCloseRef.current;
-      afterCloseRef.current = null;
-      if (cb) {
+      if (afterDismiss) {
         if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current);
         dismissTimerRef.current = setTimeout(() => {
           dismissTimerRef.current = null;
-          cb();
-        }, Platform.OS === 'ios' ? 40 : 12);
+          afterDismiss();
+        }, Platform.OS === 'ios' ? 36 : 10);
       }
     });
   };
 
-  const target = activeTarget;
-  if (!target) return null;
+  if (!actionMessage || temporarilyHidden) return null;
 
+  const target = actionMessage;
   const { pageX, pageY, width, height } = target.layout;
   const openedAt = target.openedAt ?? 0;
   const isAudioMsg = target.type === 'audio' || target.subtype === 'SYNC_AUDIO';
@@ -551,16 +652,27 @@ export default function ChatContextMenu({
   const menuWidth = itemCount * cellWidth + 16;
   const menuHeight = 64;
 
-  // 横向菜单优先展示在气泡正上方（彻底避开文字下方两端拖选浮标）；顶部空间不足时再放到气泡下方
-  const topSafeLimit = insets.top + 54;
-  const belowGap = isInlineTextSelectable ? 30 : 12;
+  // 智能上下翻转：结合气泡在可视区中的上下余量动态决定功能栏位于气泡上方还是下方
+  const topSafeLimit = insets.top + 56;
+  const bottomSafeLimit = winHeight - Math.max(bottomInset, insets.bottom + 72) - 8;
   const aboveGap = 12;
-  let top = pageY - menuHeight - aboveGap;
-  if (top < topSafeLimit) {
+  const belowGap = isInlineTextSelectable ? 30 : 12;
+  const spaceAbove = pageY - topSafeLimit;
+  const spaceBelow = bottomSafeLimit - (pageY + height);
+
+  let top: number;
+  if (spaceAbove >= menuHeight + aboveGap) {
+    // 顶部空间充裕：放在气泡上方，彻底避开文字底部的两端拖选浮标
+    top = pageY - menuHeight - aboveGap;
+  } else if (spaceBelow >= menuHeight + belowGap) {
+    // 气泡靠近顶栏：顺势翻转到气泡下方
     top = pageY + height + belowGap;
-  }
-  if (top + menuHeight > winHeight - insets.bottom - 16) {
-    top = Math.max(topSafeLimit, winHeight - insets.bottom - menuHeight - 16);
+  } else {
+    // 极长消息同时贴顶贴底：选余量更大一侧并夹在可视区内
+    top =
+      spaceAbove >= spaceBelow
+        ? Math.max(topSafeLimit, pageY - menuHeight - aboveGap)
+        : Math.min(bottomSafeLimit - menuHeight, pageY + height + belowGap);
   }
 
   let left = target.isMe ? pageX + width - menuWidth : pageX;
@@ -571,12 +683,14 @@ export default function ChatContextMenu({
   const selectedText = chars.slice(selStart, selEnd).join('');
   const afterText = chars.slice(selEnd).join('');
 
-  const startCaret = isInlineTextSelectable ? getCaretPosition(measuredLines, selStart, 'start') : null;
-  const endCaret = isInlineTextSelectable ? getCaretPosition(measuredLines, selEnd, 'end') : null;
+  const startCaret = isInlineTextSelectable ? getCaretPosition(effectiveLines, selStart, 'start') : null;
+  const endCaret = isInlineTextSelectable ? getCaretPosition(effectiveLines, selEnd, 'end') : null;
 
   const handleTextLayout = (e: TextLayoutEvent) => {
     const rawLines = e.nativeEvent?.lines;
     if (!rawLines || !rawLines.length || !chars.length) return;
+    const hasRealMeasure = rawLines.some((l) => l.width > 0 && l.height > 0);
+    if (!hasRealMeasure) return;
     const next = buildMeasuredLines(rawLines, chars);
     setMeasuredLines((prev) => {
       if (
@@ -610,17 +724,10 @@ export default function ChatContextMenu({
 
   return (
     <View style={styles.overlayRoot} pointerEvents="box-none">
-      {/* 全屏透明点击收起层 */}
-      <Pressable
-        style={styles.backdrop}
-        onPress={() => handleClose()}
-        accessibilityRole="button"
-        accessibilityLabel="关闭消息菜单"
-      />
-
-      {/* 纯自定义微信式原位可拖选文本气泡（绝不触发系统剪切/复制/全选弹窗） */}
+      {/* 原位高亮文本气泡（不吞列表滚动，pointerEvents="none"，由下方全屏层直接子节点浮标响应拖动） */}
       {isInlineTextSelectable ? (
         <View
+          pointerEvents="none"
           style={[
             styles.inlineBubbleShell,
             darkSurfaceBorder,
@@ -633,142 +740,137 @@ export default function ChatContextMenu({
             },
           ]}
         >
-          {/* 仅用于精确测量每行像素边界的隐藏单段 Text（保证选区变化时零换行抖动） */}
           <Text
-            pointerEvents="none"
             onTextLayout={handleTextLayout}
-            style={[styles.inlineBubbleText, styles.measureHiddenText]}
+            style={[styles.inlineBubbleText, { color: bubbleTextColor }]}
           >
-            {fullText}
-          </Text>
-
-          {/* 实际展示的高亮文本 */}
-          <Text style={[styles.inlineBubbleText, { color: bubbleTextColor }]}>
             {beforeText}
             <Text style={{ backgroundColor: bubbleSelectionBg }}>{selectedText}</Text>
             {afterText}
           </Text>
-
-          {/* 左浮标（起始选区把手） */}
-          {startCaret ? (
-            <View
-              style={[
-                styles.handleHitArea,
-                {
-                  left: BUBBLE_PAD_X + startCaret.x - 28,
-                  top: BUBBLE_PAD_Y + startCaret.y,
-                  height: startCaret.height + 28,
-                },
-              ]}
-              {...startPanResponder.panHandlers}
-            >
-              <View
-                pointerEvents="none"
-                style={[
-                  styles.handleCaret,
-                  { left: 27, height: startCaret.height, backgroundColor: handleColor },
-                ]}
-              />
-              <View
-                pointerEvents="none"
-                style={[
-                  styles.handleDropLeft,
-                  {
-                    left: 15,
-                    top: startCaret.height - 1,
-                    backgroundColor: handleColor,
-                  },
-                ]}
-              />
-            </View>
-          ) : null}
-
-          {/* 右浮标（结束选区把手） */}
-          {endCaret ? (
-            <View
-              style={[
-                styles.handleHitArea,
-                {
-                  left: BUBBLE_PAD_X + endCaret.x - 16,
-                  top: BUBBLE_PAD_Y + endCaret.y,
-                  height: endCaret.height + 28,
-                },
-              ]}
-              {...endPanResponder.panHandlers}
-            >
-              <View
-                pointerEvents="none"
-                style={[
-                  styles.handleCaret,
-                  { left: 15, height: endCaret.height, backgroundColor: handleColor },
-                ]}
-              />
-              <View
-                pointerEvents="none"
-                style={[
-                  styles.handleDropRight,
-                  {
-                    left: 15,
-                    top: endCaret.height - 1,
-                    backgroundColor: handleColor,
-                  },
-                ]}
-              />
-            </View>
-          ) : null}
         </View>
       ) : null}
 
-      {/* 横向紧凑操作菜单（大图标 + 下方小字） */}
-      <Animated.View
-        style={[
-          styles.anchor,
-          {
-            top,
-            left,
-            width: menuWidth,
-            opacity: opacityAnim,
-            transform: [{ scale: scaleAnim }],
-          },
-        ]}
-      >
-        <GlassSurface
-          dark={isDark}
-          radius={16}
+      {/* 左浮标：直接挂载于全屏 overlayRoot，彻底消除 Android 越界触摸失效 */}
+      {isInlineTextSelectable && startCaret ? (
+        <View
           style={[
-            styles.card,
-            isDark && {
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: 'rgba(255,255,255,0.14)',
+            styles.handleHitArea,
+            {
+              left: pageX + BUBBLE_PAD_X + startCaret.x - 30,
+              top: pageY + BUBBLE_PAD_Y + startCaret.y,
+              height: startCaret.height + 30,
+            },
+          ]}
+          {...startPanResponder.panHandlers}
+        >
+          <View
+            pointerEvents="none"
+            style={[
+              styles.handleCaret,
+              { left: 29, height: startCaret.height, backgroundColor: handleColor },
+            ]}
+          />
+          <View
+            pointerEvents="none"
+            style={[
+              styles.handleDropLeft,
+              {
+                left: 17,
+                top: startCaret.height - 1,
+                backgroundColor: handleColor,
+              },
+            ]}
+          />
+        </View>
+      ) : null}
+
+      {/* 右浮标：直接挂载于全屏 overlayRoot，完整热区 100% 可抓可拖 */}
+      {isInlineTextSelectable && endCaret ? (
+        <View
+          style={[
+            styles.handleHitArea,
+            {
+              left: pageX + BUBBLE_PAD_X + endCaret.x - 16,
+              top: pageY + BUBBLE_PAD_Y + endCaret.y,
+              height: endCaret.height + 30,
+            },
+          ]}
+          {...endPanResponder.panHandlers}
+        >
+          <View
+            pointerEvents="none"
+            style={[
+              styles.handleCaret,
+              { left: 15, height: endCaret.height, backgroundColor: handleColor },
+            ]}
+          />
+          <View
+            pointerEvents="none"
+            style={[
+              styles.handleDropRight,
+              {
+                left: 15,
+                top: endCaret.height - 1,
+                backgroundColor: handleColor,
+              },
+            ]}
+          />
+        </View>
+      ) : null}
+
+      {/* 横向紧凑操作菜单（拖选浮标期间暂时隐藏，松手后自动重新浮现；上下位置随滚动动态切换） */}
+      {!isDraggingHandle ? (
+        <Animated.View
+          style={[
+            styles.anchor,
+            {
+              top,
+              left,
+              width: menuWidth,
+              opacity: opacityAnim,
+              transform: [{ scale: scaleAnim }],
             },
           ]}
         >
-          {actions.map((act) => {
-            const color = act.danger ? palette.danger : palette.primaryText;
-            return (
-              <Pressable
-                key={act.key}
-                onPress={() => handleActionPress(act.key)}
-                accessibilityRole="button"
-                accessibilityLabel={act.label}
-                style={({ pressed }) => [
-                  styles.actionCell,
-                  { width: cellWidth },
-                  pressed && styles.pressed,
-                ]}
-              >
-                <SemanticIcon name={act.icon} size={22} color={color} />
-                <Text
-                  numberOfLines={1}
-                  style={[styles.actionLabel, font('500'), { color }]}
+          <GlassSurface
+            dark={isDark}
+            radius={16}
+            style={[
+              styles.card,
+              isDark && {
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: 'rgba(255,255,255,0.14)',
+              },
+            ]}
+          >
+            {actions.map((act) => {
+              const color = act.danger ? palette.danger : palette.primaryText;
+              return (
+                <Pressable
+                  key={act.key}
+                  onPress={() => handleActionPress(act.key)}
+                  accessibilityRole="button"
+                  accessibilityLabel={act.label}
+                  style={({ pressed }) => [
+                    styles.actionCell,
+                    { width: cellWidth },
+                    pressed && styles.pressed,
+                  ]}
                 >
-                  {act.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </GlassSurface>
-      </Animated.View>
+                  <SemanticIcon name={act.icon} size={22} color={color} />
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.actionLabel, font('500'), { color }]}
+                  >
+                    {act.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </GlassSurface>
+        </Animated.View>
+      ) : null}
     </View>
   );
 }
@@ -778,10 +880,6 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFill,
     zIndex: 85,
   },
-  backdrop: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(0, 0, 0, 0.08)',
-  },
   inlineBubbleShell: {
     position: 'absolute',
     zIndex: 92,
@@ -789,7 +887,6 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
     paddingHorizontal: BUBBLE_PAD_X,
     paddingVertical: BUBBLE_PAD_Y,
-    overflow: 'visible',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.14,
@@ -798,18 +895,11 @@ const styles = StyleSheet.create({
   },
   inlineBubbleText: {
     fontSize: 16,
-    lineHeight: 22,
-  },
-  measureHiddenText: {
-    position: 'absolute',
-    left: BUBBLE_PAD_X,
-    right: BUBBLE_PAD_X,
-    top: BUBBLE_PAD_Y,
-    opacity: 0,
+    lineHeight: LINE_HEIGHT,
   },
   handleHitArea: {
     position: 'absolute',
-    width: 44,
+    width: 48,
     zIndex: 96,
   },
   handleCaret: {

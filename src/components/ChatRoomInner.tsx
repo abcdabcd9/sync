@@ -5,7 +5,7 @@ import type { ChatActionMessage } from './ChatContextMenu';
 import type { ChatInputHandle } from './ChatInputBar';
 import type { VoiceTranscriptDisplay } from './MessageBubble';
 import React, { useState, useRef, useCallback, useEffect, type ComponentRef } from 'react';
-import { View, Text, StyleSheet, FlatList, Keyboard, Modal, Alert, Platform, Pressable, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, FlatList, Keyboard, Modal, Alert, Platform, Pressable, ActivityIndicator, useWindowDimensions, type NativeSyntheticEvent, type NativeScrollEvent, type GestureResponderEvent } from 'react-native';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -168,6 +168,7 @@ interface ChatRoomInnerProps {
 export default function ChatRoomInner({ targetId, targetName, isTabletMode = false, pendingLocation = null, onLocationConsumed, onBack }: ChatRoomInnerProps) {
   const { colors: palette, isDark } = useAppTheme();
   const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
   const router = useRouter();
   const { user } = useAuth()!; // The chat room mounts inside AuthProvider.
   const { refreshPartner } = useHealthData()!; // The chat room mounts inside HealthProvider.
@@ -294,6 +295,22 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const wasCinemaPlayingRef = useRef(false);
   const [previewState, setPreviewState] = useState<{ visible: boolean; index: number; mediaList: LocalChatMessage[] }>({ visible: false, index: 0, mediaList: [] });
   const [actionMessage, setActionMessage] = useState<ChatActionMessage | null>(null);
+  const actionMessageRef = useRef<ChatActionMessage | null>(null);
+  useEffect(() => {
+    actionMessageRef.current = actionMessage;
+  }, [actionMessage]);
+  const [menuScrollHidden, setMenuScrollHidden] = useState(false);
+  const activeBubbleMeasureRef = useRef<ChatActionMessage['measureSelf'] | null>(null);
+  const scrollOffsetRef = useRef(0);
+  const menuOpenScrollYRef = useRef(0);
+  const isMomentumScrollingRef = useRef(false);
+  const scrollSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const listTapTrackRef = useRef<{ x: number; y: number; startedWithMenu: boolean; moved: boolean }>({
+    x: 0,
+    y: 0,
+    startedWithMenu: false,
+    moved: false,
+  });
   const containerRef = useRef<ComponentRef<typeof View> | null>(null);
   const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
   const [audioPlayback, setAudioPlayback] = useState<{
@@ -360,6 +377,8 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       setPlayingAudioId(null);
       setAudioPlayback(null);
       setActionMessage(null);
+      setMenuScrollHidden(false);
+      activeBubbleMeasureRef.current = null;
       setReplyTarget(null);
       setHighlightedMsgId(null);
       setConfirmDialog(null);
@@ -790,7 +809,150 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     setPlayingAudioId(null);
     setAudioPlayback(null);
   }, []);
-  const dismissAllPanels = () => { Keyboard.dismiss(); chatInputRef.current?.closePanels(); };
+  const dismissAllPanels = () => {
+    Keyboard.dismiss();
+    chatInputRef.current?.closePanels();
+  };
+
+  const clearScrollSettleTimer = useCallback(() => {
+    if (scrollSettleTimerRef.current) {
+      clearTimeout(scrollSettleTimerRef.current);
+      scrollSettleTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => {
+    clearScrollSettleTimer();
+  }, [clearScrollSettleTimer]);
+
+  const closeActionMenu = useCallback(() => {
+    clearScrollSettleTimer();
+    activeBubbleMeasureRef.current = null;
+    setMenuScrollHidden(false);
+    setActionMessage(null);
+  }, [clearScrollSettleTimer]);
+
+  // 微信式列表滚动联动：拖动时暂隐，超过 220px 彻底收起；未超距且气泡仍在屏内时，停稳后按新坐标重新弹出
+  const MENU_SCROLL_DISMISS_DISTANCE = 220;
+
+  const settleMenuAfterScroll = useCallback(() => {
+    clearScrollSettleTimer();
+    const cur = actionMessageRef.current;
+    if (!cur) return;
+    if (Math.abs(scrollOffsetRef.current - menuOpenScrollYRef.current) > MENU_SCROLL_DISMISS_DISTANCE) {
+      closeActionMenu();
+      return;
+    }
+    const measureBubble = activeBubbleMeasureRef.current;
+    if (!measureBubble || !containerRef.current?.measureInWindow) {
+      closeActionMenu();
+      return;
+    }
+    measureBubble((rect) => {
+      if (!rect || actionMessageRef.current?.id !== cur.id) {
+        if (actionMessageRef.current?.id === cur.id) closeActionMenu();
+        return;
+      }
+      containerRef.current?.measureInWindow((cx, cy) => {
+        if (actionMessageRef.current?.id !== cur.id) return;
+        const localX = rect.pageX - cx;
+        const localY = rect.pageY - cy;
+        const minVisibleY = insets.top + 48;
+        const maxVisibleY = windowHeight - Math.max(bottomInputInset, insets.bottom + 72);
+        // 气泡已滚出可视区域（或大部分被顶栏/输入栏遮挡）则不再出现
+        if (localY + rect.height < minVisibleY + 12 || localY > maxVisibleY - 12) {
+          closeActionMenu();
+          return;
+        }
+        setActionMessage((prev) =>
+          prev && prev.id === cur.id
+            ? {
+                ...prev,
+                layout: {
+                  pageX: localX,
+                  pageY: localY,
+                  width: rect.width,
+                  height: rect.height,
+                },
+              }
+            : prev,
+        );
+        setMenuScrollHidden(false);
+      });
+    });
+  }, [clearScrollSettleTimer, closeActionMenu, insets.top, insets.bottom, windowHeight, bottomInputInset]);
+
+  const handleListScrollBeginDrag = useCallback(() => {
+    dismissAllPanels();
+    if (!actionMessageRef.current) return;
+    clearScrollSettleTimer();
+    isMomentumScrollingRef.current = false;
+    setMenuScrollHidden(true);
+  }, [clearScrollSettleTimer]);
+
+  const handleListScroll = useCallback(
+    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const y = e.nativeEvent.contentOffset.y;
+      scrollOffsetRef.current = y;
+      if (
+        actionMessageRef.current &&
+        Math.abs(y - menuOpenScrollYRef.current) > MENU_SCROLL_DISMISS_DISTANCE
+      ) {
+        closeActionMenu();
+      }
+    },
+    [closeActionMenu],
+  );
+
+  const handleListMomentumScrollBegin = useCallback(() => {
+    isMomentumScrollingRef.current = true;
+    clearScrollSettleTimer();
+  }, [clearScrollSettleTimer]);
+
+  const handleListScrollEndDrag = useCallback(() => {
+    if (!actionMessageRef.current) return;
+    clearScrollSettleTimer();
+    // 若用户松手未触发惯性滑动，110ms 后按气泡最新位置重新显示菜单
+    scrollSettleTimerRef.current = setTimeout(() => {
+      scrollSettleTimerRef.current = null;
+      if (!isMomentumScrollingRef.current) {
+        settleMenuAfterScroll();
+      }
+    }, 110);
+  }, [clearScrollSettleTimer, settleMenuAfterScroll]);
+
+  const handleListMomentumScrollEnd = useCallback(() => {
+    isMomentumScrollingRef.current = false;
+    if (!actionMessageRef.current) return;
+    settleMenuAfterScroll();
+  }, [settleMenuAfterScroll]);
+
+  const handleListTouchStart = useCallback((e: GestureResponderEvent) => {
+    dismissAllPanels();
+    listTapTrackRef.current = {
+      x: e.nativeEvent.pageX,
+      y: e.nativeEvent.pageY,
+      startedWithMenu: Boolean(actionMessageRef.current),
+      moved: false,
+    };
+  }, []);
+
+  const handleListTouchMove = useCallback((e: GestureResponderEvent) => {
+    const t = listTapTrackRef.current;
+    if (!t.startedWithMenu || t.moved) return;
+    const dx = e.nativeEvent.pageX - t.x;
+    const dy = e.nativeEvent.pageY - t.y;
+    if (dx * dx + dy * dy > 100) {
+      t.moved = true;
+    }
+  }, []);
+
+  const handleListTouchEnd = useCallback(() => {
+    const t = listTapTrackRef.current;
+    if (t.startedWithMenu && !t.moved && actionMessageRef.current) {
+      closeActionMenu();
+    }
+  }, [closeActionMenu]);
 
   // ===== 长按菜单 / 全屏预览 =====
   const handleOpenMedia = useCallback((tappedItem: LocalChatMessage) => {
@@ -802,7 +964,11 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
 
   const handleLongPressMessage = useCallback((msg: ChatActionMessage) => {
     Keyboard.dismiss();
+    clearScrollSettleTimer();
     const openedAt = Date.now();
+    menuOpenScrollYRef.current = scrollOffsetRef.current;
+    activeBubbleMeasureRef.current = msg.measureSelf ?? null;
+    setMenuScrollHidden(false);
     if (containerRef.current?.measureInWindow) {
       containerRef.current.measureInWindow((cx, cy) => {
         setActionMessage({
@@ -819,7 +985,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     } else {
       setActionMessage({ ...msg, openedAt });
     }
-  }, []);
+  }, [clearScrollSettleTimer]);
 
   const handleCopy = async (text: string | null | undefined) => {
     if (!text) return;
@@ -1166,7 +1332,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         <View style={[styles.chatArea, !customPhotoBg && { backgroundColor: effectiveBg }]}>
           <FlatList
             ref={flatListRef} data={messages} keyExtractor={(item) => item.clientKey || item.id}
-            extraData={{ isDark, playingAudioId, audioPlayback, highlightedMsgId, voiceTranscripts, menuTargetId: actionMessage?.id ?? null }}
+            extraData={{ isDark, playingAudioId, audioPlayback, highlightedMsgId, voiceTranscripts, menuTargetId: !menuScrollHidden ? (actionMessage?.id ?? null) : null }}
             onScrollToIndexFailed={({ index }) => {
               flatListRef.current?.scrollToOffset({ offset: Math.max(0, index * 72), animated: true });
             }}
@@ -1221,7 +1387,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
                     onDoubleTapSelfAvatar={handlePatSelf}
                     showReceipt={index === 0}
                     isHighlighted={highlightedMsgId === item.id}
-                    isMenuTarget={actionMessage?.id === item.id}
+                    isMenuTarget={!menuScrollHidden && actionMessage?.id === item.id}
                     voiceTranscript={voiceTranscripts[item.id] ?? null}
                     onJumpToMessage={handleJumpToMessage}
                     onCopyTranscript={handleCopyTranscript}
@@ -1259,7 +1425,16 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
             ]}
             showsVerticalScrollIndicator={false}
             keyboardDismissMode="on-drag"
-            onScrollBeginDrag={dismissAllPanels} onTouchStart={dismissAllPanels} keyboardShouldPersistTaps="handled"
+            onScroll={handleListScroll}
+            scrollEventThrottle={16}
+            onScrollBeginDrag={handleListScrollBeginDrag}
+            onScrollEndDrag={handleListScrollEndDrag}
+            onMomentumScrollBegin={handleListMomentumScrollBegin}
+            onMomentumScrollEnd={handleListMomentumScrollEnd}
+            onTouchStart={handleListTouchStart}
+            onTouchMove={handleListTouchMove}
+            onTouchEnd={handleListTouchEnd}
+            keyboardShouldPersistTaps="handled"
             initialNumToRender={15} maxToRenderPerBatch={10} windowSize={3}
             removeClippedSubviews={false}
             updateCellsBatchingPeriod={50}
@@ -1415,7 +1590,9 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       </Modal>
       <ChatContextMenu
         actionMessage={actionMessage}
-        onClose={() => setActionMessage(null)}
+        temporarilyHidden={menuScrollHidden}
+        bottomInset={bottomInputInset}
+        onClose={closeActionMenu}
         onCopy={handleCopy}
         onSave={handleSaveToAlbum}
         onQuote={handleQuoteMessage}
