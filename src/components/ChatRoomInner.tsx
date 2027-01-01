@@ -21,6 +21,7 @@ import { Asset, requestPermissionsAsync } from 'expo-media-library';
 import { File, Paths } from 'expo-file-system';
 import { useAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import { useFocusEffect, useRouter } from 'expo-router';
+import { useQuery } from 'convex/react';
 
 import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
@@ -30,6 +31,7 @@ import { useAuth } from '../hooks/useAuth';
 import { useHealthData } from '../hooks/useHealthData';
 import { useAppTheme } from '../context/ThemeContext';
 import { useChatMessages } from '../hooks/chat/useChatMessages';
+import { useProfileCache } from '../hooks/profile/useProfileCache';
 import { useMediaUpload, uploadMediaFile } from '../hooks/chat/useMediaUpload';
 import { useAudioRecorder } from '../hooks/chat/useAudioRecorder';
 import { useChatPrefs } from '../hooks/chat/useChatPrefs';
@@ -100,6 +102,53 @@ const formatWeChatTime = (rawTime: string | number | null | undefined) => {
   return `${date.getFullYear()}年${month}月${day}日 ${timeStr}`;
 };
 
+const isCallRecordText = (raw: string | null | undefined): boolean => {
+  const t = (raw || '').trim();
+  if (!t) return false;
+  if (/^(语音通话|视频通话)\s+(\d{2}:\d{2}|对方未接听)$/.test(t)) return true;
+  return (
+    t === '未接语音来电' ||
+    t === '语音通话已取消' ||
+    t === '已拒绝语音通话' ||
+    t === '对方已拒绝通话' ||
+    t === '已取消通话' ||
+    t === '未接视频来电' ||
+    t === '视频通话已取消' ||
+    t === '已拒绝视频通话'
+  );
+};
+
+const isCenteredMessage = (msg: LocalChatMessage | null | undefined): boolean => {
+  if (!msg) return true;
+  if (
+    msg.subtype === 'SYNC_PARTNER_ACCEPTED' ||
+    msg.subtype === 'SYNC_PARTNER_REJECTED' ||
+    msg.subtype === 'SYNC_PARTNER_UNBOUND' ||
+    msg.subtype === 'SYNC_SYSTEM'
+  ) {
+    return true;
+  }
+  if (
+    msg.subtype === 'SYNC_CINEMA_INVITE' ||
+    msg.subtype === 'SYNC_CINEMA_ENDED' ||
+    msg.subtype === 'SYNC_PARTNER_INVITE'
+  ) {
+    return false;
+  }
+  const type = msg.type || 'text';
+  if ((type === 'action' || type === 'text') && isCallRecordText(msg.text)) {
+    return false;
+  }
+  if (type === 'action' || type === 'system') return true;
+  if (type === 'text') {
+    const t = (msg.text || '').trim();
+    if (t === '[拍一拍]' || t.startsWith('[拍一拍]') || t.startsWith('[震一下]')) {
+      return true;
+    }
+  }
+  return false;
+};
+
 interface ChatRoomInnerProps {
   targetId: string;
   targetName?: string | null;
@@ -115,6 +164,22 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const router = useRouter();
   const { user } = useAuth()!; // The chat room mounts inside AuthProvider.
   const { refreshPartner } = useHealthData()!; // The chat room mounts inside HealthProvider.
+  const { profile: selfProfile } = useProfileCache(user, 'id, nickname, avatar_url');
+  const liveFriends = useQuery(api.friends.listFriends, targetId && user?.id ? {} : 'skip');
+  const livePeer = liveFriends?.find((f) => f.id === targetId) ?? null;
+  const selfAvatarUrl = selfProfile?.avatar_url ?? null;
+  const selfDisplayName = selfProfile?.nickname?.trim() || '我';
+  const peerAvatarUrl = livePeer?.avatarUrl ?? null;
+
+  const handleOpenPeerProfile = useCallback(() => {
+    if (!targetId) return;
+    Keyboard.dismiss();
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    router.push({
+      pathname: '/contact_profile',
+      params: { id: targetId, nickname: targetName || '' },
+    });
+  }, [router, targetId, targetName]);
 
   // ===== 三大领域 Hook（消息 / 媒体 / 录音）=====
   const {
@@ -845,11 +910,26 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
             renderItem={({ item, index }) => {
               const itemTime = getMsgTime(item);
               const prevMsg = messages[index + 1];
+              const nextMsg = messages[index - 1];
               const prevTime = getMsgTime(prevMsg);
+              const nextTime = getMsgTime(nextMsg);
 
               const shouldShowTime = !prevMsg || (itemTime > 0 && prevTime > 0 && Math.abs(itemTime - prevTime) >= 15 * 60 * 1000);
+              const nextShowsTime = Boolean(nextMsg && itemTime > 0 && nextTime > 0 && Math.abs(nextTime - itemTime) >= 15 * 60 * 1000);
               const timeText = shouldShowTime && itemTime > 0 ? formatWeChatTime(itemTime) : '';
               const isItemPlaying = playingAudioId === item.id;
+
+              const itemCentered = isCenteredMessage(item);
+              const prevCentered = isCenteredMessage(prevMsg);
+              const nextCentered = isCenteredMessage(nextMsg);
+              const showAvatar =
+                !itemCentered &&
+                (shouldShowTime || prevCentered || !prevMsg || prevMsg.isMe !== item.isMe);
+              const isGroupedWithNext =
+                !itemCentered &&
+                !nextCentered &&
+                !nextShowsTime &&
+                Boolean(nextMsg && nextMsg.isMe === item.isMe);
 
               return (
                 <View>
@@ -863,13 +943,28 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
                     </View>
                   )}
                   <MessageBubble
-                    item={item} palette={palette} peerName={targetName} showReceipt={index === 0} onPreviewMedia={handleOpenMedia}
+                    item={item}
+                    palette={palette}
+                    peerName={targetName}
+                    peerId={targetId}
+                    peerAvatarUrl={peerAvatarUrl}
+                    selfId={user?.id ?? null}
+                    selfName={selfDisplayName}
+                    selfAvatarUrl={selfAvatarUrl}
+                    showAvatar={showAvatar}
+                    isGroupedWithNext={isGroupedWithNext}
+                    onPressPeerAvatar={handleOpenPeerProfile}
+                    showReceipt={index === 0}
+                    onPreviewMedia={handleOpenMedia}
                     isPlaying={isItemPlaying}
                     audioProgress={isItemPlaying && audioPlayback?.id === item.id ? audioPlayback.progress : 0}
                     audioCurrentTime={isItemPlaying && audioPlayback?.id === item.id ? audioPlayback.currentTime : 0}
-                    onToggleAudio={handleToggleAudio} onAudioFinish={handleAudioFinish}
-                    onLongPressMessage={handleLongPressMessage} onJoinCinema={handleJoinCinema}
-                    onAcceptPartner={handleAcceptPartner} onRejectPartner={handleRejectPartner}
+                    onToggleAudio={handleToggleAudio}
+                    onAudioFinish={handleAudioFinish}
+                    onLongPressMessage={handleLongPressMessage}
+                    onJoinCinema={handleJoinCinema}
+                    onAcceptPartner={handleAcceptPartner}
+                    onRejectPartner={handleRejectPartner}
                     onResendMessage={handleResendMessage}
                     onRedialCall={handleStartCall}
                   />
@@ -1182,7 +1277,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   headerTitle: { fontSize: 17, fontWeight: '500' },
-  chatArea: { flex: 1, position: 'relative' }, listContent: { paddingHorizontal: 16 },
+  chatArea: { flex: 1, position: 'relative' }, listContent: { paddingHorizontal: 12 },
   loadingContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   timeDividerContainer: { alignItems: 'center', justifyContent: 'center', marginVertical: 10, width: '100%' },
   timeDividerText: { fontSize: 12, textAlign: 'center', fontWeight: '500' },

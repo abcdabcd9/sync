@@ -12,16 +12,33 @@ import { useSignedMediaUrl, getMemoryCachedSignedUrl, buildPublicStorageUrl } fr
 import { getMemoryLocalMedia, resolveLocalMedia, isLocalUri, normalizeFileUri } from '../services/mediaCache';
 import { useAppTheme } from '../context/ThemeContext';
 import SemanticIcon from './ui/SemanticIcon';
+import ChatAvatar from './chat/ChatAvatar';
 import { chatColors } from './chat/chatDesign';
 
 const MEDIA_BUBBLE_WIDTH = 135;
 const MEDIA_BUBBLE_HEIGHT = 180;
+/** 文字/表情气泡、语音条、通话提示统一圆角矩形弧度（对齐邀请观影卡片的矩形视觉，彻底去除药丸圆形） */
+const RECT_BUBBLE_RADIUS = 12;
+/** 聊天室内头像尺寸与弧度：与近期聊天列表（48×48 r14，比例 0.29）保持完全一致 */
+const CHAT_AVATAR_SIZE = 38;
+const CHAT_AVATAR_RADIUS = 11;
 
 export type BubbleMessage = LocalChatMessage & { uri?: string | null };
 interface MessageBubbleProps {
   item: BubbleMessage;
   palette: ThemeColors;
   peerName?: string | null;
+  peerId?: string | null;
+  peerAvatarUrl?: string | null;
+  selfId?: string | null;
+  selfName?: string | null;
+  selfAvatarUrl?: string | null;
+  /** 抖音式连续消息分组：仅当前连续消息组的首条展示头像，其余以等宽占位对齐 */
+  showAvatar?: boolean;
+  /** 紧接下一条仍为同一发送者且未被截断时收紧垂直间距，增强同组视觉整体感 */
+  isGroupedWithNext?: boolean;
+  /** 点击对方头像时跳转联系人详情 */
+  onPressPeerAvatar?: () => void;
   /** 仅会话最新一条消息为己方消息时显示已读/未读回执（iMessage 风格） */
   showReceipt?: boolean;
   onPreviewMedia: (item: BubbleMessage) => void;
@@ -117,7 +134,29 @@ function parseCallRecordMessage(text: string): {
 }
 
 export default React.memo(function MessageBubble({
-  item, palette, peerName, showReceipt = false, onPreviewMedia, isPlaying, audioProgress = 0, audioCurrentTime = 0, onToggleAudio, onLongPressMessage, onJoinCinema, onAcceptPartner, onRejectPartner, onResendMessage, onRedialCall
+  item,
+  palette,
+  peerName,
+  peerId,
+  peerAvatarUrl,
+  selfId,
+  selfName,
+  selfAvatarUrl,
+  showAvatar = true,
+  isGroupedWithNext = false,
+  onPressPeerAvatar,
+  showReceipt = false,
+  onPreviewMedia,
+  isPlaying,
+  audioProgress = 0,
+  audioCurrentTime = 0,
+  onToggleAudio,
+  onLongPressMessage,
+  onJoinCinema,
+  onAcceptPartner,
+  onRejectPartner,
+  onResendMessage,
+  onRedialCall,
 }: MessageBubbleProps) {
   const { isDark } = useAppTheme();
   const chatTheme = isDark ? chatColors.dark : chatColors.light;
@@ -284,6 +323,41 @@ export default React.memo(function MessageBubble({
   };
 
   const hasLeftStatus = isMe && (isFailed || isSending || showReceipt);
+  const rowSpacingStyle = isGroupedWithNext ? styles.messageRowGrouped : undefined;
+
+  const renderAvatarSlot = () => {
+    const slotStyle = isMe ? styles.avatarSlotMe : styles.avatarSlotOther;
+    if (!showAvatar) {
+      return <View style={[styles.avatarPlaceholder, slotStyle]} pointerEvents="none" />;
+    }
+    const avatarNode = (
+      <ChatAvatar
+        seed={isMe ? (selfId || 'self') : (peerId || peerName || 'peer')}
+        name={isMe ? (selfName || '我') : (peerName || '好友')}
+        avatarUrl={isMe ? selfAvatarUrl : peerAvatarUrl}
+        size={CHAT_AVATAR_SIZE}
+        radius={CHAT_AVATAR_RADIUS}
+        dark={isDark}
+      />
+    );
+    if (!isMe && onPressPeerAvatar) {
+      return (
+        <Pressable
+          onPress={onPressPeerAvatar}
+          style={({ pressed }) => [
+            styles.avatarSlot,
+            slotStyle,
+            pressed && Platform.OS === 'ios' && { opacity: 0.78 },
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel={`查看 ${peerName || '好友'} 资料`}
+        >
+          {avatarNode}
+        </Pressable>
+      );
+    }
+    return <View style={[styles.avatarSlot, slotStyle]}>{avatarNode}</View>;
+  };
 
   const renderOutgoingStatus = () => {
     if (!isMe) return null;
@@ -319,7 +393,8 @@ export default React.memo(function MessageBubble({
   const callRecord = (msgType === 'action' || msgType === 'text') ? parseCallRecordMessage(displayText) : null;
   if (callRecord) {
     return (
-      <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther]}>
+      <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther, rowSpacingStyle]}>
+        {!isMe && renderAvatarSlot()}
         {renderOutgoingStatus()}
         <View ref={bubbleRef} collapsable={false}>
           <Pressable
@@ -335,8 +410,7 @@ export default React.memo(function MessageBubble({
               styles.callRecordBubble,
               {
                 backgroundColor: isMe ? chatTheme.bubbleOutBg : chatTheme.bubbleInBg,
-                borderBottomRightRadius: isMe ? 6 : 20,
-                borderBottomLeftRadius: isMe ? 20 : 6,
+                borderRadius: RECT_BUBBLE_RADIUS,
                 opacity: pressed && Platform.OS === 'ios' ? 0.8 : 1,
               },
             ]}
@@ -395,6 +469,7 @@ export default React.memo(function MessageBubble({
             </View>
           </Pressable>
         </View>
+        {isMe && renderAvatarSlot()}
       </View>
     );
   }
@@ -450,9 +525,10 @@ export default React.memo(function MessageBubble({
       if (url) Linking.openURL(url).catch(() => {});
     };
     return (
-      <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther]}>
+      <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther, rowSpacingStyle]}>
+        {!isMe && renderAvatarSlot()}
         {renderOutgoingStatus()}
-        <View ref={bubbleRef} collapsable={false} style={styles.bubbleWrapper}>
+        <View ref={bubbleRef} collapsable={false} style={styles.cardWrapper}>
           <Pressable
             onPress={openInMaps}
             delayLongPress={250}
@@ -506,6 +582,7 @@ export default React.memo(function MessageBubble({
             </View>
           </Pressable>
         </View>
+        {isMe && renderAvatarSlot()}
       </View>
     );
   }
@@ -534,7 +611,8 @@ export default React.memo(function MessageBubble({
         : '邀请你同步观影';
 
     return (
-      <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther]}>
+      <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther, rowSpacingStyle]}>
+        {!isMe && renderAvatarSlot()}
         {renderOutgoingStatus()}
         <View ref={bubbleRef} collapsable={false}>
           <Pressable delayLongPress={250} onLongPress={triggerLongPressMenu}>
@@ -601,13 +679,15 @@ export default React.memo(function MessageBubble({
             </View>
           </Pressable>
         </View>
+        {isMe && renderAvatarSlot()}
       </View>
     );
   }
 
   if (msgType === 'partner_invite') {
     return (
-      <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther]}>
+      <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther, rowSpacingStyle]}>
+        {!isMe && renderAvatarSlot()}
         {renderOutgoingStatus()}
         <View ref={bubbleRef} collapsable={false}>
           <Pressable delayLongPress={250} onLongPress={triggerLongPressMenu}>
@@ -644,12 +724,14 @@ export default React.memo(function MessageBubble({
             </View>
           </Pressable>
         </View>
+        {isMe && renderAvatarSlot()}
       </View>
     );
   }
 
   return (
-    <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther]}>
+    <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowOther, rowSpacingStyle]}>
+      {!isMe && renderAvatarSlot()}
       {/* ❗ 红色感叹号或轻量化「已读 / 未读 / 发送中」回执标签，紧贴己方气泡左下侧 */}
       {renderOutgoingStatus()}
 
@@ -659,19 +741,16 @@ export default React.memo(function MessageBubble({
             const isMedia = msgType === 'image' || msgType === 'video';
             const isAudio = msgType === 'audio';
             return [
-              styles.bubble, isMe ? styles.bubbleMe : styles.bubbleOther,
+              styles.bubble,
               // 己方左侧有失败图标或回执标签时，收紧多余左边距让标签自然贴近气泡外壁
-              hasLeftStatus && { marginLeft: 4 },
-              { 
-                backgroundColor: isMedia ? 'transparent' : (isMe ? chatTheme.bubbleOutBg : chatTheme.bubbleInBg), 
-                borderTopLeftRadius: isMedia ? 16 : isAudio ? 24 : 20,
-                borderTopRightRadius: isMedia ? 16 : isAudio ? 24 : 20,
-                borderBottomRightRadius: isMedia ? 16 : isAudio ? 24 : (isMe ? 6 : 20),
-                borderBottomLeftRadius: isMedia ? 16 : isAudio ? 24 : (isMe ? 20 : 6),
-                paddingHorizontal: isMedia ? 0 : isAudio ? 10 : 16,
-                paddingVertical: isMedia ? 0 : isAudio ? 8 : 10,
-                opacity: (pressed && Platform.OS === 'ios') ? 0.8 : 1
-              }
+              hasLeftStatus && { marginLeft: 2 },
+              {
+                backgroundColor: isMedia ? 'transparent' : (isMe ? chatTheme.bubbleOutBg : chatTheme.bubbleInBg),
+                borderRadius: isMedia ? 16 : RECT_BUBBLE_RADIUS,
+                paddingHorizontal: isMedia ? 0 : isAudio ? 12 : 14,
+                paddingVertical: isMedia ? 0 : isAudio ? 9 : 10,
+                opacity: (pressed && Platform.OS === 'ios') ? 0.8 : 1,
+              },
             ];
           }}
           delayLongPress={250}
@@ -785,26 +864,44 @@ export default React.memo(function MessageBubble({
           )}
         </Pressable>
       </View>
+      {isMe && renderAvatarSlot()}
     </View>
   );
 });
 
 const styles = StyleSheet.create({
-  messageRow: { flexDirection: 'row', marginBottom: 16, alignItems: 'center' }, messageRowMe: { justifyContent: 'flex-end' }, messageRowOther: { justifyContent: 'flex-start' },
-  bubbleWrapper: { maxWidth: '75%', overflow: 'hidden', borderRadius: 20 }, bubble: { borderRadius: 20 }, bubbleMe: { marginLeft: 40 }, bubbleOther: { marginRight: 40 },
-  failedBadge: { marginRight: 2, alignSelf: 'center', justifyContent: 'center', alignItems: 'center' },
-  receiptTag: { fontSize: 11, fontWeight: '500', alignSelf: 'flex-end', marginBottom: 4, marginRight: 4 },
+  messageRow: { flexDirection: 'row', marginBottom: 16, alignItems: 'flex-start' },
+  messageRowGrouped: { marginBottom: 7 },
+  messageRowMe: { justifyContent: 'flex-end' },
+  messageRowOther: { justifyContent: 'flex-start' },
+  avatarSlot: {
+    width: CHAT_AVATAR_SIZE,
+    height: CHAT_AVATAR_SIZE,
+    flexShrink: 0,
+  },
+  avatarPlaceholder: {
+    width: CHAT_AVATAR_SIZE,
+    height: 1,
+    flexShrink: 0,
+  },
+  avatarSlotMe: { marginLeft: 8 },
+  avatarSlotOther: { marginRight: 8 },
+  bubbleWrapper: { maxWidth: '72%' },
+  cardWrapper: { maxWidth: '76%' },
+  bubble: { borderRadius: RECT_BUBBLE_RADIUS, borderCurve: 'continuous' },
+  failedBadge: { marginRight: 6, alignSelf: 'center', justifyContent: 'center', alignItems: 'center' },
+  receiptTag: { fontSize: 11, fontWeight: '500', alignSelf: 'flex-end', marginBottom: 4, marginRight: 6 },
   mediaFallback: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 6 },
   mediaFallbackText: { color: 'rgba(255,255,255,0.6)', fontSize: 12, fontWeight: '500' },
   messageText: { fontSize: 16, lineHeight: 22 },
-  audioBubble: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingRight: 4, minWidth: 196 },
+  audioBubble: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingRight: 4, minWidth: 184 },
   audioPlayBtn: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
   audioWaveRow: { flexDirection: 'row', alignItems: 'center', gap: 2.5, height: 24 },
   audioWaveBar: { width: 2.5, borderRadius: 1.5 },
   audioDurationText: { fontSize: 13, fontWeight: '500', fontVariant: ['tabular-nums'], minWidth: 32, textAlign: 'right' }, 
   bubbleMedia: { width: '100%', height: '100%' }, playIconOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.25)' },
   actionMessageContainer: { alignItems: 'center', marginVertical: 12 }, actionMessageText: { fontSize: 12, color: '#888888', backgroundColor: 'rgba(150,150,150,0.15)', paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12, overflow: 'hidden', fontWeight: '500' },
-  inviteCard: { width: 268, padding: 16, borderRadius: 22, shadowColor: '#000', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.08, shadowRadius: 16 },
+  inviteCard: { width: 252, padding: 16, borderRadius: 22, borderCurve: 'continuous', shadowColor: '#000', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.08, shadowRadius: 16 },
   inviteHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 14 },
   inviteIconBox: { width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   invitePosterBox: { width: 48, height: 64, borderRadius: 10 },
@@ -823,9 +920,9 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingHorizontal: 14,
     paddingVertical: 10,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    minWidth: 164,
+    borderRadius: RECT_BUBBLE_RADIUS,
+    borderCurve: 'continuous',
+    minWidth: 156,
   },
   callRecordIconCircle: {
     width: 32,
