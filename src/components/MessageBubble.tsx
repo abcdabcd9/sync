@@ -22,6 +22,8 @@ interface MessageBubbleProps {
   item: BubbleMessage;
   palette: ThemeColors;
   peerName?: string | null;
+  /** 仅会话最新一条消息为己方消息时显示已读/未读回执（iMessage 风格） */
+  showReceipt?: boolean;
   onPreviewMedia: (item: BubbleMessage) => void;
   isPlaying?: boolean;
   audioProgress?: number;
@@ -115,7 +117,7 @@ function parseCallRecordMessage(text: string): {
 }
 
 export default React.memo(function MessageBubble({
-  item, palette, peerName, onPreviewMedia, isPlaying, audioProgress = 0, audioCurrentTime = 0, onToggleAudio, onLongPressMessage, onJoinCinema, onAcceptPartner, onRejectPartner, onResendMessage, onRedialCall
+  item, palette, peerName, showReceipt = false, onPreviewMedia, isPlaying, audioProgress = 0, audioCurrentTime = 0, onToggleAudio, onLongPressMessage, onJoinCinema, onAcceptPartner, onRejectPartner, onResendMessage, onRedialCall
 }: MessageBubbleProps) {
   const { isDark } = useAppTheme();
   const chatTheme = isDark ? chatColors.dark : chatColors.light;
@@ -281,6 +283,8 @@ export default React.memo(function MessageBubble({
     });
   };
 
+  const hasLeftStatus = isMe && (isFailed || isSending || showReceipt);
+
   const renderOutgoingStatus = () => {
     if (!isMe) return null;
     if (isFailed) {
@@ -299,6 +303,7 @@ export default React.memo(function MessageBubble({
         </TouchableOpacity>
       );
     }
+    if (!isSending && !showReceipt) return null;
     return (
       <Text
         style={[
@@ -655,8 +660,8 @@ export default React.memo(function MessageBubble({
             const isAudio = msgType === 'audio';
             return [
               styles.bubble, isMe ? styles.bubbleMe : styles.bubbleOther,
-              // 己方左侧已有失败图标或已读回执标签，收紧多余左边距让标签自然贴近气泡外壁
-              isMe && { marginLeft: 4 },
+              // 己方左侧有失败图标或回执标签时，收紧多余左边距让标签自然贴近气泡外壁
+              hasLeftStatus && { marginLeft: 4 },
               { 
                 backgroundColor: isMedia ? 'transparent' : (isMe ? chatTheme.bubbleOutBg : chatTheme.bubbleInBg), 
                 borderTopLeftRadius: isMedia ? 16 : isAudio ? 24 : 20,

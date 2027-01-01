@@ -863,7 +863,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
                     </View>
                   )}
                   <MessageBubble
-                    item={item} palette={palette} peerName={targetName} onPreviewMedia={handleOpenMedia}
+                    item={item} palette={palette} peerName={targetName} showReceipt={index === 0} onPreviewMedia={handleOpenMedia}
                     isPlaying={isItemPlaying}
                     audioProgress={isItemPlaying && audioPlayback?.id === item.id ? audioPlayback.progress : 0}
                     audioCurrentTime={isItemPlaying && audioPlayback?.id === item.id ? audioPlayback.currentTime : 0}
