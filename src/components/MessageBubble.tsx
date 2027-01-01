@@ -14,6 +14,13 @@ import { useAppTheme } from '../context/ThemeContext';
 import SemanticIcon from './ui/SemanticIcon';
 import ChatAvatar from './chat/ChatAvatar';
 import { chatColors } from './chat/chatDesign';
+import {
+  buildContextFadeSegments,
+  isPlainTextBubble,
+  parseCallRecordMessage,
+  parseLocationMessage,
+  parseNudgeMessage,
+} from './chat/chatMessageHelpers';
 
 const MEDIA_BUBBLE_WIDTH = 135;
 const MEDIA_BUBBLE_HEIGHT = 180;
@@ -97,87 +104,6 @@ interface MessageBubbleProps {
   onRedialCall?: (kind: 'audio' | 'video') => void;
 }
 
-function parseLocationMessage(text: string): {
-  label: string;
-  lat: string;
-  lng: string;
-} | null {
-  const m = text.trim().match(/^\[位置\]\s*(.+?)\s*\((-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\)$/);
-  if (!m) return null;
-  return {
-    label: m[1]!.trim(),
-    lat: m[2]!,
-    lng: m[3]!,
-  };
-}
-
-function parseNudgeMessage(text: string, isMe: boolean, peerName?: string | null): string | null {
-  const t = text.trim();
-  const safePeer = peerName?.trim() || '好友';
-  if (t === '[拍一拍]' || t.startsWith('[拍一拍]')) {
-    const body = t.replace(/^\[拍一拍\]\s*/, '').trim();
-    if (body === '自己') {
-      return isMe ? '你 拍了拍 自己' : `${safePeer} 拍了拍 自己`;
-    }
-    if (!body || /^你\s*拍了拍/.test(body)) {
-      return isMe ? `你 拍了拍 ${safePeer}` : `${safePeer} 拍了拍 你`;
-    }
-    return body;
-  }
-  if (t.startsWith('[震一下]')) return t.replace(/^\[震一下\]\s*/, '').trim() || '震了一下';
-  return null;
-}
-
-function parseCallRecordMessage(text: string): {
-  kind: 'audio' | 'video';
-  title: string;
-  subtitle: string;
-  missed: boolean;
-} | null {
-  const t = text.trim();
-  const completedMatch = t.match(/^(语音通话|视频通话)\s+(\d{2}:\d{2})$/);
-  if (completedMatch) {
-    return {
-      kind: completedMatch[1] === '视频通话' ? 'video' : 'audio',
-      title: completedMatch[1]!,
-      subtitle: completedMatch[2]!,
-      missed: false,
-    };
-  }
-  const noAnswerMatch = t.match(/^(语音通话|视频通话)\s+对方未接听$/);
-  if (noAnswerMatch) {
-    return {
-      kind: noAnswerMatch[1] === '视频通话' ? 'video' : 'audio',
-      title: '对方未接听',
-      subtitle: '点击回拨',
-      missed: true,
-    };
-  }
-  if (
-    t === '未接语音来电' ||
-    t === '语音通话已取消' ||
-    t === '已拒绝语音通话' ||
-    t === '对方已拒绝通话' ||
-    t === '已取消通话'
-  ) {
-    return {
-      kind: 'audio',
-      title: t,
-      subtitle: '点击回拨',
-      missed: true,
-    };
-  }
-  if (t === '未接视频来电' || t === '视频通话已取消' || t === '已拒绝视频通话') {
-    return {
-      kind: 'video',
-      title: t,
-      subtitle: '点击回拨',
-      missed: true,
-    };
-  }
-  return null;
-}
-
 export default React.memo(function MessageBubble({
   item,
   palette,
@@ -198,6 +124,7 @@ export default React.memo(function MessageBubble({
   voiceTranscript = null,
   onJumpToMessage,
   onCopyTranscript,
+  onHideTranscript,
   onRetryTranscript,
   onPreviewMedia,
   isPlaying,
@@ -296,8 +223,9 @@ export default React.memo(function MessageBubble({
     if (onDoubleTapPeerAvatar) {
       avatarTapTimerRef.current = setTimeout(() => {
         avatarTapTimerRef.current = null;
+        avatarLastTapRef.current = 0;
         onPressPeerAvatar();
-      }, 240);
+      }, 260);
     } else {
       onPressPeerAvatar();
     }
@@ -602,6 +530,13 @@ export default React.memo(function MessageBubble({
   const renderReplyQuote = () => {
     const q = item.replyTo;
     if (!q || !q.preview) return null;
+    const hasPartialContext = Boolean(q.contextBefore || q.contextAfter);
+    const beforeSegments = q.contextBefore
+      ? buildContextFadeSegments(q.contextBefore, 'in', isDark)
+      : [];
+    const afterSegments = q.contextAfter
+      ? buildContextFadeSegments(q.contextAfter, 'out', isDark)
+      : [];
     const label = q.senderName ? `${q.senderName}：${q.preview}` : q.preview;
     return (
       <Pressable
@@ -627,7 +562,25 @@ export default React.memo(function MessageBubble({
               {q.senderName}：
             </Text>
           ) : null}
-          {q.preview}
+          {beforeSegments.map((seg, idx) => (
+            <Text key={`qb-${idx}`} style={{ color: seg.color }}>
+              {seg.text}
+            </Text>
+          ))}
+          <Text
+            style={
+              hasPartialContext
+                ? [styles.replyQuoteExcerpt, { color: chatTheme.primaryText }]
+                : undefined
+            }
+          >
+            {q.preview}
+          </Text>
+          {afterSegments.map((seg, idx) => (
+            <Text key={`qa-${idx}`} style={{ color: seg.color }}>
+              {seg.text}
+            </Text>
+          ))}
         </Text>
       </Pressable>
     );
@@ -654,17 +607,31 @@ export default React.memo(function MessageBubble({
             </Text>
           </View>
         ) : voiceTranscript.status === 'error' ? (
-          <Pressable
-            onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              onRetryTranscript?.(item);
-            }}
-            style={({ pressed }) => [pressed && { opacity: 0.7 }]}
-          >
-            <Text style={[styles.transcriptErrorText, { color: chatTheme.danger }]}>
-              {voiceTranscript.error || '转文字失败'}，点击重试
-            </Text>
-          </Pressable>
+          <View style={styles.transcriptErrorRow}>
+            <Pressable
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                onRetryTranscript?.(item);
+              }}
+              style={({ pressed }) => [styles.transcriptErrorPress, pressed && { opacity: 0.7 }]}
+            >
+              <Text style={[styles.transcriptErrorText, { color: chatTheme.danger }]}>
+                {voiceTranscript.error || '转文字失败'}，点击重试
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                onHideTranscript?.(item.id);
+              }}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="关闭转文字提示"
+              style={({ pressed }) => [styles.transcriptErrorClose, pressed && { opacity: 0.65 }]}
+            >
+              <Ionicons name="close" size={15} color={chatTheme.mutedText} />
+            </Pressable>
+          </View>
         ) : (
           <Pressable
             onLongPress={() => {
@@ -693,6 +660,8 @@ export default React.memo(function MessageBubble({
           backgroundColor: isDark ? 'rgba(64, 156, 255, 0.16)' : 'rgba(0, 122, 255, 0.1)',
           borderRadius: 12,
           paddingVertical: 4,
+          marginTop: -4,
+          marginBottom: (isGroupedWithNext ? 7 : 16) - 4,
           paddingHorizontal: 4,
           marginHorizontal: -4,
         },
@@ -1042,7 +1011,7 @@ export default React.memo(function MessageBubble({
     );
   }
 
-  const hideForInlineSelection = Boolean(isMenuTarget && msgType === 'text' && !item.subtype);
+  const hideForInlineSelection = Boolean(isMenuTarget && isPlainTextBubble(item));
 
   return renderMessageRow(
     <View
@@ -1363,6 +1332,9 @@ const styles = StyleSheet.create({
   replyQuoteSender: {
     fontWeight: '600',
   },
+  replyQuoteExcerpt: {
+    fontWeight: '500',
+  },
   replyQuoteText: {
     fontSize: 13,
     lineHeight: 20,
@@ -1394,6 +1366,23 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '500',
     lineHeight: 18,
+  },
+  transcriptErrorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  transcriptErrorPress: {
+    flex: 1,
+    minWidth: 0,
+  },
+  transcriptErrorClose: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
   transcriptErrorText: {
     fontSize: 13,

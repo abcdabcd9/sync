@@ -236,11 +236,21 @@ function parseReplyToJson(raw: unknown): ChatReplyQuote | null {
   try {
     const parsed = JSON.parse(raw) as Partial<ChatReplyQuote> | null;
     if (!parsed || typeof parsed.msgId !== 'string' || !parsed.msgId.trim()) return null;
+    const contextBefore =
+      typeof parsed.contextBefore === 'string' && parsed.contextBefore.length > 0
+        ? parsed.contextBefore.slice(0, 48)
+        : undefined;
+    const contextAfter =
+      typeof parsed.contextAfter === 'string' && parsed.contextAfter.length > 0
+        ? parsed.contextAfter.slice(0, 48)
+        : undefined;
     return {
       msgId: parsed.msgId.trim().slice(0, 128),
       senderName: typeof parsed.senderName === 'string' ? parsed.senderName.trim().slice(0, 48) : '',
       type: typeof parsed.type === 'string' ? parsed.type.trim().slice(0, 32) : 'text',
       preview: typeof parsed.preview === 'string' ? parsed.preview.trim().slice(0, 500) : '',
+      ...(contextBefore ? { contextBefore } : {}),
+      ...(contextAfter ? { contextAfter } : {}),
     };
   } catch {
     return null;
@@ -249,11 +259,21 @@ function parseReplyToJson(raw: unknown): ChatReplyQuote | null {
 
 function serializeReplyTo(replyTo?: ChatReplyQuote | null): string | undefined {
   if (!replyTo || !replyTo.msgId?.trim()) return undefined;
+  const contextBefore =
+    typeof replyTo.contextBefore === 'string' && replyTo.contextBefore.length > 0
+      ? replyTo.contextBefore.slice(0, 48)
+      : undefined;
+  const contextAfter =
+    typeof replyTo.contextAfter === 'string' && replyTo.contextAfter.length > 0
+      ? replyTo.contextAfter.slice(0, 48)
+      : undefined;
   return JSON.stringify({
     msgId: replyTo.msgId.trim().slice(0, 128),
     senderName: (replyTo.senderName || '').trim().slice(0, 48),
     type: (replyTo.type || 'text').trim().slice(0, 32),
     preview: (replyTo.preview || '').trim().slice(0, 500),
+    ...(contextBefore ? { contextBefore } : {}),
+    ...(contextAfter ? { contextAfter } : {}),
   });
 }
 
@@ -935,7 +955,13 @@ export async function fetchAgoraHistoryMessages(
       const isRecalled = prev.type === 'action' && !prev.subtype;
       mergedMap.set(
         m.id,
-        isRecalled ? prev : { ...m, isRead: Boolean(m.isRead || prev.isRead) },
+        isRecalled
+          ? prev
+          : {
+              ...m,
+              replyTo: m.replyTo ?? prev.replyTo ?? null,
+              isRead: Boolean(m.isRead || prev.isRead),
+            },
       );
     } else {
       mergedMap.set(m.id, m);

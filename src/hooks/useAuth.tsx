@@ -295,7 +295,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
   // 实时用户信息到达时同步更新内存与磁盘热缓存（仅在非登出/非切号态）
   useEffect(() => {
-    if (!liveUser || signOutInFlightRef.current) return;
+    if (!liveUser || signOutInFlightRef.current || switchInFlightRef.current) return;
     setWarmUser((prev) => {
       if (
         prev &&
@@ -320,6 +320,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       convexAuthLoading ||
       isAuthenticated ||
       authToken ||
+      isIdentityTransitioning ||
       switchInFlightRef.current ||
       signOutInFlightRef.current
     ) {
@@ -336,7 +337,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     return () => {
       cancelled = true;
     };
-  }, [warmUser, convexAuthLoading, isAuthenticated, authToken]);
+  }, [warmUser, convexAuthLoading, isAuthenticated, authToken, isIdentityTransitioning]);
 
   const user = useMemo<AuthUser | null>(() => {
     return liveUser ?? warmUser;

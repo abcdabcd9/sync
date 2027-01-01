@@ -258,6 +258,7 @@ export function useChatMessages(
               localThumbUri: localMatch?.localThumbUri || null,
               remotePath: localMatch?.remotePath ?? null,
               remoteThumbPath: localMatch?.remoteThumbPath ?? null,
+              replyTo: remoteMsg.replyTo ?? localMatch?.replyTo ?? null,
               isRead: Boolean(remoteMsg.isRead || localMatch?.isRead),
               ...(localMatch?.status === 'failed' ? { status: 'failed' } : {}),
               ...(localMatch?.resendBlocked ? { resendBlocked: localMatch.resendBlocked } : {}),
@@ -329,6 +330,7 @@ export function useChatMessages(
                   text: m.isMe ? '你撤回了一条消息' : '对方撤回了一条消息',
                   mediaUrl: null,
                   thumbnailUrl: null,
+                  replyTo: null,
                 }
               : m,
           );
@@ -450,6 +452,7 @@ export function useChatMessages(
                 text: '你撤回了一条消息',
                 mediaUrl: null,
                 thumbnailUrl: null,
+                replyTo: null,
               }
             : m,
         );

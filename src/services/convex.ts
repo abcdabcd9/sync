@@ -125,6 +125,7 @@ export const convexClient: ConvexReactClient | null = convexDeploymentUrl
 interface ReconnectableSyncLike {
   webSocketManager?: {
     tryReconnectImmediately?: () => void;
+    closeAndReconnect?: (reason: string) => void;
   };
 }
 
@@ -132,11 +133,9 @@ let lastForegroundNudgeAt = 0;
 
 /**
  * 移动端前后台切换快速唤醒 Convex WebSocket：
- * - Convex 内置的 `window.addEventListener('online')` 在 React Native 中不会自动触发，
- *   长后台休眠后容易陷入最长 16~30s 的指数退避等待；
  * - 回前台若连接已断开，立即取消退避并尝试重连（零副作用，不打断健康连接）；
- * - 若后台驻留 ≥ 45s 且连接自称仍在线，发起一次轻量只读探针（4s 超时），
- *   及时发现系统已静默断开的半开 TCP 僵尸连接。
+ * - 若后台驻留 ≥ 90s 且连接自称仍在线，主动触发 `closeAndReconnect` + `tryReconnectImmediately`
+ *   刷新可能已被系统/运营商静默掐断的半开 TCP 僵尸连接（本地查询缓存不清空，零白屏、零订阅泄漏）。
  */
 export function nudgeConvexOnForeground(backgroundDurationMs: number = 0): void {
   if (!convexClient) return;
@@ -145,9 +144,9 @@ export function nudgeConvexOnForeground(backgroundDurationMs: number = 0): void 
   lastForegroundNudgeAt = now;
 
   try {
+    const sync = (convexClient as unknown as { sync?: ReconnectableSyncLike }).sync;
     const state = convexClient.connectionState();
     if (!state.isWebSocketConnected) {
-      const sync = (convexClient as unknown as { sync?: ReconnectableSyncLike }).sync;
       sync?.webSocketManager?.tryReconnectImmediately?.();
       if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
         try {
@@ -157,29 +156,12 @@ export function nudgeConvexOnForeground(backgroundDurationMs: number = 0): void 
       return;
     }
 
-    // 长时间后台后探测半开连接：仅发极轻只读心跳，不阻塞主线程
-    if (backgroundDurationMs >= 45_000) {
-      let timer: ReturnType<typeof setTimeout> | null = null;
-      void Promise.race([
-        convexClient.query(api.auth.isAuthenticated, {}),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('convex-fg-probe-timeout')), 4000);
-        }),
-      ])
-        .catch(() => {
-          try {
-            if (!convexClient?.connectionState().isWebSocketConnected) {
-              const sync = (convexClient as unknown as { sync?: ReconnectableSyncLike }).sync;
-              sync?.webSocketManager?.tryReconnectImmediately?.();
-            }
-          } catch {}
-        })
-        .finally(() => {
-          if (timer) clearTimeout(timer);
-        });
+    if (backgroundDurationMs >= 90_000) {
+      sync?.webSocketManager?.closeAndReconnect?.('ForegroundHalfOpenRefresh');
+      sync?.webSocketManager?.tryReconnectImmediately?.();
     }
   } catch {
-    // 探测异常绝不影响主流程
+    // 唤醒异常绝不影响主流程
   }
 }
 

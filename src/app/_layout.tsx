@@ -264,33 +264,40 @@ function OfflineSyncBridge() {
     }
   }, []);
 
-  const scheduleDeferredSyncBurst = React.useCallback((uid: string) => {
-    const now = Date.now();
-    if (now - lastSyncBurstAtRef.current < 2500) return;
-    lastSyncBurstAtRef.current = now;
+  const scheduleDeferredSyncBurst = React.useCallback(
+    (uid: string, opts?: { force?: boolean }) => {
+      const now = Date.now();
+      if (!opts?.force && now - lastSyncBurstAtRef.current < 2500) return;
 
-    cancelDeferredSync();
-    rafRef.current = requestAnimationFrame(() => {
-      rafRef.current = null;
-      deferredTimerRef.current = setTimeout(() => {
-        deferredTimerRef.current = null;
-        if (AppState.currentState !== 'active') return;
-        void flushOutboxNow(uid);
-        void reconnectAgoraChatIfNeeded(uid);
-        nudgeSecondaryWatchersOnForeground();
-        retryHealthV2PendingSync();
-        triggerSignedUrlRetry();
-        DeviceEventEmitter.emit('SYNC_NETWORK_RECONNECTED');
-      }, 320);
-    });
-  }, [cancelDeferredSync]);
+      cancelDeferredSync();
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null;
+        deferredTimerRef.current = setTimeout(() => {
+          deferredTimerRef.current = null;
+          if (AppState.currentState !== 'active') return;
+          // 仅在实际执行且已在线时记录节流窗口，避免离线空跑吞掉紧随其后的真实 WS 重连事件
+          if (convexClient?.connectionState().isWebSocketConnected) {
+            lastSyncBurstAtRef.current = Date.now();
+          }
+          void flushOutboxNow(uid);
+          void reconnectAgoraChatIfNeeded(uid);
+          nudgeSecondaryWatchersOnForeground();
+          retryHealthV2PendingSync();
+          triggerSignedUrlRetry();
+          DeviceEventEmitter.emit('SYNC_NETWORK_RECONNECTED');
+        }, 320);
+      });
+    },
+    [cancelDeferredSync],
+  );
 
   useEffect(() => () => cancelDeferredSync(), [cancelDeferredSync]);
 
   useEffect(() => {
     const isNowConnected = Boolean(conn.isWebSocketConnected);
     if (isNowConnected && !prevConnectedRef.current && user?.id) {
-      scheduleDeferredSyncBurst(user.id);
+      // 真实 WS 重连边沿强制放行，绝不被 2.5s 前的离线回前台空跑节流吞掉
+      scheduleDeferredSyncBurst(user.id, { force: true });
     }
     prevConnectedRef.current = isNowConnected;
   }, [conn.isWebSocketConnected, user?.id, scheduleDeferredSyncBurst]);

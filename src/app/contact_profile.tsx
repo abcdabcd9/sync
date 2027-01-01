@@ -66,16 +66,27 @@ export default function ContactProfileScreen() {
     }
     void AsyncStorage.getItem(`@friends_list_${user.id}`)
       .then((raw) => {
-        if (cancelled || !raw) return;
+        if (cancelled) return;
+        if (!raw) {
+          setCachedFriend(null);
+          return;
+        }
         const parsed = JSON.parse(raw);
-        if (!Array.isArray(parsed)) return;
+        if (!Array.isArray(parsed)) {
+          setCachedFriend(null);
+          return;
+        }
         const hit = parsed.find((f: { id?: string }) => String(f?.id) === String(id)) ?? null;
         if (!cancelled) setCachedFriend(hit);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setCachedFriend(null);
+      });
     return () => { cancelled = true; };
   }, [user?.id, id]);
 
+  const matchedCachedFriend =
+    cachedFriend && id && String(cachedFriend.id) === String(id) ? cachedFriend : null;
   const liveProfile = liveProfiles?.[0] ?? null;
   const liveFriendEntry = liveFriends?.find((f) => f.id === id) ?? null;
 
@@ -84,11 +95,11 @@ export default function ContactProfileScreen() {
       ? metaOverlay.remark
       : liveFriendEntry
         ? liveFriendEntry.remark || ''
-        : cachedFriend?.remark || remark || '';
+        : matchedCachedFriend?.remark || remark || '';
   const liveNickname =
     liveProfile?.nickname ||
     liveFriendEntry?.nickname ||
-    cachedFriend?.nickname ||
+    matchedCachedFriend?.nickname ||
     nickname ||
     username ||
     '';
@@ -96,21 +107,21 @@ export default function ContactProfileScreen() {
   const displayId =
     liveProfile?.syncId ||
     liveFriendEntry?.syncId ||
-    cachedFriend?.syncId ||
-    cachedFriend?.sync_id ||
+    matchedCachedFriend?.syncId ||
+    matchedCachedFriend?.sync_id ||
     sync_id ||
     username ||
     '';
   const avatarUrl =
     liveProfile?.avatarUrl ??
     liveFriendEntry?.avatarUrl ??
-    cachedFriend?.avatarUrl ??
-    cachedFriend?.avatar_url ??
+    matchedCachedFriend?.avatarUrl ??
+    matchedCachedFriend?.avatar_url ??
     null;
   const bioText =
     liveProfile?.bio?.trim() ||
     liveFriendEntry?.bio?.trim() ||
-    cachedFriend?.bio?.trim() ||
+    matchedCachedFriend?.bio?.trim() ||
     '';
   const isBoundPartner = Boolean(id && health?.partnerId === id);
   const surfaceBorder = {

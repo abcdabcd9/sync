@@ -104,13 +104,14 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
   }, [themeMode, isThemeLoaded]);
 
   useEffect(() => {
-    if (Platform.OS !== 'android') return;
+    if (Platform.OS !== 'android' || !isThemeLoaded) return;
     try {
       if (typeof NavigationBar?.setStyle === 'function') {
-        NavigationBar.setStyle(isDark ? 'dark' : 'light');
+        // expo-navigation-bar 语义：'light' = 浅色图标（配深色底），'dark' = 深色图标（配浅色底）
+        NavigationBar.setStyle(isDark ? 'light' : 'dark');
       }
     } catch {}
-  }, [isDark]);
+  }, [isDark, isThemeLoaded]);
 
   // 4️⃣ 整合调色板：colors.js 提供色值，theme.js 提供尺寸与排版
   const colors = useMemo<ThemeColors>(() => {

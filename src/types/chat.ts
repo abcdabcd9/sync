@@ -110,6 +110,10 @@ export interface ChatReplyQuote {
   senderName: string;
   type: string;
   preview: string;
+  /** 局部选词引用时，选中片段前方的语境文字（淡入过渡展示） */
+  contextBefore?: string;
+  /** 局部选词引用时，选中片段后方的语境文字（淡出过渡展示） */
+  contextAfter?: string;
 }
 
 export interface ChatMessage {

@@ -88,22 +88,8 @@ export default function BrowserScreen() {
   const startUrlAppliedRef = useRef(!!startUrl);
   const webViewRef = useRef<WebView<unknown> | null>(null);
   const [webViewRenderKey, setWebViewRenderKey] = useState(0);
+  const [recoveredUri, setRecoveredUri] = useState<string | null>(null);
   const lastWebViewRecoverAtRef = useRef(0);
-  const handleWebViewProcessTerminated = useCallback(() => {
-    const now = Date.now();
-    if (now - lastWebViewRecoverAtRef.current < 1500) return;
-    lastWebViewRecoverAtRef.current = now;
-    if (Platform.OS === 'ios') {
-      try {
-        webViewRef.current?.reload();
-      } catch {
-        setWebViewRenderKey((k) => k + 1);
-      }
-    } else {
-      // Android 渲染进程被系统回收后必须重建 WebView 实例才能恢复正常渲染，当前 URL 由 webSource 保持不变
-      setWebViewRenderKey((k) => k + 1);
-    }
-  }, []);
   const addressInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
   const [bookmarkEntryEpoch, setBookmarkEntryEpoch] = useState<number | null>(null);
   const blurTargetRef = useRef<ComponentRef<typeof View> | null>(null);
@@ -512,7 +498,34 @@ export default function BrowserScreen() {
 
   // Stable source identity: typing, scroll, native back/forward and glass UI
   // state must not cause another load of the last explicitly submitted URI.
-  const webSource = useMemo(() => ({ uri: currentUrl }), [currentUrl]);
+  useEffect(() => {
+    queueMicrotask(() => setRecoveredUri(null));
+  }, [currentUrl]);
+
+  const handleWebViewProcessTerminated = useCallback(() => {
+    const now = Date.now();
+    if (now - lastWebViewRecoverAtRef.current < 1500) return;
+    lastWebViewRecoverAtRef.current = now;
+    const latestUrl = actualLoadedUrl.current;
+    const safeLatest = latestUrl && /^https?:\/\//i.test(latestUrl) ? latestUrl : null;
+    if (Platform.OS === 'ios') {
+      try {
+        webViewRef.current?.reload();
+      } catch {
+        if (safeLatest && safeLatest !== currentUrl) setRecoveredUri(safeLatest);
+        setWebViewRenderKey((k) => k + 1);
+      }
+    } else {
+      // Android 渲染进程被系统回收后重建 WebView 时恢复用户当前真实停留页，绝不回退到旧搜索页
+      if (safeLatest && safeLatest !== currentUrl) setRecoveredUri(safeLatest);
+      setWebViewRenderKey((k) => k + 1);
+    }
+  }, [actualLoadedUrl, currentUrl]);
+
+  const webSource = useMemo(
+    () => ({ uri: recoveredUri || currentUrl }),
+    [recoveredUri, currentUrl],
+  );
   const onNativeLoadStart = useCallback<NonNullable<BrowserWebViewProps['onLoadStart']>>((event) => {
     const native = event.nativeEvent;
     updateNavigationAvailability(native);

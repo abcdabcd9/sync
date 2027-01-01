@@ -8,6 +8,34 @@ function buildPairKey(a: Id<"users">, b: Id<"users">): string {
   return `${low}::${high}`;
 }
 
+/** 按字段限长并重新序列化 replyToJson，杜绝裸 slice 截断破坏 JSON 结构 */
+function sanitizeReplyToJson(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== "object") return undefined;
+    const msgId = typeof parsed.msgId === "string" ? parsed.msgId.trim().slice(0, 128) : "";
+    if (!msgId) return undefined;
+    const senderName = typeof parsed.senderName === "string" ? parsed.senderName.trim().slice(0, 48) : "";
+    const type = typeof parsed.type === "string" ? parsed.type.trim().slice(0, 32) : "text";
+    const preview = typeof parsed.preview === "string" ? parsed.preview.trim().slice(0, 500) : "";
+    const contextBefore =
+      typeof parsed.contextBefore === "string" ? parsed.contextBefore.slice(0, 48) : undefined;
+    const contextAfter =
+      typeof parsed.contextAfter === "string" ? parsed.contextAfter.slice(0, 48) : undefined;
+    return JSON.stringify({
+      msgId,
+      senderName,
+      type,
+      preview,
+      ...(contextBefore ? { contextBefore } : {}),
+      ...(contextAfter ? { contextAfter } : {}),
+    });
+  } catch {
+    return undefined;
+  }
+}
+
 export const sendMessage = mutation({
   args: {
     targetUserId: v.id("users"),
@@ -66,7 +94,7 @@ export const sendMessage = mutation({
       mediaUrl: args.mediaUrl?.slice(0, 1024),
       thumbnailUrl: args.thumbnailUrl?.slice(0, 1024),
       duration: typeof args.duration === "number" ? args.duration : undefined,
-      replyToJson: args.replyToJson?.slice(0, 1600),
+      replyToJson: sanitizeReplyToJson(args.replyToJson),
       isRead: false,
       isRecalled: false,
       deletedFor: [],

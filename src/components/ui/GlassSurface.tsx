@@ -138,7 +138,7 @@ export default function GlassSurface({ children, dark, style, radius = 40, blurT
   };
   if (NativeGlassView && !opaque) {
     return (
-      <NativeGlassView key={dark ? 'glass-dark' : 'glass-light'} style={shell} isInteractive={interactive}
+      <NativeGlassView style={shell} isInteractive={interactive}
         glassEffectStyle="regular" colorScheme={dark ? 'dark' : 'light'}>
         {children}
       </NativeGlassView>

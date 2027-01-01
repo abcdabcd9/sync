@@ -167,7 +167,7 @@ interface PersistedCinemaSession {
 
 function buildCinemaSessionKey(ownerKey: string | null | undefined): string | null {
   const uid = typeof ownerKey === 'string' ? ownerKey.split('::')[0]?.trim() : '';
-  return uid ? `${CINEMA_SESSION_STORAGE_PREFIX}${uid}` : null;
+  return uid && uid !== 'anon' ? `${CINEMA_SESSION_STORAGE_PREFIX}${uid}` : null;
 }
 
 async function persistCinemaSession(
@@ -869,11 +869,81 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     };
   }, [startPolling, stopPolling, player, recoverCurrentSource, clearForegroundTimers]);
 
+  const handledRemoteCommandRef = useRef<SyncRoomLike['remoteCommand']>(null);
+
+  // 🆔 C2-①：身份切换清理（置于冷启动断点恢复之前，避免冷启动 anon→u1 反向删掉新账号断点）
+  const prevOwnerKeyRef = useRef(ownerKey);
+  useEffect(() => {
+    const prevOwnerKey = prevOwnerKeyRef.current;
+    if (prevOwnerKey === ownerKey) return;
+    prevOwnerKeyRef.current = ownerKey;
+    const prevUid = typeof prevOwnerKey === 'string' ? prevOwnerKey.split('::')[0]?.trim() ?? '' : '';
+    const nextUid = typeof ownerKey === 'string' ? ownerKey.split('::')[0]?.trim() ?? '' : '';
+    // 仅从真实登录账号登出时清理旧账号磁盘断点；切号时保留各自账号断点、冷启动 anon→u1 直接放行恢复
+    const isTrueSignOut = Boolean(prevUid && prevUid !== 'anon' && (!nextUid || nextUid === 'anon'));
+    if (isTrueSignOut) {
+      restoredSessionUidRef.current = null;
+      void persistCinemaSession(prevOwnerKey, null);
+    }
+    if (!prevUid || prevUid === 'anon') {
+      return;
+    }
+    clearRecoverySeekSub();
+    clearForegroundTimers();
+    const closed: LocalLoad = { generation: localLoadRef.current.generation + 1, status: 'idle', url: null };
+    publishLocalLoad(closed);
+    currentUrlRef.current = null;
+    isLocalMediaRef.current = false;
+    lastGoodTimeRef.current = 0;
+    episodePageUrlRef.current = null;
+    backgroundSnapshotRef.current = null;
+    preSniffedEpisodesRef.current.clear();
+    if (player) {
+      try { player.pause(); } catch {}
+      void (async () => {
+        if (localLoadRef.current.generation !== closed.generation) return;
+        try { await player.replaceAsync(null); } catch {}
+      })();
+    }
+    queueMicrotask(() => {
+      setMediaPageUrl(null);
+      setCurrentUrl(null);
+      setCustomTitle(null);
+      setIsLocalMedia(false);
+      setIsMinimized(false);
+      setIsPlaying(false);
+      setIsSwitchingEpisode(false);
+      setEpisodeList([]);
+      setEpisodePageUrl(null);
+      setCurrentEpisodeIndex(-1);
+      setRemoteEpisodeLabel(null);
+      setEpisodeSwitchRequest(null);
+      setEpisodeListRequested(false);
+      setEpisodeListRequest(null);
+      setCinemaRoomId(null);
+    });
+    // 重置同步基准，避免新账号首帧误判漂移
+    lastVideoTime.current = null;
+    lastPlayingState.current = false;
+    lastForceSyncTime.current = 0;
+    lastSyncActivityAtRef.current = 0;
+    lastStallEndedAtRef.current = 0;
+    localSwitchLockUntilRef.current = 0;
+    seekLockTimer.current = 0;
+    manualPauseRef.current = false;
+    needsPullAfterReconnectRef.current = false;
+    stallStateRef.current.stuckSince = null;
+    stallStateRef.current.nudged = false;
+    stallStateRef.current.lastPos = -1;
+    lastPartnerBroadcastRef.current = null;
+    handledRemoteCommandRef.current = null;
+  }, [ownerKey, player, publishLocalLoad, clearRecoverySeekSub, clearForegroundTimers]);
+
   // 🧊 进程被系统意外回收后的断点自愈：冷启动时若该账号存在 24h 内未关闭的观影快照，
   //    以最小化暂停态静默挂载原视频断点（不自动出声打扰），点开悬浮窗即从原秒数续播。
   useEffect(() => {
     const uid = ownerKey ? ownerKey.split('::')[0]?.trim() : '';
-    if (!uid || !player || restoredSessionUidRef.current === uid) return;
+    if (!uid || uid === 'anon' || !player || restoredSessionUidRef.current === uid) return;
     restoredSessionUidRef.current = uid;
     const key = buildCinemaSessionKey(ownerKey);
     if (!key) return;
@@ -927,7 +997,36 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
           if (cancelled || localLoadRef.current.generation !== generation || currentUrlRef.current !== parsed.url) {
             return;
           }
-          if (safeTime > 0) setPlayerCurrentTime(player, safeTime);
+          if (safeTime > 0) {
+            setPlayerCurrentTime(player, safeTime);
+            // 兼容 HLS 首帧清单未就绪时初次 seek 被原生忽略：readyToPlay 到达时补一次精准断点并保持暂停
+            if (player.status !== 'readyToPlay' && typeof player.addListener === 'function') {
+              clearRecoverySeekSub();
+              let settled = false;
+              const sub = player.addListener('statusChange', ({ status }) => {
+                if (settled) return;
+                if (localLoadRef.current.generation !== generation || currentUrlRef.current !== parsed.url) {
+                  settled = true;
+                  clearRecoverySeekSub();
+                  return;
+                }
+                if (status === 'readyToPlay') {
+                  settled = true;
+                  clearRecoverySeekSub();
+                  try {
+                    if (!Number.isFinite(player.currentTime) || Math.abs(player.currentTime - safeTime) > 3) {
+                      setPlayerCurrentTime(player, safeTime);
+                    }
+                    if (manualPauseRef.current) player.pause();
+                  } catch {}
+                } else if (status === 'error') {
+                  settled = true;
+                  clearRecoverySeekSub();
+                }
+              });
+              recoverySeekSubRef.current = sub;
+            }
+          }
           player.pause();
           const readyLoad: LocalLoad = { generation, status: 'ready', url: parsed.url, pageUrl };
           localLoadRef.current = readyLoad;
@@ -940,14 +1039,13 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     return () => {
       cancelled = true;
     };
-  }, [ownerKey, player, publishLocalLoad]);
+  }, [ownerKey, player, publishLocalLoad, clearRecoverySeekSub]);
 
   // 🐞 修复「最小化后点悬浮窗/影院卡回到影院，视频从 0 秒重播」：
   //    remoteCommand 由 useSyncRoom 持有（CinemaProvider 内），影院页卸载后仍残留。
   //    影院页重新挂载时本 effect 会以「同一条旧指令」再次执行，若其 url 与当前
   //    播放源不一致就会 replaceAsync → 从 0:00 重播。
   //    这里用「指令对象引用」去重：同一条指令只处理一次，重新挂载后不会重放。
-  const handledRemoteCommandRef = useRef<SyncRoomLike['remoteCommand']>(null);
 
   useEffect(() => {
     if (!remoteCommand) return;
@@ -1400,66 +1498,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     DeviceEventEmitter.emit('cinemaRoomClosed');
   }, [player, cinemaRoomId, publishLocalLoad, clearRecoverySeekSub, clearForegroundTimers]);
 
-  // 🆔 C2-①：身份切换清理 —— ownerKey 变化（切号 / 同账号重新登录）时，
-  //    立即关闭播放器并清空放映厅全部内存态，避免 B 看到 A 的片源/弹幕/房间。
-  //    注意：closePlayer 内部会调用 end_cinema_invites_by_room RPC，
-  //    切号瞬间旧会话可能已失效，因此这里只做本地状态清理，不依赖 RPC 成功。
-  const prevOwnerKeyRef = useRef(ownerKey);
-  useEffect(() => {
-    if (prevOwnerKeyRef.current === ownerKey) return;
-    prevOwnerKeyRef.current = ownerKey;
-    // 本地强制清理（不等待 RPC）
-    clearRecoverySeekSub();
-    clearForegroundTimers();
-    const closed: LocalLoad = { generation: localLoadRef.current.generation + 1, status: 'idle', url: null };
-    clearRecoverySeekSub();
-    clearForegroundTimers();
-    void persistCinemaSession(ownerKeyRef.current, null);
-    publishLocalLoad(closed);
-    currentUrlRef.current = null;
-    isLocalMediaRef.current = false;
-    lastGoodTimeRef.current = 0;
-    episodePageUrlRef.current = null;
-    backgroundSnapshotRef.current = null;
-    preSniffedEpisodesRef.current.clear();
-    if (player) {
-      try { player.pause(); } catch {}
-      void (async () => {
-        if (localLoadRef.current.generation !== closed.generation) return;
-        try { await player.replaceAsync(null); } catch {}
-      })();
-    }
-    setMediaPageUrl(null);
-    setCurrentUrl(null);
-    setCustomTitle(null);
-    setIsLocalMedia(false);
-    setIsMinimized(false);
-    setIsPlaying(false);
-    setIsSwitchingEpisode(false);
-    setEpisodeList([]);
-    setEpisodePageUrl(null);
-    setCurrentEpisodeIndex(-1);
-    setRemoteEpisodeLabel(null);
-    setEpisodeSwitchRequest(null);
-    setEpisodeListRequested(false);
-    setEpisodeListRequest(null);
-    setCinemaRoomId(null);
-    // 重置同步基准，避免新账号首帧误判漂移
-    lastVideoTime.current = null;
-    lastPlayingState.current = false;
-    lastForceSyncTime.current = 0;
-    lastSyncActivityAtRef.current = 0;
-    lastStallEndedAtRef.current = 0;
-    localSwitchLockUntilRef.current = 0;
-    seekLockTimer.current = 0;
-    manualPauseRef.current = false;
-    needsPullAfterReconnectRef.current = false;
-    stallStateRef.current.stuckSince = null;
-    stallStateRef.current.nudged = false;
-    stallStateRef.current.lastPos = -1;
-    lastPartnerBroadcastRef.current = null;
-    handledRemoteCommandRef.current = null;
-  }, [ownerKey, player, publishLocalLoad, clearRecoverySeekSub, clearForegroundTimers]);
+  // （身份切换清理已前移至冷启动断点恢复之前，避免冷启动 anon→u1 反向删掉新账号断点）
 
   const togglePlay = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);

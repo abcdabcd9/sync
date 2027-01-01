@@ -253,13 +253,19 @@ export default function HiddenSnifferWebView({
         onLoadEnd={handleLoadEnd}
         onShouldStartLoadWithRequest={handleShouldStartLoad}
         onContentProcessDidTerminate={() => {
+          if (mode === 'list' ? episodeListRef.current : foundRef.current) return;
           try {
             webViewRef.current?.reload();
           } catch {}
         }}
         onRenderProcessGone={() => {
           schedule(() => {
-            if (!foundRef.current) onTimeout?.();
+            if (mode === 'list') {
+              if (!episodeListRef.current) onEpisodeList?.([]);
+              onTimeout?.();
+            } else if (!foundRef.current) {
+              onTimeout?.();
+            }
           }, 500);
         }}
         onError={(e) => {

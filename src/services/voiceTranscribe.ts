@@ -9,6 +9,11 @@ import type { LocalChatMessage } from '../hooks/chat/useChatMessages';
 
 const TRANSCRIPT_CACHE_PREFIX = '@sync_voice_transcripts_v1_';
 
+export interface PersistedVoiceTranscriptEntry {
+  text: string;
+  visible: boolean;
+}
+
 const TRANSCRIBE_ERROR_TEXT: Partial<Record<string, string>> = {
   UNAUTHORIZED: '登录状态已失效，请重新登录后再试',
   SERVER_CONFIG: '语音识别服务暂未配置',
@@ -29,25 +34,56 @@ function inferAudioMime(uri: string): string {
   return 'audio/mp4';
 }
 
-function buildTranscriptCacheKey(userId: string | null | undefined, peerId: string | null | undefined): string | null {
+function buildTranscriptCacheKey(
+  userId: string | null | undefined,
+  peerId: string | null | undefined,
+): string | null {
   if (!userId || !peerId) return null;
   return `${TRANSCRIPT_CACHE_PREFIX}${userId}_${peerId}`;
 }
 
-export async function loadVoiceTranscriptsCache(
-  userId: string | null | undefined,
-  peerId: string | null | undefined,
-): Promise<Record<string, string>> {
-  const key = buildTranscriptCacheKey(userId, peerId);
-  if (!key) return {};
+// 按 cacheKey 串行化写入队列，杜绝并发转写两条语音时后写覆盖先写
+const cacheWriteChains = new Map<string, Promise<void>>();
+
+function enqueueCacheMutation(
+  key: string,
+  mutator: (
+    current: Record<string, PersistedVoiceTranscriptEntry>,
+  ) => Record<string, PersistedVoiceTranscriptEntry>,
+): Promise<void> {
+  const prev = cacheWriteChains.get(key) ?? Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(async () => {
+      const current = await readRawCacheMap(key);
+      const updated = mutator(current);
+      const trimmed = Object.entries(updated).slice(-200);
+      await AsyncStorage.setItem(key, JSON.stringify(Object.fromEntries(trimmed)));
+    })
+    .catch(() => {});
+  cacheWriteChains.set(key, next);
+  return next;
+}
+
+async function readRawCacheMap(
+  key: string,
+): Promise<Record<string, PersistedVoiceTranscriptEntry>> {
   try {
     const raw = await AsyncStorage.getItem(key);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, unknown> | null;
     if (!parsed || typeof parsed !== 'object') return {};
-    const clean: Record<string, string> = {};
+    const clean: Record<string, PersistedVoiceTranscriptEntry> = {};
     for (const [k, v] of Object.entries(parsed)) {
-      if (typeof v === 'string' && v.trim()) clean[k] = v;
+      if (typeof v === 'string' && v.trim()) {
+        // 向下兼容旧版纯字符串缓存格式
+        clean[k] = { text: v, visible: true };
+      } else if (v && typeof v === 'object') {
+        const obj = v as { text?: unknown; visible?: unknown };
+        if (typeof obj.text === 'string' && obj.text.trim()) {
+          clean[k] = { text: obj.text, visible: obj.visible !== false };
+        }
+      }
     }
     return clean;
   } catch {
@@ -55,17 +91,58 @@ export async function loadVoiceTranscriptsCache(
   }
 }
 
-export async function saveVoiceTranscriptCache(
+export async function loadVoiceTranscriptsCache(
   userId: string | null | undefined,
   peerId: string | null | undefined,
-  map: Record<string, string>,
+): Promise<Record<string, PersistedVoiceTranscriptEntry>> {
+  const key = buildTranscriptCacheKey(userId, peerId);
+  if (!key) return {};
+  return readRawCacheMap(key);
+}
+
+export function upsertVoiceTranscriptCache(
+  userId: string | null | undefined,
+  peerId: string | null | undefined,
+  msgId: string,
+  text: string,
+  visible = true,
 ): Promise<void> {
   const key = buildTranscriptCacheKey(userId, peerId);
-  if (!key) return;
-  try {
-    const entries = Object.entries(map).slice(-200);
-    await AsyncStorage.setItem(key, JSON.stringify(Object.fromEntries(entries)));
-  } catch {}
+  if (!key || !msgId || !text.trim()) return Promise.resolve();
+  return enqueueCacheMutation(key, (current) => ({
+    ...current,
+    [msgId]: { text, visible },
+  }));
+}
+
+export function setVoiceTranscriptVisibilityCache(
+  userId: string | null | undefined,
+  peerId: string | null | undefined,
+  msgId: string,
+  visible: boolean,
+): Promise<void> {
+  const key = buildTranscriptCacheKey(userId, peerId);
+  if (!key || !msgId) return Promise.resolve();
+  return enqueueCacheMutation(key, (current) => {
+    const existing = current[msgId];
+    if (!existing) return current;
+    return { ...current, [msgId]: { ...existing, visible } };
+  });
+}
+
+export function removeVoiceTranscriptCache(
+  userId: string | null | undefined,
+  peerId: string | null | undefined,
+  msgId: string,
+): Promise<void> {
+  const key = buildTranscriptCacheKey(userId, peerId);
+  if (!key || !msgId) return Promise.resolve();
+  return enqueueCacheMutation(key, (current) => {
+    if (!current[msgId]) return current;
+    const next = { ...current };
+    delete next[msgId];
+    return next;
+  });
 }
 
 export type VoiceTranscribeResult =
@@ -73,13 +150,13 @@ export type VoiceTranscribeResult =
   | { ok: false; message: string };
 
 /**
- * 将聊天室中已有的任意语音条（己方或对方、R2/Convex/本地沙盒）转为文字：
- * - 先复用本机沙盒缓存，未缓存时先静默下载到沙盒；
+ * 将聊天室中已有的任意语音条（己方或对方、R2/Convex/本地沙盒/离线待重发）转为文字：
+ * - 先探测所有可用本地路径（localUri / uri / 本地 mediaUrl / 沙盒缓存），未命中再静默下载到沙盒；
  * - 上传临时副本至 Convex Storage 并调用受鉴权的 `api.transcribe.transcribeAudio`（Groq Whisper），
  *   服务端在 `finally` 中仅清理该临时副本，绝不影响原聊天语音消息。
  */
 export async function transcribeExistingVoiceMessage(
-  msg: LocalChatMessage,
+  msg: LocalChatMessage & { uri?: string | null },
 ): Promise<VoiceTranscribeResult> {
   if (!convexClient) {
     return { ok: false, message: '转写服务未连接' };
@@ -88,12 +165,21 @@ export async function transcribeExistingVoiceMessage(
     return { ok: false, message: '当前处于离线状态，联网后可转文字' };
   }
 
-  // 1. 解析可用本地语音文件
+  // 1. 解析可用本地语音文件（覆盖 localUri / uri / 本地 mediaUrl / 沙盒）
   let localAudioUri: string | null = null;
-  const candidateLocal = msg.localUri ? normalizeFileUri(msg.localUri) : null;
-  if (candidateLocal && isLocalUri(candidateLocal)) {
+  const localCandidates = [
+    msg.localUri,
+    msg.uri,
+    isLocalUri(msg.mediaUrl) ? msg.mediaUrl : null,
+  ];
+  for (const rawCandidate of localCandidates) {
+    if (!rawCandidate || !isLocalUri(rawCandidate)) continue;
+    const normalized = normalizeFileUri(rawCandidate);
     try {
-      if (new File(candidateLocal).exists) localAudioUri = candidateLocal;
+      if (normalized && new File(normalized).exists) {
+        localAudioUri = normalized;
+        break;
+      }
     } catch {}
   }
 
@@ -106,7 +192,7 @@ export async function transcribeExistingVoiceMessage(
     const rawPath = (msg.remotePath || msg.mediaUrl || msg.text || '')
       .replace(/^\[SYNC_AUDIO\]\s*/i, '')
       .trim();
-    if (!rawPath) {
+    if (!rawPath || isLocalUri(rawPath)) {
       return { ok: false, message: '未找到语音文件，无法转换' };
     }
     let remoteUrl: string | null = rawPath;
@@ -129,7 +215,11 @@ export async function transcribeExistingVoiceMessage(
 
   // 2. 上传临时音频副本并调用受鉴权的 Groq Whisper 服务端转写
   try {
-    const uploaded = await uploadLocalUriToConvex(localAudioUri, 'chat', inferAudioMime(localAudioUri));
+    const uploaded = await uploadLocalUriToConvex(
+      localAudioUri,
+      'chat',
+      inferAudioMime(localAudioUri),
+    );
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
     const data = await Promise.race([
       convexClient.action(api.transcribe.transcribeAudio, {

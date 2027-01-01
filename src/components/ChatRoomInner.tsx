@@ -4,7 +4,7 @@ import type { ChatReplyQuote } from '../types/chat';
 import type { ChatActionMessage } from './ChatContextMenu';
 import type { ChatInputHandle } from './ChatInputBar';
 import type { VoiceTranscriptDisplay } from './MessageBubble';
-import React, { useState, useRef, useCallback, useEffect, type ComponentRef } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useMemo, type ComponentRef } from 'react';
 import { View, Text, StyleSheet, FlatList, Keyboard, Modal, Alert, Platform, Pressable, ActivityIndicator, useWindowDimensions, type NativeSyntheticEvent, type NativeScrollEvent, type GestureResponderEvent } from 'react-native';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
@@ -43,9 +43,12 @@ import { getSignedUrl, toStoragePath } from '../hooks/chat/useSignedMediaUrl';
 import { downloadToSandbox, isLocalUri, normalizeFileUri, persistMedia, resolveLocalMedia } from '../services/mediaCache';
 import {
   loadVoiceTranscriptsCache,
-  saveVoiceTranscriptCache,
+  removeVoiceTranscriptCache,
+  setVoiceTranscriptVisibilityCache,
   transcribeExistingVoiceMessage,
+  upsertVoiceTranscriptCache,
 } from '../services/voiceTranscribe';
+import { parseLocationMessage, type PartialQuoteSelection } from './chat/chatMessageHelpers';
 import { sendPushNotification } from '../services/pushService';
 import MessageBubble from './MessageBubble';
 import ChatInputBar from './ChatInputBar';
@@ -305,6 +308,9 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const menuOpenScrollYRef = useRef(0);
   const isMomentumScrollingRef = useRef(false);
   const scrollSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const momentumGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const menuOpenSeqRef = useRef(0);
+  const scrollRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const listTapTrackRef = useRef<{
     x: number;
     y: number;
@@ -362,8 +368,8 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     void loadVoiceTranscriptsCache(user.id, targetId).then((cached) => {
       if (cancelled) return;
       const hydrated: Record<string, VoiceTranscriptDisplay> = {};
-      for (const [id, text] of Object.entries(cached)) {
-        hydrated[id] = { status: 'done', text, visible: true };
+      for (const [id, entry] of Object.entries(cached)) {
+        hydrated[id] = { status: 'done', text: entry.text, visible: entry.visible };
       }
       setVoiceTranscripts(hydrated);
     });
@@ -559,9 +565,14 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         resendBlocked: null,
         duration: msg.duration,
       });
+      const rawPushText = (msg.text || '').trim();
       const pushBody =
         msg.type === 'text'
-          ? msg.text || '发来一条新消息'
+          ? rawPushText === '[拍一拍]'
+            ? '拍了拍你'
+            : rawPushText === '[拍一拍] 自己'
+              ? '拍了拍自己'
+              : msg.text || '发来一条新消息'
           : msg.type === 'image'
             ? '[图片]'
             : msg.type === 'video'
@@ -835,19 +846,37 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       clearTimeout(scrollSettleTimerRef.current);
       scrollSettleTimerRef.current = null;
     }
+    if (momentumGuardTimerRef.current) {
+      clearTimeout(momentumGuardTimerRef.current);
+      momentumGuardTimerRef.current = null;
+    }
   }, []);
 
   useEffect(() => () => {
     clearScrollSettleTimer();
+    if (scrollRetryTimerRef.current) {
+      clearTimeout(scrollRetryTimerRef.current);
+      scrollRetryTimerRef.current = null;
+    }
   }, [clearScrollSettleTimer]);
 
   const closeActionMenu = useCallback(() => {
+    menuOpenSeqRef.current += 1;
     clearScrollSettleTimer();
     activeBubbleMeasureRef.current = null;
     actionMessageRef.current = null;
     setMenuScrollHidden(false);
     setActionMessage(null);
   }, [clearScrollSettleTimer]);
+
+  // 跳转到聊天设置、联系人详情、搜索、收藏或影院时同步关闭长按菜单，防止 hideFloatingPlayer 锁死
+  useFocusEffect(
+    useCallback(() => {
+      return () => {
+        if (actionMessageRef.current) closeActionMenu();
+      };
+    }, [closeActionMenu]),
+  );
 
   // 键盘弹起时自动关闭长按选词/菜单，避免浮层悬停在被顶起的列表上错位
   useEffect(() => {
@@ -933,7 +962,15 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const handleListMomentumScrollBegin = useCallback(() => {
     isMomentumScrollingRef.current = true;
     clearScrollSettleTimer();
-  }, [clearScrollSettleTimer]);
+    // 兜底：部分设备轻滑边界不派发 onMomentumScrollEnd，650ms 后自动归位避免永久隐藏
+    momentumGuardTimerRef.current = setTimeout(() => {
+      momentumGuardTimerRef.current = null;
+      if (isMomentumScrollingRef.current && actionMessageRef.current) {
+        isMomentumScrollingRef.current = false;
+        settleMenuAfterScroll();
+      }
+    }, 650);
+  }, [clearScrollSettleTimer, settleMenuAfterScroll]);
 
   const handleListScrollEndDrag = useCallback(() => {
     if (!actionMessageRef.current) return;
@@ -1003,12 +1040,13 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     clearScrollSettleTimer();
     // 立刻作废本次触摸的「轻点关闭旧菜单」标记，避免长按切换到另一条消息松手瞬间被误关
     listTapTrackRef.current.menuToken = '';
+    const seq = ++menuOpenSeqRef.current;
     const openedAt = Date.now();
     menuOpenScrollYRef.current = scrollOffsetRef.current;
     activeBubbleMeasureRef.current = msg.measureSelf ?? null;
-    setMenuScrollHidden(false);
     if (containerRef.current?.measureInWindow) {
       containerRef.current.measureInWindow((cx, cy) => {
+        if (menuOpenSeqRef.current !== seq) return;
         const nextAction: ChatActionMessage = {
           ...msg,
           layout: {
@@ -1020,11 +1058,13 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
           openedAt,
         };
         actionMessageRef.current = nextAction;
+        setMenuScrollHidden(false);
         setActionMessage(nextAction);
       });
     } else {
       const nextAction: ChatActionMessage = { ...msg, openedAt };
       actionMessageRef.current = nextAction;
+      setMenuScrollHidden(false);
       setActionMessage(nextAction);
     }
   }, [clearScrollSettleTimer]);
@@ -1033,7 +1073,6 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     if (!text) return;
     await Clipboard.setStringAsync(text);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    setActionMessage(null);
     showChatToast('已复制');
   };
 
@@ -1089,14 +1128,12 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     } catch (e) {
       console.warn('保存到相册失败:', e);
       Alert.alert('保存失败', '媒体保存失败，请稍后重试。');
-    } finally {
-      setActionMessage(null);
     }
   };
 
   const handleFavorite = useCallback(() => {
-    const msg = actionMessage;
-    if (!msg) { setActionMessage(null); return; }
+    const msg = actionMessageRef.current ?? actionMessage;
+    if (!msg) return;
     const added = favorites.addFavorite(msg, { peerId: targetId, peerName: targetName || '' });
     if (added) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -1105,14 +1142,11 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
       showChatToast('已在收藏中', { kind: 'warning' });
     }
-    setActionMessage(null);
   }, [actionMessage, favorites, targetId, targetName, showChatToast]);
   const handleDelete = useCallback((id: string) => {
-    setActionMessage(null);
     setConfirmDialog({ kind: 'delete', id });
   }, []);
   const handleRecallMsg = useCallback((id: string) => {
-    setActionMessage(null);
     setConfirmDialog({ kind: 'recall', id });
   }, []);
   const handleConfirmDialogAction = useCallback(async () => {
@@ -1129,14 +1163,17 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     } else {
       await deleteMessage(current.id);
     }
-    // 撤回或删除语音消息后同步清理对应转文字显示状态
+    // 撤回或删除语音消息后同步清理内存与磁盘转文字缓存
+    if (user?.id && targetId) {
+      void removeVoiceTranscriptCache(user.id, targetId, current.id);
+    }
     setVoiceTranscripts((prev) => {
       if (!prev[current.id]) return prev;
       const next = { ...prev };
       delete next[current.id];
       return next;
     });
-  }, [confirmDialog, revokeMessage, deleteMessage, showChatToast]);
+  }, [confirmDialog, revokeMessage, deleteMessage, showChatToast, user, targetId]);
 
   const handleStartCall = useCallback((type: 'audio' | 'video') => {
     Keyboard.dismiss();
@@ -1240,57 +1277,83 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     : undefined;
   const effectiveBg =
     chatBackgroundColor === palette.background ? chatTheme.pageBg : chatBackgroundColor;
-  const handleQuoteMessage = useCallback((msg: ChatActionMessage, customPreview?: string) => {
-    if (!msg?.id) return;
-    const senderName = msg.isMe ? (selfDisplayName || '我') : (targetName || '好友');
-    let preview = '';
-    if (typeof customPreview === 'string' && customPreview.trim()) {
-      preview = customPreview.replace(/\s+/g, ' ').trim();
-    } else if (msg.type === 'image') preview = '[图片]';
-    else if (msg.type === 'video') preview = '[视频]';
-    else if (msg.type === 'audio' || msg.subtype === 'SYNC_AUDIO') {
-      const existingTranscript = voiceTranscriptsRef.current[msg.id];
-      preview =
-        existingTranscript?.status === 'done' && existingTranscript.text
-          ? `[语音] ${existingTranscript.text}`
-          : `[语音 ${Math.max(1, Math.round(msg.duration || 1))}″]`;
-    } else if (msg.type === 'cinema_invite' || msg.subtype === 'SYNC_CINEMA_INVITE') {
-      preview = '[邀请同步观影]';
-    } else if (msg.type === 'location') {
-      preview = msg.text || '[位置]';
-    } else {
-      preview = (msg.text || '').replace(/\s+/g, ' ').trim() || '[消息]';
-    }
-    setReplyTarget({
-      msgId: msg.id,
-      senderName: senderName.slice(0, 32),
-      type: msg.type || 'text',
-      preview: preview.slice(0, 500),
-    });
-    chatInputRef.current?.focusInput();
-  }, [selfDisplayName, targetName]);
+  const handleQuoteMessage = useCallback(
+    (msg: ChatActionMessage, selection?: PartialQuoteSelection) => {
+      if (!msg?.id) return;
+      const senderName = msg.isMe ? (selfDisplayName || '我') : (targetName || '好友');
+      let preview = '';
+      let contextBefore: string | undefined;
+      let contextAfter: string | undefined;
+      if (selection?.text && selection.text.trim()) {
+        preview = selection.text.replace(/\s+/g, ' ').trim();
+        contextBefore = selection.contextBefore;
+        contextAfter = selection.contextAfter;
+      } else if (msg.type === 'image') {
+        preview = '[图片]';
+      } else if (msg.type === 'video') {
+        preview = '[视频]';
+      } else if (msg.type === 'audio' || msg.subtype === 'SYNC_AUDIO') {
+        const existingTranscript = voiceTranscriptsRef.current[msg.id];
+        preview =
+          existingTranscript?.status === 'done' && existingTranscript.text
+            ? `[语音] ${existingTranscript.text}`
+            : `[语音 ${Math.max(1, Math.round(msg.duration || 1))}″]`;
+      } else if (msg.subtype === 'SYNC_CINEMA_ENDED') {
+        preview = '[本次同步放映已结束]';
+      } else if (msg.type === 'cinema_invite' || msg.subtype === 'SYNC_CINEMA_INVITE') {
+        preview = '[邀请同步观影]';
+      } else if (msg.subtype === 'SYNC_PARTNER_INVITE') {
+        preview = '[健康搭子邀请]';
+      } else {
+        const loc = parseLocationMessage(msg.text || '');
+        if (loc) {
+          preview = `[位置] ${loc.label}`;
+        } else if (msg.type === 'location') {
+          preview = msg.text || '[位置]';
+        } else {
+          preview = (msg.text || '').replace(/\s+/g, ' ').trim() || '[消息]';
+        }
+      }
+      setReplyTarget({
+        msgId: msg.id,
+        senderName: senderName.slice(0, 32),
+        type: msg.type || 'text',
+        preview: preview.slice(0, 500),
+        ...(contextBefore ? { contextBefore: contextBefore.slice(0, 48) } : {}),
+        ...(contextAfter ? { contextAfter: contextAfter.slice(0, 48) } : {}),
+      });
+      chatInputRef.current?.focusInput();
+    },
+    [selfDisplayName, targetName],
+  );
 
   const handleJumpToMessage = useCallback((msgId: string) => {
+    if (actionMessageRef.current) {
+      closeActionMenu();
+      return;
+    }
     if (!msgId) return;
-    const idx = messages.findIndex((m) => m.id === msgId);
+    const list = messagesRef.current;
+    const idx = list.findIndex((m) => m.id === msgId || m.clientKey === msgId);
     if (idx < 0) {
       showChatToast('原消息未加载或已删除', { kind: 'warning' });
       return;
     }
+    const resolvedId = list[idx]!.id;
     try {
       flatListRef.current?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.45 });
     } catch {
       try {
-        flatListRef.current?.scrollToOffset({ offset: Math.max(0, idx * 72), animated: true });
+        flatListRef.current?.scrollToOffset({ offset: Math.max(0, idx * 76), animated: true });
       } catch {}
     }
-    setHighlightedMsgId(msgId);
+    setHighlightedMsgId(resolvedId);
     if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
     highlightTimerRef.current = setTimeout(() => {
       highlightTimerRef.current = null;
       setHighlightedMsgId(null);
     }, 1500);
-  }, [messages, showChatToast]);
+  }, [messagesRef, showChatToast, closeActionMenu]);
 
   const runVoiceTranscript = useCallback(async (msg: LocalChatMessage) => {
     if (!msg?.id || !user?.id || !targetId) return;
@@ -1303,11 +1366,8 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       [msgId]: { status: 'loading', visible: true },
     }));
     const res = await transcribeExistingVoiceMessage(msg);
-    // 即使期间切走会话，成功结果仍落盘到原会话缓存，但绝不污染新会话的当前内存 state
     if (res.ok) {
-      void loadVoiceTranscriptsCache(uid, peer).then((existing) =>
-        saveVoiceTranscriptCache(uid, peer, { ...existing, [msgId]: res.text }),
-      );
+      void upsertVoiceTranscriptCache(uid, peer, msgId, res.text, true);
     }
     if (prevRoomSessionRef.current !== sessionSnap) return;
     setVoiceTranscripts((prev) => {
@@ -1328,28 +1388,43 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     if (!msg?.id) return;
     const current = voiceTranscriptsRef.current[msg.id];
     if (current?.status === 'done' && current.text) {
+      const nextVisible = !current.visible;
       setVoiceTranscripts((prev) => ({
         ...prev,
-        [msg.id]: { ...current, visible: !current.visible },
+        [msg.id]: { ...current, visible: nextVisible },
       }));
+      if (user?.id && targetId) {
+        void setVoiceTranscriptVisibilityCache(user.id, targetId, msg.id, nextVisible);
+      }
+      return;
+    }
+    if (current?.status === 'error' && current.visible) {
+      setVoiceTranscripts((prev) => {
+        const next = { ...prev };
+        delete next[msg.id];
+        return next;
+      });
       return;
     }
     if (current?.status === 'loading') return;
     void runVoiceTranscript(msg);
-  }, [runVoiceTranscript]);
+  }, [runVoiceTranscript, user, targetId]);
 
   const handleHideTranscript = useCallback((msgId: string) => {
     setVoiceTranscripts((prev) => {
       const entry = prev[msgId];
       if (!entry) return prev;
       if (entry.status === 'done') {
+        if (user?.id && targetId) {
+          void setVoiceTranscriptVisibilityCache(user.id, targetId, msgId, false);
+        }
         return { ...prev, [msgId]: { ...entry, visible: false } };
       }
       const next = { ...prev };
       delete next[msgId];
       return next;
     });
-  }, []);
+  }, [user, targetId]);
 
   const handleCopyTranscript = useCallback(async (text: string) => {
     if (!text) return;
@@ -1359,6 +1434,18 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   }, [showChatToast]);
 
   const headerTopOffset = isTabletMode ? Math.max(insets.top + 54, 68) : insets.top + 8;
+  const activeMenuTargetId = !menuScrollHidden ? (actionMessage?.id ?? null) : null;
+  const flatListExtraData = useMemo(
+    () => ({
+      isDark,
+      playingAudioId,
+      audioPlayback,
+      highlightedMsgId,
+      voiceTranscripts,
+      menuTargetId: activeMenuTargetId,
+    }),
+    [isDark, playingAudioId, audioPlayback, highlightedMsgId, voiceTranscripts, activeMenuTargetId],
+  );
 
   return (
     <View ref={containerRef} collapsable={false} style={[styles.container, { backgroundColor: effectiveBg }]}>
@@ -1384,12 +1471,19 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         <View style={[styles.chatArea, !customPhotoBg && { backgroundColor: effectiveBg }]}>
           <FlatList
             ref={flatListRef} data={messages} keyExtractor={(item) => item.clientKey || item.id}
-            extraData={{ isDark, playingAudioId, audioPlayback, highlightedMsgId, voiceTranscripts, menuTargetId: !menuScrollHidden ? (actionMessage?.id ?? null) : null }}
+            extraData={flatListExtraData}
             onScrollToIndexFailed={({ index, averageItemLength }) => {
               flatListRef.current?.scrollToOffset({
                 offset: Math.max(0, index * (averageItemLength || 76)),
                 animated: true,
               });
+              if (scrollRetryTimerRef.current) clearTimeout(scrollRetryTimerRef.current);
+              scrollRetryTimerRef.current = setTimeout(() => {
+                scrollRetryTimerRef.current = null;
+                try {
+                  flatListRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.45 });
+                } catch {}
+              }, 120);
             }}
             renderItem={({ item, index }) => {
               const itemTime = getMsgTime(item);
@@ -1655,7 +1749,11 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         onSave={handleSaveToAlbum}
         onQuote={handleQuoteMessage}
         onTranscribeVoice={handleTranscribeVoiceMessage}
-        isVoiceTranscriptVisible={Boolean(actionMessage && voiceTranscripts[actionMessage.id]?.visible && voiceTranscripts[actionMessage.id]?.status === 'done')}
+        isVoiceTranscriptVisible={Boolean(
+          actionMessage &&
+            voiceTranscripts[actionMessage.id]?.visible &&
+            voiceTranscripts[actionMessage.id]?.status !== 'loading',
+        )}
         onFavorite={handleFavorite}
         onDelete={handleDelete}
         onRecall={handleRecallMsg}
