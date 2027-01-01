@@ -212,8 +212,13 @@ function buildMeasuredLines(
     const cleanLineText = raw.text.replace(/\r?\n$/, '');
     const lineChars = Array.from(cleanLineText);
 
-    while (cursor < chars.length && (chars[cursor] === '\n' || chars[cursor] === '\r')) {
-      cursor += 1;
+    // 每行至多跳过 1 个显式换行符，确保连续空行（\n\n）精确 1 对 1 映射
+    if (i > 0 && cursor < chars.length) {
+      if (chars[cursor] === '\r' && chars[cursor + 1] === '\n') {
+        cursor += 2;
+      } else if (chars[cursor] === '\n' || chars[cursor] === '\r') {
+        cursor += 1;
+      }
     }
 
     const startIdx = Math.min(cursor, chars.length);
@@ -888,10 +893,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: BUBBLE_PAD_X,
     paddingVertical: BUBBLE_PAD_Y,
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.14,
-    shadowRadius: 16,
-    elevation: 8,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.12,
+    shadowRadius: 12,
+    // Android 严格层级：气泡(4) < 拖选浮标(10) < 横向功能栏(14) < 居中提示(20)
+    elevation: 4,
   },
   inlineBubbleText: {
     fontSize: 16,
@@ -901,6 +907,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     width: 48,
     zIndex: 96,
+    elevation: 10,
   },
   handleCaret: {
     position: 'absolute',
@@ -936,7 +943,7 @@ const styles = StyleSheet.create({
     shadowRadius: 4,
     elevation: 4,
   },
-  anchor: { position: 'absolute', zIndex: 100 },
+  anchor: { position: 'absolute', zIndex: 100, elevation: 14 },
   card: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -947,7 +954,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 10 },
     shadowOpacity: 0.18,
     shadowRadius: 20,
-    elevation: 10,
+    elevation: 14,
   },
   actionCell: {
     height: 52,

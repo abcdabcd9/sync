@@ -175,6 +175,12 @@ export function formatAgoraPreview(msg: LocalChatMessage | null | undefined): st
   if (msg.subtype === 'SYNC_PARTNER_REJECTED') return '已拒绝健康搭子邀请';
   if (msg.subtype === 'SYNC_PARTNER_UNBOUND') return '已解除健康守护伴侣关系';
   if (msg.type === 'action') return msg.text || '撤回了一条消息';
+  const rawText = (msg.text || '').trim();
+  if (rawText === '[拍一拍]') return msg.isMe ? '你拍了拍对方' : '拍了拍你';
+  if (rawText === '[拍一拍] 自己') return msg.isMe ? '你拍了拍自己' : '拍了拍自己';
+  if (rawText.startsWith('[拍一拍]')) {
+    return rawText.replace(/^\[拍一拍\]\s*/, '').trim() || '拍了拍你';
+  }
   return msg.text || '暂无新消息';
 }
 

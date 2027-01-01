@@ -418,7 +418,10 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const handleSendText = useCallback(async (text: string) => {
     if (!user || !targetId) return;
     const msgId = Crypto.randomUUID();
-    const activeReply = replyTargetRef.current;
+    const trimmed = text.trim();
+    const isSystemPatOrNudge = trimmed.startsWith('[拍一拍]') || trimmed.startsWith('[震一下]');
+    // 拍一拍/震一下不消费也不挂载用户的引用草稿，保留底部正在编辑的引用条
+    const activeReply = isSystemPatOrNudge ? null : replyTargetRef.current;
     if (activeReply) setReplyTarget(null);
     saveAndSend({
       id: msgId,
@@ -441,7 +444,13 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       return;
     }
     patchMessage(msgId, { id: sent.msgId || msgId, status: 'sent' });
-    void sendPushNotification(targetId, '', text, { type: 'chat', targetId: user.id });
+    const pushBody =
+      trimmed === '[拍一拍]'
+        ? '拍了拍你'
+        : trimmed === '[拍一拍] 自己'
+          ? '拍了拍自己'
+          : text;
+    void sendPushNotification(targetId, '', pushBody, { type: 'chat', targetId: user.id });
   }, [user, targetId, saveAndSend, patchMessage]);
 
   // 📍 位置分享页回传：消费一次性 pendingLocation（按 nonce 去重，允许重复发送同一坐标）
@@ -840,6 +849,15 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     setActionMessage(null);
   }, [clearScrollSettleTimer]);
 
+  // 键盘弹起时自动关闭长按选词/菜单，避免浮层悬停在被顶起的列表上错位
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const sub = Keyboard.addListener(showEvent, () => {
+      if (actionMessageRef.current) closeActionMenu();
+    });
+    return () => sub.remove();
+  }, [closeActionMenu]);
+
   // 微信式列表滚动联动：拖动时暂隐，超过 220px 彻底收起；未超距且气泡仍在屏内时，停稳后按新坐标重新弹出
   const MENU_SCROLL_DISMISS_DISTANCE = 220;
 
@@ -970,11 +988,15 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
 
   // ===== 长按菜单 / 全屏预览 =====
   const handleOpenMedia = useCallback((tappedItem: LocalChatMessage) => {
+    if (actionMessageRef.current) {
+      closeActionMenu();
+      return;
+    }
     Keyboard.dismiss();
     const mediaMessages = messagesRef.current.filter((m) => m.type === 'image' || m.type === 'video').reverse();
     const index = mediaMessages.findIndex((m) => m.id === tappedItem.id);
     if (index !== -1) setPreviewState({ visible: true, index, mediaList: mediaMessages });
-  }, [messagesRef]);
+  }, [messagesRef, closeActionMenu]);
 
   const handleLongPressMessage = useCallback((msg: ChatActionMessage) => {
     Keyboard.dismiss();
@@ -1102,10 +1124,18 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       if (res && !res.ok) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
         showChatToast('撤回失败，请稍后重试', { kind: 'warning' });
+        return;
       }
     } else {
       await deleteMessage(current.id);
     }
+    // 撤回或删除语音消息后同步清理对应转文字显示状态
+    setVoiceTranscripts((prev) => {
+      if (!prev[current.id]) return prev;
+      const next = { ...prev };
+      delete next[current.id];
+      return next;
+    });
   }, [confirmDialog, revokeMessage, deleteMessage, showChatToast]);
 
   const handleStartCall = useCallback((type: 'audio' | 'video') => {
@@ -1267,23 +1297,25 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     const msgId = msg.id;
     const uid = user.id;
     const peer = targetId;
+    const sessionSnap = prevRoomSessionRef.current;
     setVoiceTranscripts((prev) => ({
       ...prev,
       [msgId]: { status: 'loading', visible: true },
     }));
     const res = await transcribeExistingVoiceMessage(msg);
+    // 即使期间切走会话，成功结果仍落盘到原会话缓存，但绝不污染新会话的当前内存 state
+    if (res.ok) {
+      void loadVoiceTranscriptsCache(uid, peer).then((existing) =>
+        saveVoiceTranscriptCache(uid, peer, { ...existing, [msgId]: res.text }),
+      );
+    }
+    if (prevRoomSessionRef.current !== sessionSnap) return;
     setVoiceTranscripts((prev) => {
       if (res.ok) {
-        const next: Record<string, VoiceTranscriptDisplay> = {
+        return {
           ...prev,
           [msgId]: { status: 'done', text: res.text, visible: true },
         };
-        const persisted: Record<string, string> = {};
-        for (const [k, v] of Object.entries(next)) {
-          if (v.status === 'done' && v.text) persisted[k] = v.text;
-        }
-        void saveVoiceTranscriptCache(uid, peer, persisted);
-        return next;
       }
       return {
         ...prev,
@@ -1353,8 +1385,11 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
           <FlatList
             ref={flatListRef} data={messages} keyExtractor={(item) => item.clientKey || item.id}
             extraData={{ isDark, playingAudioId, audioPlayback, highlightedMsgId, voiceTranscripts, menuTargetId: !menuScrollHidden ? (actionMessage?.id ?? null) : null }}
-            onScrollToIndexFailed={({ index }) => {
-              flatListRef.current?.scrollToOffset({ offset: Math.max(0, index * 72), animated: true });
+            onScrollToIndexFailed={({ index, averageItemLength }) => {
+              flatListRef.current?.scrollToOffset({
+                offset: Math.max(0, index * (averageItemLength || 76)),
+                animated: true,
+              });
             }}
             renderItem={({ item, index }) => {
               const itemTime = getMsgTime(item);
@@ -1483,6 +1518,9 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         onNudge={handleNudge}
         audioRecorder={audioRecorder}
         onStartCall={handleStartCall}
+        onPanelVisibilityChange={(visible) => {
+          if (visible && actionMessageRef.current) closeActionMenu();
+        }}
         onBottomInsetChange={setBottomInputInset}
       />
 
@@ -1710,7 +1748,8 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFill,
     alignItems: 'center',
     justifyContent: 'center',
-    zIndex: 95,
+    zIndex: 120,
+    elevation: 20,
   },
   centerToastCard: {
     minWidth: 148,
@@ -1726,7 +1765,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 10 },
     shadowOpacity: 0.28,
     shadowRadius: 20,
-    elevation: 10,
+    elevation: 20,
   },
   centerToastText: {
     color: '#FFFFFF',
