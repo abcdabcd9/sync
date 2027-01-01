@@ -1129,18 +1129,15 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
             <GlassSurface dark={isDark} radius={16} style={[styles.replyBarPill, darkPillBorder]}>
               <View style={[styles.replyBarAccent, { backgroundColor: accentColor }]} />
               <View style={styles.replyBarTextCol}>
-                {replyTarget.senderName ? (
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.replyBarSender, { color: chatTheme.primaryText }]}
-                  >
-                    {replyTarget.senderName}
-                  </Text>
-                ) : null}
                 <Text
                   numberOfLines={4}
                   style={[styles.replyBarLabel, { color: chatTheme.secondaryText }]}
                 >
+                  {replyTarget.senderName ? (
+                    <Text style={[styles.replyBarSender, { color: chatTheme.primaryText }]}>
+                      {replyTarget.senderName}：
+                    </Text>
+                  ) : null}
                   {replyTarget.preview}
                 </Text>
               </View>
@@ -1613,12 +1610,9 @@ const styles = StyleSheet.create({
   replyBarTextCol: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
   },
   replyBarSender: {
-    fontSize: 12,
     fontWeight: '600',
-    lineHeight: 16,
   },
   replyBarLabel: {
     fontSize: 13,
