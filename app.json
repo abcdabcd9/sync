@@ -61,7 +61,7 @@
                 "lib/**/libc++_shared.so"
               ]
             },
-            "extraProguardRules": "-keep class io.agora.** { *; }\n-keep class com.hyphenate.** { *; }\n-keep class com.chatsdk.** { *; }"
+            "extraProguardRules": "-keep class io.agora.** { *; }\n-keep class com.hyphenate.** { *; }\n-keep class com.chatsdk.** { *; }\n-dontwarn com.heytap.**\n-dontwarn com.meizu.cloud.**\n-dontwarn com.vivo.push.**\n-dontwarn com.xiaomi.mipush.**\n-dontwarn com.hyphenate.push.**"
           }
         }
       ]
