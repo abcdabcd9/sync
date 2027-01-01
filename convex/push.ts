@@ -22,12 +22,18 @@ export const sendPush = action({
     const kind = typeof data?.type === "string" ? data.type : undefined;
     const info:
       | { allowed: false; reason: "NOT_FOUND" | "FORBIDDEN" }
-      | { allowed: true; senderName: string; targetToken: string | null } =
-      await ctx.runQuery(internal.users.getInternalPushContext, {
-        senderId,
-        targetUserId,
-        kind,
-      });
+      | {
+          allowed: true;
+          senderName: string;
+          recipientId: string;
+          recipientName: string;
+          isMultiAccountDevice: boolean;
+          targetToken: string | null;
+        } = await ctx.runQuery(internal.users.getInternalPushContext, {
+      senderId,
+      targetUserId,
+      kind,
+    });
     if (!info.allowed) {
       return { ok: false, reason: info.reason };
     }
@@ -35,7 +41,11 @@ export const sendPush = action({
       return { ok: true, skipped: true, reason: "NO_TARGET_TOKEN" };
     }
 
-    const resolvedTitle = title?.trim() || info.senderName;
+    const baseTitle = title?.trim() || info.senderName;
+    // 同设备登录多个本地账号时，系统推送标题自动标注接收账号，锁屏/后台一目了然
+    const resolvedTitle = info.isMultiAccountDevice
+      ? `${baseTitle} · 发给 ${info.recipientName}`
+      : baseTitle;
     const cleanBody = body.trim().slice(0, 200) || "发来一条新消息";
     const isCall = kind === "call";
     try {
@@ -55,6 +65,8 @@ export const sendPush = action({
           data: {
             ...(data ?? {}),
             targetName: info.senderName,
+            recipientId: info.recipientId,
+            recipientName: info.recipientName,
           },
         }),
       });

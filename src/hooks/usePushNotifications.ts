@@ -14,8 +14,10 @@ import { useAuth } from './useAuth';
 import { getActiveChatConvexPeerId } from '../services/agoraChat';
 import { isPeerMutedSnapshot } from './chat/useChatPrefs';
 import { showInAppNotification } from '../services/inAppNotificationBus';
+import { readKnownAccounts } from './useAccountSwitcher';
 
 let currentNotificationOwnerId: string | null = null;
+let currentNotificationOwnerName: string | null = null;
 const handledColdStartIds = new Set<string>();
 
 Notifications.setNotificationHandler({
@@ -68,12 +70,14 @@ interface PushNotificationData {
   targetId?: string;
   targetName?: string;
   roomId?: string;
+  recipientId?: string;
+  recipientName?: string;
 }
 
 /**
  * 触发聊天消息提醒：
  * - 软件位于前台时：弹出软件内顶部 Liquid Glass 横幅（不弹系统通知）；
- * - 软件位于后台/锁屏时：触发系统级本地通知（国内无谷歌安卓同样 0 延迟响铃弹窗）。
+ * - 软件位于后台/锁屏时：触发系统级本地通知（多账号设备自动标注接收账号，国内无谷歌安卓同样 0 延迟弹窗）。
  */
 export async function presentLocalChatNotification(opts: {
   title: string;
@@ -89,6 +93,10 @@ export async function presentLocalChatNotification(opts: {
 
   const displayBody = s.messagePreview === false ? '发来一条新消息' : (opts.body || '发来一条新消息');
   const displayTitle = opts.title || '新消息';
+  const known = await readKnownAccounts().catch(() => []);
+  const isMultiAccount = known.length > 1;
+  const recipientId = currentNotificationOwnerId ?? undefined;
+  const recipientName = isMultiAccount ? (currentNotificationOwnerName || undefined) : undefined;
 
   if (AppState.currentState === 'active') {
     showInAppNotification({
@@ -97,6 +105,8 @@ export async function presentLocalChatNotification(opts: {
       body: displayBody,
       targetId: opts.targetId,
       targetName: opts.targetName || displayTitle,
+      recipientId,
+      recipientName,
     });
     return;
   }
@@ -104,13 +114,15 @@ export async function presentLocalChatNotification(opts: {
   try {
     await Notifications.scheduleNotificationAsync({
       content: {
-        title: displayTitle,
+        title: recipientName ? `${displayTitle} · 发给 ${recipientName}` : displayTitle,
         body: displayBody,
         sound: s.notifySound !== false,
         data: {
           type: 'chat',
           targetId: opts.targetId,
           targetName: opts.targetName || displayTitle,
+          ...(recipientId ? { recipientId } : {}),
+          ...(recipientName ? { recipientName } : {}),
         },
       },
       trigger: null,
@@ -121,7 +133,7 @@ export async function presentLocalChatNotification(opts: {
 }
 
 export function usePushNotifications(): void {
-  const { user } = useAuth()!;
+  const { user, switchAccount } = useAuth()!;
   const router = useRouter();
 
   const notificationListener = useRef<{ remove: () => void } | undefined>(undefined);
@@ -129,13 +141,17 @@ export function usePushNotifications(): void {
   const registeredUserIdRef = useRef<string | null>(null);
 
   const userId = user?.id ?? null;
+  const userNick =
+    (typeof user?.user_metadata?.nickname === 'string' && user.user_metadata.nickname.trim()) ||
+    (typeof user?.user_metadata?.sync_id === 'string' && user.user_metadata.sync_id.trim()) ||
+    '';
 
   useEffect(() => {
     currentNotificationOwnerId = userId;
+    currentNotificationOwnerName = userNick || null;
     let cancelled = false;
 
-    const navigateFromData = (data: PushNotificationData | null | undefined) => {
-      if (!data) return;
+    const pushRouteFromData = (data: PushNotificationData) => {
       if (data.type === 'chat' && data.targetId) {
         const name = typeof data.targetName === 'string' ? data.targetName.trim() : '';
         router.push({
@@ -145,13 +161,33 @@ export function usePushNotifications(): void {
       } else if (data.type === 'friend_request') {
         router.push('/chat/contacts');
       } else if (data.type === 'cinema') {
-        router.push('/cinema');
+        if (data.roomId) {
+          router.push({ pathname: '/cinema', params: { roomId: data.roomId } });
+        } else {
+          router.push('/cinema');
+        }
       } else if (data.type === 'health') {
         router.push('/health');
       } else if (data.type === 'call') {
-        // 全局 GlobalIncomingCallOverlay 会自动弹出实时来电；切回聊天 Tab 兜底
         router.push('/(tabs)/chat');
       }
+    };
+
+    const navigateFromData = (data: PushNotificationData | null | undefined) => {
+      if (!data) return;
+      // 点击发给本机其他账号的系统推送：先自动免密切到对应接收账号，再直达目标会话
+      if (data.recipientId && userId && data.recipientId !== userId) {
+        void switchAccount(data.recipientId).then((res) => {
+          if (cancelled) return;
+          if (res.ok) {
+            pushRouteFromData(data);
+          } else {
+            router.push('/settings/accounts');
+          }
+        });
+        return;
+      }
+      pushRouteFromData(data);
     };
 
     if (!userId) {
@@ -200,7 +236,8 @@ export function usePushNotifications(): void {
       const s = getAppSettingsSnapshot();
       if (s.notifyMessage === false) return;
 
-      if (data?.type === 'chat' && data?.targetId) {
+      const isForCurrentAccount = !data?.recipientId || data.recipientId === userId;
+      if (isForCurrentAccount && data?.type === 'chat' && data?.targetId) {
         const activePeer = getActiveChatConvexPeerId();
         if (
           (activePeer && activePeer === data.targetId) ||
@@ -215,9 +252,9 @@ export function usePushNotifications(): void {
         rawType === 'chat' || rawType === 'friend_request' || rawType === 'cinema' || rawType === 'health'
           ? rawType
           : 'system';
-      const title =
-        (typeof content?.title === 'string' && content.title.trim()) ||
+      const rawTitle =
         (typeof data?.targetName === 'string' && data.targetName.trim()) ||
+        (typeof content?.title === 'string' ? content.title.split(' · 发给 ')[0]?.trim() : '') ||
         'Sync 提醒';
       const rawBody = typeof content?.body === 'string' ? content.body.trim() : '';
       const body =
@@ -227,11 +264,13 @@ export function usePushNotifications(): void {
 
       showInAppNotification({
         type: bannerType,
-        title,
+        title: rawTitle,
         body,
         targetId: data?.targetId,
-        targetName: data?.targetName || title,
+        targetName: data?.targetName || rawTitle,
         roomId: data?.roomId,
+        recipientId: data?.recipientId,
+        recipientName: data?.recipientName,
       });
     });
 
@@ -247,7 +286,7 @@ export function usePushNotifications(): void {
       notificationListener.current?.remove();
       responseListener.current?.remove();
     };
-  }, [userId, router]);
+  }, [userId, userNick, router, switchAccount]);
 }
 
 async function registerForPushNotificationsAsync(): Promise<string | null> {

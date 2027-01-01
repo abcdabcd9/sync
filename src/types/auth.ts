@@ -154,6 +154,8 @@ export interface AuthContextValue {
   signUp: (email: string, password: string) => Promise<AuthCredentialsResult>;
   /** 登出；始终返回 `{ error }` 对象，绝不抛异常 */
   signOut: () => Promise<SignOutResult>;
+  /** 免密无缝切换到本机已登录的其他账号（复用 SecureStore 会话令牌，不吊销当前账号） */
+  switchAccount: (targetUserId: string) => Promise<{ ok: boolean; error?: AuthErrorLike }>;
 }
 
 /** `useOwnerKey()` 的返回 */

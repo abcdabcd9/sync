@@ -477,7 +477,7 @@ export const listRecentActivity = query({
   args: {},
   handler: async (ctx) => {
     const me = await requireUserId(ctx);
-    const [recv, sent] = await Promise.all([
+    const [recv, sent, unreadRows] = await Promise.all([
       ctx.db
         .query("chatMessages")
         .withIndex("by_receiver_created", (q) => q.eq("receiverId", me))
@@ -488,25 +488,59 @@ export const listRecentActivity = query({
         .withIndex("by_sender_created", (q) => q.eq("senderId", me))
         .order("desc")
         .take(40),
+      ctx.db
+        .query("chatMessages")
+        .withIndex("by_receiver_read", (q) => q.eq("receiverId", me).eq("isRead", false))
+        .take(200),
     ]);
 
     const visibleRecv = recv.filter((r) => !(r.deletedFor ?? []).includes(me));
     const visibleSent = sent.filter((r) => !(r.deletedFor ?? []).includes(me));
+    const unreadCount = unreadRows.filter((r) => !(r.deletedFor ?? []).includes(me)).length;
+
+    // 批量解析最近来信发送者的显示名与免打扰态（供副账号实时通知与切号未读展示）
+    const uniqueSenderIds = Array.from(new Set(visibleRecv.map((r) => r.senderId)));
+    const senderInfoMap = new Map<string, { name: string; muted: boolean }>();
+    await Promise.all(
+      uniqueSenderIds.map(async (sid) => {
+        const [u, meta] = await Promise.all([
+          ctx.db.get(sid),
+          ctx.db
+            .query("friendMeta")
+            .withIndex("by_owner_friend", (q) => q.eq("ownerId", me).eq("friendId", sid))
+            .unique(),
+        ]);
+        const rawUsername = u?.username?.trim() || "";
+        const cleanUsername = rawUsername.includes("@") ? rawUsername.split("@")[0]! : rawUsername;
+        const name =
+          meta?.remark?.trim() || u?.nickname?.trim() || cleanUsername || u?.syncId || "Sync 好友";
+        senderInfoMap.set(String(sid), {
+          name,
+          muted: Boolean(meta?.isMuted),
+        });
+      }),
+    );
 
     return {
-      incoming: visibleRecv.map((r) => ({
-        id: r.clientMsgId,
-        peerId: String(r.senderId),
-        type: r.isRecalled ? "action" : r.type,
-        subtype: r.isRecalled ? null : (r.subtype ?? null),
-        text: r.isRecalled ? "对方撤回了一条消息" : (r.text ?? null),
-        mediaUrl: r.isRecalled ? null : (r.mediaUrl ?? null),
-        thumbnailUrl: r.isRecalled ? null : (r.thumbnailUrl ?? null),
-        duration: r.duration ?? 0,
-        isRead: Boolean(r.isRead),
-        isRecalled: Boolean(r.isRecalled),
-        timestamp: r.createdAt,
-      })),
+      unreadCount,
+      incoming: visibleRecv.map((r) => {
+        const sInfo = senderInfoMap.get(String(r.senderId));
+        return {
+          id: r.clientMsgId,
+          peerId: String(r.senderId),
+          senderName: sInfo?.name ?? "Sync 好友",
+          senderMuted: Boolean(sInfo?.muted),
+          type: r.isRecalled ? "action" : r.type,
+          subtype: r.isRecalled ? null : (r.subtype ?? null),
+          text: r.isRecalled ? "对方撤回了一条消息" : (r.text ?? null),
+          mediaUrl: r.isRecalled ? null : (r.mediaUrl ?? null),
+          thumbnailUrl: r.isRecalled ? null : (r.thumbnailUrl ?? null),
+          duration: r.duration ?? 0,
+          isRead: Boolean(r.isRead),
+          isRecalled: Boolean(r.isRecalled),
+          timestamp: r.createdAt,
+        };
+      }),
       sentReceipts: visibleSent.map((r) => ({
         id: r.clientMsgId,
         peerId: String(r.receiverId),

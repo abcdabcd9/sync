@@ -267,6 +267,9 @@ export const getInternalPushContext = internalQuery({
     }
     if (!related) return { allowed: false as const, reason: "FORBIDDEN" as const };
 
+    const senderName = sender.nickname?.trim() || sender.username?.trim() || "Sync 好友";
+    const recipientName = target.nickname?.trim() || target.syncId?.trim() || target.username?.trim() || "Sync 账号";
+
     // 若目标用户对发送方设置了消息免打扰（且非通话/好友申请），跳过远程推送
     if (senderId !== targetUserId && kind !== "call" && kind !== "friend_request") {
       const targetMeta = await ctx.db
@@ -276,16 +279,52 @@ export const getInternalPushContext = internalQuery({
       if (targetMeta?.isMuted) {
         return {
           allowed: true as const,
-          senderName: sender.nickname?.trim() || sender.username?.trim() || "Sync 好友",
+          senderName,
+          recipientId: String(target._id),
+          recipientName,
+          isMultiAccountDevice: false,
           targetToken: null,
+        };
+      }
+      if (targetMeta?.remark?.trim()) {
+        // 如果接收方给发送方设了备注名，推送标题也使用备注名
+        const targetToken = target.expoPushToken ?? null;
+        let isMultiAccountDevice = false;
+        if (targetToken) {
+          const sameDevice = await ctx.db
+            .query("users")
+            .withIndex("by_expoPushToken", (q) => q.eq("expoPushToken", targetToken))
+            .take(2);
+          isMultiAccountDevice = sameDevice.length > 1;
+        }
+        return {
+          allowed: true as const,
+          senderName: targetMeta.remark.trim(),
+          recipientId: String(target._id),
+          recipientName,
+          isMultiAccountDevice,
+          targetToken,
         };
       }
     }
 
+    const targetToken = target.expoPushToken ?? null;
+    let isMultiAccountDevice = false;
+    if (targetToken) {
+      const sameDevice = await ctx.db
+        .query("users")
+        .withIndex("by_expoPushToken", (q) => q.eq("expoPushToken", targetToken))
+        .take(2);
+      isMultiAccountDevice = sameDevice.length > 1;
+    }
+
     return {
       allowed: true as const,
-      senderName: sender.nickname?.trim() || sender.username?.trim() || "Sync 好友",
-      targetToken: target.expoPushToken ?? null,
+      senderName,
+      recipientId: String(target._id),
+      recipientName,
+      isMultiAccountDevice,
+      targetToken,
     };
   },
 });

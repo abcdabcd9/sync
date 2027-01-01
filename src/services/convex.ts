@@ -3,11 +3,18 @@ import * as SecureStore from 'expo-secure-store';
 import { ConvexReactClient } from 'convex/react';
 import type { TokenStorage } from '@convex-dev/auth/react';
 import { api } from '../../convex/_generated/api';
+import { mirrorActiveStorageToken } from './accountSessionVault';
 
-const convexUrl: string | undefined = process.env.EXPO_PUBLIC_CONVEX_URL;
+const rawConvexUrl: string | undefined = process.env.EXPO_PUBLIC_CONVEX_URL;
 
 export const isConvexConfigured: boolean =
-  typeof convexUrl === 'string' && /^https:\/\/.+\.convex\.cloud\/?$/i.test(convexUrl.trim());
+  typeof rawConvexUrl === 'string' && /^https:\/\/.+\.convex\.cloud\/?$/i.test(rawConvexUrl.trim());
+
+export const convexDeploymentUrl: string | null = isConvexConfigured ? rawConvexUrl!.trim() : null;
+
+const storageNamespaceSuffix = convexDeploymentUrl
+  ? convexDeploymentUrl.replace(/[^a-zA-Z0-9]/g, '')
+  : '';
 
 /**
  * 🍎 沿用 P0.2 硬件加密 Keychain 策略（AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY）：
@@ -76,6 +83,7 @@ export const convexSecureStorage: TokenStorage = {
         ? SecureStore.setItemAsync(safeKey, value, KEYCHAIN_OPTIONS)
         : SecureStore.setItemAsync(safeKey, value),
     );
+    mirrorActiveStorageToken(key, value);
   },
   async removeItem(key: string): Promise<void> {
     const safeKey = sanitizeSecureStoreKey(key);
@@ -87,8 +95,28 @@ export const convexSecureStorage: TokenStorage = {
   },
 };
 
-export const convexClient: ConvexReactClient | null = isConvexConfigured
-  ? new ConvexReactClient(convexUrl!.trim(), {
+/**
+ * 读取当前活跃账号在 `convexSecureStorage` 中的原始双令牌（用于首次升级后把已登录账号立即纳入保险箱）
+ */
+export async function readActiveConvexStorageTokens(): Promise<{
+  accessToken: string;
+  refreshToken: string;
+} | null> {
+  if (!storageNamespaceSuffix) return null;
+  const jwtKey = `__convexAuthJWT_${storageNamespaceSuffix}`;
+  const refreshKey = `__convexAuthRefreshToken_${storageNamespaceSuffix}`;
+  const [accessToken, refreshToken] = await Promise.all([
+    convexSecureStorage.getItem(jwtKey),
+    convexSecureStorage.getItem(refreshKey),
+  ]);
+  if (accessToken && refreshToken) {
+    return { accessToken, refreshToken };
+  }
+  return null;
+}
+
+export const convexClient: ConvexReactClient | null = convexDeploymentUrl
+  ? new ConvexReactClient(convexDeploymentUrl, {
       unsavedChangesWarning: false,
     })
   : null;

@@ -1,0 +1,274 @@
+import { AppState } from 'react-native';
+import * as Notifications from 'expo-notifications';
+import { ConvexReactClient } from 'convex/react';
+import { api } from '../../convex/_generated/api';
+import { convexDeploymentUrl } from './convex';
+import {
+  getAccountTokens,
+  refreshVaultAccountTokens,
+} from './accountSessionVault';
+import { formatAgoraPreview } from './agoraChat';
+import { showInAppNotification } from './inAppNotificationBus';
+import { getAppSettingsSnapshot } from '../hooks/useAppSettings';
+import type { MessageSubtype, MessageType } from '../types/chat';
+
+export interface SecondaryAccountDescriptor {
+  id: string;
+  displayName: string;
+}
+
+interface WatcherEntry {
+  userId: string;
+  displayName: string;
+  client: ConvexReactClient;
+  unsub: () => void;
+  disposed: boolean;
+  baselineReady: boolean;
+  seenIds: Set<string>;
+}
+
+const activeWatchers = new Map<string, WatcherEntry>();
+const secondaryUnreadCounts = new Map<string, number>();
+const unreadListeners = new Set<() => void>();
+
+let unreadSnapshot: Record<string, number> = {};
+
+function emitUnreadChange(): void {
+  const next: Record<string, number> = {};
+  for (const [uid, count] of secondaryUnreadCounts.entries()) {
+    if (count > 0) next[uid] = count;
+  }
+  unreadSnapshot = next;
+  for (const fn of unreadListeners) {
+    try {
+      fn();
+    } catch {}
+  }
+}
+
+export function getSecondaryUnreadSnapshot(): Record<string, number> {
+  return unreadSnapshot;
+}
+
+export function subscribeSecondaryUnread(listener: () => void): () => void {
+  unreadListeners.add(listener);
+  return () => {
+    unreadListeners.delete(listener);
+  };
+}
+
+function disposeEntry(userId: string): void {
+  const entry = activeWatchers.get(userId);
+  if (!entry) return;
+  entry.disposed = true;
+  activeWatchers.delete(userId);
+  try {
+    entry.unsub();
+  } catch {}
+  try {
+    void entry.client.close();
+  } catch {}
+}
+
+/**
+ * 切换到指定账号前必须先停止该账号的副号监听，避免新主会话与旧副号客户端抢夺 RefreshToken 轮转
+ */
+export function pauseSecondaryWatcher(userId: string): void {
+  disposeEntry(userId);
+  if (secondaryUnreadCounts.delete(userId)) {
+    emitUnreadChange();
+  }
+}
+
+export function stopAllSecondaryWatchers(): void {
+  for (const uid of Array.from(activeWatchers.keys())) {
+    disposeEntry(uid);
+  }
+  if (secondaryUnreadCounts.size > 0) {
+    secondaryUnreadCounts.clear();
+    emitUnreadChange();
+  }
+}
+
+async function notifySecondaryIncomingMessage(opts: {
+  recipientId: string;
+  recipientName: string;
+  peerId: string;
+  senderName: string;
+  body: string;
+}): Promise<void> {
+  const s = getAppSettingsSnapshot();
+  if (s.notifyMessage === false) return;
+
+  const previewBody = s.messagePreview === false ? '发来一条新消息' : opts.body;
+  const senderLabel = opts.senderName || 'Sync 好友';
+  const recipientLabel = opts.recipientName || '其他账号';
+
+  // ① 软件位于前台：弹出软件内 Liquid Glass 顶部弹窗，并明确标注接收账号
+  if (AppState.currentState === 'active') {
+    showInAppNotification({
+      type: 'chat',
+      title: senderLabel,
+      body: previewBody,
+      targetId: opts.peerId,
+      targetName: senderLabel,
+      recipientId: opts.recipientId,
+      recipientName: recipientLabel,
+    });
+    return;
+  }
+
+  // ② 软件位于后台/锁屏（含国内无谷歌安卓）：弹出系统级通知并标注接收账号
+  try {
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: `${senderLabel} · 发给 ${recipientLabel}`,
+        body: previewBody,
+        sound: s.notifySound !== false,
+        data: {
+          type: 'chat',
+          targetId: opts.peerId,
+          targetName: senderLabel,
+          recipientId: opts.recipientId,
+          recipientName: recipientLabel,
+        },
+      },
+      trigger: null,
+    });
+  } catch {
+    // 无通知权限或模拟环境静默忽略
+  }
+}
+
+async function startWatcherForAccount(acc: SecondaryAccountDescriptor): Promise<void> {
+  if (!convexDeploymentUrl) return;
+  if (activeWatchers.has(acc.id)) {
+    const existing = activeWatchers.get(acc.id)!;
+    existing.displayName = acc.displayName;
+    return;
+  }
+
+  const initialTokens = await getAccountTokens(acc.id);
+  if (!initialTokens) return;
+  // 异步读取期间可能已被其他同步逻辑建立或切换成主号
+  if (activeWatchers.has(acc.id)) return;
+
+  const client = new ConvexReactClient(convexDeploymentUrl, {
+    unsavedChangesWarning: false,
+  });
+
+  const entry: WatcherEntry = {
+    userId: acc.id,
+    displayName: acc.displayName,
+    client,
+    unsub: () => {},
+    disposed: false,
+    baselineReady: false,
+    seenIds: new Set<string>(),
+  };
+  activeWatchers.set(acc.id, entry);
+
+  client.setAuth(async ({ forceRefreshToken }) => {
+    if (entry.disposed) return null;
+    if (!forceRefreshToken) {
+      const cached = await getAccountTokens(acc.id);
+      if (cached?.accessToken) return cached.accessToken;
+    }
+    const refreshed = await refreshVaultAccountTokens(acc.id, client);
+    if (!refreshed?.accessToken) {
+      // 该副账号会话已失效/被踢出，自动停止监听
+      disposeEntry(acc.id);
+      return null;
+    }
+    return refreshed.accessToken;
+  });
+
+  const watch = client.watchQuery(api.chat.listRecentActivity, {});
+  entry.unsub = watch.onUpdate(() => {
+    if (entry.disposed) return;
+    let data: ReturnType<typeof watch.localQueryResult>;
+    try {
+      data = watch.localQueryResult();
+    } catch {
+      return;
+    }
+    if (!data) return;
+
+    const unread = typeof data.unreadCount === 'number' ? data.unreadCount : 0;
+    if (secondaryUnreadCounts.get(acc.id) !== unread) {
+      secondaryUnreadCounts.set(acc.id, unread);
+      emitUnreadChange();
+    }
+
+    if (!entry.baselineReady) {
+      entry.baselineReady = true;
+      for (const m of data.incoming) {
+        entry.seenIds.add(m.id);
+      }
+      return;
+    }
+
+    const freshIncoming = data.incoming.filter(
+      (m) => m.id && !entry.seenIds.has(m.id) && !m.isRecalled && !m.isRead,
+    );
+    for (const m of data.incoming) {
+      if (m.id) entry.seenIds.add(m.id);
+    }
+    if (entry.seenIds.size > 500) {
+      const trimmed = Array.from(entry.seenIds).slice(-300);
+      entry.seenIds = new Set(trimmed);
+    }
+
+    // 仅通知最新一条非免打扰来信，避免短时间连发刷屏
+    const latest = freshIncoming.find((m) => !m.senderMuted);
+    if (!latest) return;
+
+    const body = formatAgoraPreview({
+      id: latest.id,
+      type: latest.type as MessageType,
+      subtype: (latest.subtype ?? null) as MessageSubtype,
+      text: latest.text,
+      isMe: false,
+      timestamp: latest.timestamp,
+    });
+
+    void notifySecondaryIncomingMessage({
+      recipientId: acc.id,
+      recipientName: entry.displayName,
+      peerId: latest.peerId,
+      senderName: latest.senderName || 'Sync 好友',
+      body,
+    });
+  });
+}
+
+/**
+ * 同步本机所有「非当前活跃」的已保存会话账号的实时后台监听：
+ * - 当前活跃主账号始终排除（由主 Convex 客户端 + Agora Chat 处理）；
+ * - 其余本机已登账号各自保持 1 条轻量级实时订阅，收到消息 50ms 内弹出带接收账号标注的提醒。
+ */
+export function syncSecondaryAccountWatchers(
+  activeUserId: string | null,
+  knownAccounts: SecondaryAccountDescriptor[],
+): void {
+  if (!activeUserId) {
+    stopAllSecondaryWatchers();
+    return;
+  }
+
+  // 主账号绝不留在副号监听池中
+  pauseSecondaryWatcher(activeUserId);
+
+  const desired = knownAccounts.filter((a) => a.id && a.id !== activeUserId).slice(0, 4);
+  const desiredIds = new Set(desired.map((a) => a.id));
+
+  for (const existingUid of Array.from(activeWatchers.keys())) {
+    if (!desiredIds.has(existingUid)) {
+      pauseSecondaryWatcher(existingUid);
+    }
+  }
+
+  for (const acc of desired) {
+    void startWatcherForAccount(acc);
+  }
+}

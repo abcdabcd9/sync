@@ -80,7 +80,7 @@ export default function InAppNotificationBanner() {
   const font = useSharedTypography();
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { user } = useAuth()!;
+  const { user, switchAccount } = useAuth()!;
 
   const [current, setCurrent] = useState<InAppNotificationPayload | null>(null);
   const currentRef = useRef<InAppNotificationPayload | null>(null);
@@ -198,28 +198,47 @@ export default function InAppNotificationBanner() {
     haptic.light();
     hideBanner();
 
-    if (item.type === 'chat' && item.targetId) {
-      router.push({
-        pathname: '/chat_room',
-        params: {
-          targetId: item.targetId,
-          targetName: item.targetName || item.title || '',
-        },
-      });
-    } else if (item.type === 'friend_request') {
-      router.push('/chat/contacts');
-    } else if (item.type === 'cinema') {
-      if (item.roomId) {
-        router.push({ pathname: '/cinema', params: { roomId: item.roomId } });
-      } else {
-        router.push('/cinema');
+    const navigateTarget = () => {
+      if (item.type === 'chat' && item.targetId) {
+        router.push({
+          pathname: '/chat_room',
+          params: {
+            targetId: item.targetId,
+            targetName: item.targetName || item.title || '',
+          },
+        });
+      } else if (item.type === 'friend_request') {
+        router.push('/chat/contacts');
+      } else if (item.type === 'cinema') {
+        if (item.roomId) {
+          router.push({ pathname: '/cinema', params: { roomId: item.roomId } });
+        } else {
+          router.push('/cinema');
+        }
+      } else if (item.type === 'health') {
+        router.push('/health');
       }
-    } else if (item.type === 'health') {
-      router.push('/health');
+    };
+
+    // 若该消息属于本机其他已登录账号，点击横幅后自动免密无缝切过去再进入会话
+    if (item.recipientId && user?.id && item.recipientId !== user.id) {
+      void switchAccount(item.recipientId).then((res) => {
+        if (res.ok) {
+          navigateTarget();
+        } else {
+          router.push('/settings/accounts');
+        }
+      });
+      return;
     }
-  }, [hideBanner, router]);
+
+    navigateTarget();
+  }, [hideBanner, router, switchAccount, user]);
 
   if (!user || !current) return null;
+
+  const isOtherAccount = Boolean(current.recipientId && current.recipientId !== user.id);
+  const showRecipientBadge = Boolean(current.recipientName && (isOtherAccount || current.recipientId));
 
   const badgeIcon: keyof typeof Ionicons.glyphMap =
     current.type === 'friend_request'
@@ -275,9 +294,35 @@ export default function InAppNotificationBanner() {
                 >
                   {current.title || '新消息'}
                 </Text>
-                <Text style={[styles.timeTag, font('400'), { color: palette.mutedText }]}>
-                  刚刚
-                </Text>
+                {showRecipientBadge ? (
+                  <View
+                    style={[
+                      styles.recipientPill,
+                      {
+                        backgroundColor: isOtherAccount
+                          ? palette.accentSoft
+                          : isDark
+                            ? 'rgba(255,255,255,0.08)'
+                            : 'rgba(60,60,67,0.08)',
+                      },
+                    ]}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.recipientText,
+                        font('600'),
+                        { color: isOtherAccount ? palette.accent : palette.secondaryText },
+                      ]}
+                    >
+                      发给 {current.recipientName}
+                    </Text>
+                  </View>
+                ) : (
+                  <Text style={[styles.timeTag, font('400'), { color: palette.mutedText }]}>
+                    刚刚
+                  </Text>
+                )}
               </View>
               <Text
                 numberOfLines={2}
@@ -342,6 +387,16 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   timeTag: {
+    fontSize: 11,
+    lineHeight: 15,
+  },
+  recipientPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 10,
+    maxWidth: 148,
+  },
+  recipientText: {
     fontSize: 11,
     lineHeight: 15,
   },

@@ -3,6 +3,7 @@ import React, {
   createContext,
   useContext,
   useState,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useCallback,
@@ -16,7 +17,16 @@ import {
   useSignUpWithUsernamePassword,
 } from '@convex-dev/auth/methods/username-password/react';
 import { api } from '../../convex/_generated/api';
-import { convexClient } from '../services/convex';
+import { convexClient, readActiveConvexStorageTokens } from '../services/convex';
+import {
+  getAccountTokens,
+  refreshVaultAccountTokens,
+  removeAccountTokens,
+  saveAccountTokens,
+  setActiveVaultUserId,
+} from '../services/accountSessionVault';
+import { pauseSecondaryWatcher } from '../services/multiAccountWatcher';
+import { rememberAccountGlobal } from './useAccountSwitcher';
 import { ensureAgoraChatConnected, logoutAgoraChat } from '../services/agoraChat';
 import { leaveAgoraRtcCall } from '../services/agoraRtc';
 import { setSignedUrlOwner } from './chat/useSignedMediaUrl';
@@ -75,7 +85,7 @@ function mapConvexUserError(code: string, minimumLength?: number): AuthErrorLike
 export function AuthProvider({ children }: AuthProviderProps) {
   const { isLoading: convexAuthLoading, isAuthenticated } = useConvexAuth();
   const authToken = useAuthToken();
-  const { signOut: convexSignOut } = useAuthActions();
+  const { setSession: convexSetSession, signOut: convexSignOut } = useAuthActions();
   const { signIn: convexSignIn } = useSignInWithUsernamePassword(api.auth);
   const { signUp: convexSignUp } = useSignUpWithUsernamePassword(api.auth);
   const updateProfile = useMutation(api.users.updateProfile);
@@ -90,6 +100,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const authEpochRef = useRef(0);
   const ownerIdRef = useRef<string | null>(null);
   const signOutInFlightRef = useRef(false);
+  const switchInFlightRef = useRef(false);
 
   const bumpAuthEpoch = useCallback(() => {
     authEpochRef.current += 1;
@@ -131,6 +142,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     const nextOwnerId = user?.id ?? null;
     if (nextOwnerId !== ownerIdRef.current) {
       ownerIdRef.current = nextOwnerId;
+      setActiveVaultUserId(nextOwnerId);
       bumpAuthEpoch();
       setSignedUrlOwner(nextOwnerId);
       setProfileCacheOwner(nextOwnerId);
@@ -138,6 +150,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       setHealthV2Owner(nextOwnerId);
       setOutboxOwner(nextOwnerId);
       if (nextOwnerId) {
+        pauseSecondaryWatcher(nextOwnerId);
         void ensureAgoraChatConnected(nextOwnerId);
       } else {
         void leaveAgoraRtcCall();
@@ -145,6 +158,24 @@ export function AuthProvider({ children }: AuthProviderProps) {
       }
     }
   }, [user?.id, isAuthLoading, bumpAuthEpoch]);
+
+  // 自动将当前登录账号的会话双令牌镜像到硬件加密保险箱，并保持本地账号档案（昵称/Sync ID/头像）实时新鲜
+  useEffect(() => {
+    if (!user?.id || !me) return;
+    setActiveVaultUserId(user.id);
+    void readActiveConvexStorageTokens().then((tokens) => {
+      if (tokens && ownerIdRef.current === user.id) {
+        void saveAccountTokens(user.id, tokens);
+      }
+    });
+    void rememberAccountGlobal({
+      id: user.id,
+      email: user.email ?? undefined,
+      nickname: me.nickname,
+      syncId: me.syncId,
+      avatarUrl: me.avatarUrl ?? null,
+    });
+  }, [user?.id, user?.email, me]);
 
   const retrySession = useCallback(async () => {
     setAuthError(null);
@@ -163,12 +194,14 @@ export function AuthProvider({ children }: AuthProviderProps) {
     }
   }, []);
 
-  const waitForAuthenticatedMe = useCallback(async () => {
+  const waitForAuthenticatedMe = useCallback(async (expectedUserId?: string) => {
     if (!convexClient) return null;
-    for (let attempt = 0; attempt < 15; attempt += 1) {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
       try {
         const fetched = await convexClient.query(api.users.getMe, {});
-        if (fetched?.id) return fetched;
+        if (fetched?.id && (!expectedUserId || fetched.id === expectedUserId)) {
+          return fetched;
+        }
       } catch {
         // 新签发的 JWT 同步到 WebSocket 可能需要 50~300ms
       }
@@ -181,8 +214,24 @@ export function AuthProvider({ children }: AuthProviderProps) {
     async (email: string, password: string): Promise<AuthCredentialsResult> => {
       const normalized = email.trim().toLowerCase();
       try {
+        // 若当前已有登录账号（例如从「添加账号」进入），先安全快照旧账号会话并刷出待同步队列，绝不吊销旧账号会话
+        const prevUid = ownerIdRef.current;
+        if (prevUid) {
+          const prevTokens = await readActiveConvexStorageTokens();
+          if (prevTokens) {
+            await saveAccountTokens(prevUid, prevTokens).catch(() => {});
+          }
+          await flushOutboxNow(prevUid).catch(() => {});
+          await flushHealthV2ForSignOut(prevUid).catch(() => {});
+          await leaveAgoraRtcCall().catch(() => {});
+          await logoutAgoraChat().catch(() => {});
+          // 暂停自动镜像直到新账号 uid 确定，避免新 token 错写到旧账号保险箱槽位
+          setActiveVaultUserId(null);
+        }
+
         const res = await convexSignIn({ username: normalized, password });
         if (res.status === 'error') {
+          if (prevUid) setActiveVaultUserId(prevUid);
           const errObj = res.userError as { error?: string; minimumLength?: number } | undefined;
           const code = errObj?.error ?? 'INVALID_CREDENTIALS';
           return {
@@ -192,27 +241,54 @@ export function AuthProvider({ children }: AuthProviderProps) {
         }
         const rawTokens = res.tokens as unknown as {
           accessToken?: string;
+          refreshToken?: string;
           userId?: string;
         } | undefined;
-        const fetchedMe = await waitForAuthenticatedMe();
-        const uid = fetchedMe?.id ?? rawTokens?.userId ?? '';
+        const targetUidHint = rawTokens?.userId;
+        if (targetUidHint) {
+          pauseSecondaryWatcher(targetUidHint);
+          setActiveVaultUserId(targetUidHint);
+          if (rawTokens?.accessToken && rawTokens?.refreshToken) {
+            await saveAccountTokens(targetUidHint, {
+              accessToken: rawTokens.accessToken,
+              refreshToken: rawTokens.refreshToken,
+            }).catch(() => {});
+          }
+        }
+        const fetchedMe = await waitForAuthenticatedMe(targetUidHint);
+        const uid = fetchedMe?.id ?? targetUidHint ?? '';
         if (!uid) {
           return {
             data: { user: null, session: null },
             error: { code: 'AUTH_NO_USER', message: '服务器未返回有效用户信息，请重试' },
           };
         }
+        setActiveVaultUserId(uid);
+        if (rawTokens?.accessToken && rawTokens?.refreshToken) {
+          await saveAccountTokens(uid, {
+            accessToken: rawTokens.accessToken,
+            refreshToken: rawTokens.refreshToken,
+          }).catch(() => {});
+        }
+        await rememberAccountGlobal({
+          id: uid,
+          email: fetchedMe?.email ?? normalized,
+          nickname: fetchedMe?.nickname ?? '',
+          syncId: fetchedMe?.syncId ?? '',
+          avatarUrl: fetchedMe?.avatarUrl ?? null,
+        });
         const nextUser: AuthUser = {
           id: uid,
           email: fetchedMe?.email ?? normalized,
           user_metadata: {
             nickname: fetchedMe?.nickname ?? '',
             sync_id: fetchedMe?.syncId ?? '',
+            avatar_url: fetchedMe?.avatarUrl ?? null,
           },
         };
         const nextSession: AuthSession = {
           access_token: rawTokens?.accessToken ?? 'convex-session',
-          refresh_token: 'convex-managed',
+          refresh_token: rawTokens?.refreshToken ?? 'convex-managed',
           token_type: 'bearer',
           user: nextUser,
         };
@@ -243,8 +319,22 @@ export function AuthProvider({ children }: AuthProviderProps) {
     async (email: string, password: string): Promise<AuthCredentialsResult> => {
       const normalized = email.trim().toLowerCase();
       try {
+        const prevUid = ownerIdRef.current;
+        if (prevUid) {
+          const prevTokens = await readActiveConvexStorageTokens();
+          if (prevTokens) {
+            await saveAccountTokens(prevUid, prevTokens).catch(() => {});
+          }
+          await flushOutboxNow(prevUid).catch(() => {});
+          await flushHealthV2ForSignOut(prevUid).catch(() => {});
+          await leaveAgoraRtcCall().catch(() => {});
+          await logoutAgoraChat().catch(() => {});
+          setActiveVaultUserId(null);
+        }
+
         const res = await convexSignUp({ username: normalized, password });
         if (res.status === 'error') {
+          if (prevUid) setActiveVaultUserId(prevUid);
           const errObj = res.userError as { error?: string; minimumLength?: number } | undefined;
           const code = errObj?.error ?? 'SIGNUP_FAILED';
           return {
@@ -254,23 +344,48 @@ export function AuthProvider({ children }: AuthProviderProps) {
         }
         const rawTokens = res.tokens as unknown as {
           accessToken?: string;
+          refreshToken?: string;
           userId?: string;
         } | undefined;
+        const targetUidHint = rawTokens?.userId;
+        if (targetUidHint) {
+          setActiveVaultUserId(targetUidHint);
+          if (rawTokens?.accessToken && rawTokens?.refreshToken) {
+            await saveAccountTokens(targetUidHint, {
+              accessToken: rawTokens.accessToken,
+              refreshToken: rawTokens.refreshToken,
+            }).catch(() => {});
+          }
+        }
         // 先等待新会话 JWT 在 Convex WebSocket 侧生效，再写入 email 与默认昵称，避免 UNAUTHORIZED 竞态
-        const fetchedMe = await waitForAuthenticatedMe();
+        const fetchedMe = await waitForAuthenticatedMe(targetUidHint);
         const defaultNick = normalized.split('@')[0]?.slice(0, 20) || 'Sync 用户';
         if (fetchedMe?.id) {
           await updateProfile({ email: normalized, username: normalized, nickname: defaultNick }).catch(
             () => {},
           );
         }
-        const uid = fetchedMe?.id ?? rawTokens?.userId ?? '';
+        const uid = fetchedMe?.id ?? targetUidHint ?? '';
         if (!uid) {
           return {
             data: { user: null, session: null },
             error: { code: 'AUTH_NO_USER', message: '注册已完成但会话同步超时，请直接登录' },
           };
         }
+        setActiveVaultUserId(uid);
+        if (rawTokens?.accessToken && rawTokens?.refreshToken) {
+          await saveAccountTokens(uid, {
+            accessToken: rawTokens.accessToken,
+            refreshToken: rawTokens.refreshToken,
+          }).catch(() => {});
+        }
+        await rememberAccountGlobal({
+          id: uid,
+          email: normalized,
+          nickname: defaultNick,
+          syncId: fetchedMe?.syncId ?? '',
+          avatarUrl: fetchedMe?.avatarUrl ?? null,
+        });
         const nextUser: AuthUser = {
           id: uid,
           email: normalized,
@@ -281,7 +396,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         };
         const nextSession: AuthSession = {
           access_token: rawTokens?.accessToken ?? 'convex-session',
-          refresh_token: 'convex-managed',
+          refresh_token: rawTokens?.refreshToken ?? 'convex-managed',
           token_type: 'bearer',
           user: nextUser,
         };
@@ -299,6 +414,102 @@ export function AuthProvider({ children }: AuthProviderProps) {
     [convexSignUp, waitForAuthenticatedMe, updateProfile],
   );
 
+  /**
+   * 抖音式一键免密无缝切号：
+   * - 不吊销旧账号会话、不清空旧账号推送令牌（旧账号切到后台仍可实时接收带账号标注的消息提醒）；
+   * - 从硬件加密保险箱读取目标账号会话令牌并安全刷新，直接调用 `setSession` 切换 Convex 身份。
+   */
+  const switchAccount = useCallback(
+    async (targetUserId: string): Promise<{ ok: boolean; error?: AuthErrorLike }> => {
+      if (!targetUserId) {
+        return { ok: false, error: { code: 'INVALID_TARGET', message: '目标账号无效' } };
+      }
+      if (targetUserId === ownerIdRef.current) {
+        return { ok: true };
+      }
+      if (switchInFlightRef.current || signOutInFlightRef.current) {
+        return { ok: false, error: { code: 'SWITCH_IN_PROGRESS', message: '正在切换账号，请稍候' } };
+      }
+      if (!convexClient) {
+        return { ok: false, error: { code: 'NO_CLIENT', message: '服务尚未初始化' } };
+      }
+
+      switchInFlightRef.current = true;
+      setIsIdentityTransitioning(true);
+      const prevUid = ownerIdRef.current;
+
+      try {
+        // 1. 先停掉目标账号的副号后台监听，彻底杜绝 RefreshToken 并发轮转竞争
+        pauseSecondaryWatcher(targetUserId);
+
+        // 2. 先校验目标账号保险箱里存在有效会话，再动当前账号
+        const vaulted = await getAccountTokens(targetUserId);
+        if (!vaulted?.refreshToken) {
+          return {
+            ok: false,
+            error: { code: 'SESSION_EXPIRED', message: '该账号尚未保存免密会话，请先登录一次' },
+          };
+        }
+
+        // 3. 刷新目标账号会话以获取最新 JWT（同时落盘轮转后的 RefreshToken）
+        const fresh = await refreshVaultAccountTokens(targetUserId, convexClient);
+        if (!fresh?.accessToken || !fresh?.refreshToken) {
+          return {
+            ok: false,
+            error: { code: 'SESSION_EXPIRED', message: '该账号登录状态已过期，请重新输入密码验证' },
+          };
+        }
+
+        // 4. 安全保存当前账号双令牌并刷出待同步队列，断开当前账号音视频/Agora（不吊销会话、不清除推送令牌）
+        if (prevUid) {
+          const prevTokens = await readActiveConvexStorageTokens();
+          if (prevTokens) {
+            await saveAccountTokens(prevUid, prevTokens).catch(() => {});
+          }
+          await flushOutboxNow(prevUid).catch(() => {});
+          await flushHealthV2ForSignOut(prevUid).catch(() => {});
+        }
+        await leaveAgoraRtcCall().catch(() => {});
+        await logoutAgoraChat().catch(() => {});
+
+        // 5. 原子切换 Convex 会话至目标账号
+        setActiveVaultUserId(targetUserId);
+        await convexSetSession({
+          accessToken: fresh.accessToken,
+          refreshToken: fresh.refreshToken,
+          refreshTokenExpiresAt:
+            fresh.refreshTokenExpiresAt ?? Date.now() + 30 * 24 * 60 * 60 * 1000,
+          userId: targetUserId,
+        });
+
+        const confirmedMe = await waitForAuthenticatedMe(targetUserId);
+        if (confirmedMe?.id) {
+          await rememberAccountGlobal({
+            id: confirmedMe.id,
+            email: confirmedMe.email ?? undefined,
+            nickname: confirmedMe.nickname,
+            syncId: confirmedMe.syncId,
+            avatarUrl: confirmedMe.avatarUrl ?? null,
+          });
+        }
+        return { ok: true };
+      } catch (e) {
+        if (prevUid) setActiveVaultUserId(prevUid);
+        return {
+          ok: false,
+          error: {
+            code: String(readErrField(e, 'code') ?? 'SWITCH_FAILED'),
+            message: String(readErrField(e, 'message') ?? '切换账号失败，请稍后重试'),
+          },
+        };
+      } finally {
+        switchInFlightRef.current = false;
+        setIsIdentityTransitioning(false);
+      }
+    },
+    [convexSetSession, waitForAuthenticatedMe],
+  );
+
   const signOut = useCallback(async (): Promise<SignOutResult> => {
     if (signOutInFlightRef.current) {
       return { error: { code: 'AUTH_SIGN_OUT_IN_PROGRESS', message: '登出正在进行中' } };
@@ -306,16 +517,21 @@ export function AuthProvider({ children }: AuthProviderProps) {
     signOutInFlightRef.current = true;
     setIsIdentityTransitioning(true);
     setSignOutError(null);
+    const exitingUid = ownerIdRef.current;
     try {
       // 退出登录前先刷完当前账号待同步离线队列与健康 V2 数据，再挂断音视频、断开 Agora Chat 并抹除设备推送令牌
-      if (ownerIdRef.current) {
-        await flushOutboxNow(ownerIdRef.current).catch(() => {});
-        await flushHealthV2ForSignOut(ownerIdRef.current).catch(() => {});
+      if (exitingUid) {
+        await flushOutboxNow(exitingUid).catch(() => {});
+        await flushHealthV2ForSignOut(exitingUid).catch(() => {});
       }
       await leaveAgoraRtcCall().catch(() => {});
       await logoutAgoraChat().catch(() => {});
-      if (convexClient && ownerIdRef.current) {
+      if (convexClient && exitingUid) {
         await convexClient.mutation(api.users.savePushToken, { expoPushToken: null }).catch(() => {});
+      }
+      setActiveVaultUserId(null);
+      if (exitingUid) {
+        await removeAccountTokens(exitingUid).catch(() => {});
       }
       await convexSignOut();
       bumpAuthEpoch();
@@ -356,6 +572,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       signIn,
       signUp,
       signOut,
+      switchAccount,
     }),
     [
       user,
@@ -369,6 +586,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       signIn,
       signUp,
       signOut,
+      switchAccount,
     ],
   );
 

@@ -6,6 +6,10 @@ export interface InAppNotificationPayload {
   targetId?: string;
   targetName?: string;
   roomId?: string;
+  /** 接收该消息的本机账号 ID（多账号场景下用于标注与点击自动切号） */
+  recipientId?: string;
+  /** 接收该消息的本机账号显示名（用于弹窗显式标注） */
+  recipientName?: string;
   createdAt: number;
 }
 
@@ -23,7 +27,7 @@ function isDuplicate(input: InAppNotificationInput): boolean {
   for (const [k, ts] of recentDedup.entries()) {
     if (now - ts > DEDUP_WINDOW_MS) recentDedup.delete(k);
   }
-  const key = `${input.type}:${input.targetId ?? ''}:${input.roomId ?? ''}:${input.body.trim()}`;
+  const key = `${input.type}:${input.recipientId ?? ''}:${input.targetId ?? ''}:${input.roomId ?? ''}:${input.body.trim()}`;
   const prev = recentDedup.get(key);
   if (prev !== undefined && now - prev <= DEDUP_WINDOW_MS) {
     return true;

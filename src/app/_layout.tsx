@@ -28,6 +28,12 @@ import { retryHealthV2PendingSync } from '../hooks/health/useHealthV2Store';
 import { triggerSignedUrlRetry } from '../hooks/chat/useSignedMediaUrl';
 import ChatCallOverlay from '../components/chat/ChatCallOverlay';
 import InAppNotificationBanner from '../components/ui/InAppNotificationBanner';
+import { useAccountSwitcher } from '../hooks/useAccountSwitcher';
+import { subscribeAccountVault } from '../services/accountSessionVault';
+import {
+  stopAllSecondaryWatchers,
+  syncSecondaryAccountWatchers,
+} from '../services/multiAccountWatcher';
 
 // 🔒 安全审计 #10：无需登录即可访问的公开路由白名单
 const PUBLIC_ROUTES = new Set<string | undefined>(['auth']);
@@ -163,8 +169,48 @@ function RootNavigation() {
       <InAppNotificationBanner />
       <GlobalIncomingCallOverlay />
       <OfflineSyncBridge />
+      <MultiAccountBridge />
     </View>
   );
+}
+
+/**
+ * 全局多账号后台监听桥：
+ * 当前活跃的是账号 1 时，为本机其他已保存免密会话的账号维持轻量级实时订阅，
+ * 收到消息时立即触发带「发给 <账号名>」标注的软件内横幅（前台）或系统通知（后台）。
+ */
+function MultiAccountBridge() {
+  const { user } = useAuth()!;
+  const { accounts } = useAccountSwitcher();
+  const [vaultTick, setVaultTick] = React.useState(0);
+
+  useEffect(() => {
+    return subscribeAccountVault(() => {
+      setVaultTick((t) => t + 1);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!user?.id) {
+      stopAllSecondaryWatchers();
+      return;
+    }
+    syncSecondaryAccountWatchers(
+      user.id,
+      accounts.map((a) => ({
+        id: a.id,
+        displayName: a.nickname || a.syncId || a.emailMasked || '其他账号',
+      })),
+    );
+  }, [user?.id, accounts, vaultTick]);
+
+  useEffect(() => {
+    return () => {
+      stopAllSecondaryWatchers();
+    };
+  }, []);
+
+  return null;
 }
 
 /**

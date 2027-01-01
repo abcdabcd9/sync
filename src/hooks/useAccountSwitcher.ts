@@ -30,13 +30,14 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 const STORAGE_KEY = '@app_known_accounts';
 const MAX_ACCOUNTS = 5;
 
-/** 本机账号档案（仅公开展示字段，绝不含明文邮箱 / token） */
+/** 本机账号档案（仅公开展示字段，绝不含明文邮箱 / token / 密码） */
 export interface KnownAccount {
   id: string;
   emailMasked: string;
   emailHash: string;
   nickname: string;
   syncId: string;
+  avatarUrl?: string | null;
   avatarColor: string;
   lastUsedAt: number;
 }
@@ -47,6 +48,7 @@ export interface RememberAccountProfile {
   email?: string;
   nickname?: string;
   syncId?: string;
+  avatarUrl?: string | null;
 }
 
 export interface AccountSwitcherApi {
@@ -123,6 +125,7 @@ function normalize(list: unknown): KnownAccount[] {
         emailHash,
         nickname: typeof item.nickname === 'string' ? item.nickname : '',
         syncId: typeof item.syncId === 'string' ? item.syncId : '',
+        avatarUrl: typeof item.avatarUrl === 'string' && item.avatarUrl ? item.avatarUrl : null,
         avatarColor: typeof item.avatarColor === 'string' ? item.avatarColor : pickAvatarColor(item.id as string),
         lastUsedAt: typeof item.lastUsedAt === 'number' ? item.lastUsedAt : 0,
       };
@@ -134,66 +137,104 @@ function normalize(list: unknown): KnownAccount[] {
     .slice(0, MAX_ACCOUNTS);
 }
 
-async function readAll(): Promise<KnownAccount[]> {
+const accountListListeners = new Set<(list: KnownAccount[]) => void>();
+let memoryAccountsCache: KnownAccount[] | null = null;
+
+function notifyAccountListeners(list: KnownAccount[]): void {
+  memoryAccountsCache = list;
+  for (const fn of accountListListeners) {
+    try {
+      fn(list);
+    } catch {}
+  }
+}
+
+export function subscribeKnownAccounts(listener: (list: KnownAccount[]) => void): () => void {
+  accountListListeners.add(listener);
+  return () => {
+    accountListListeners.delete(listener);
+  };
+}
+
+export async function readKnownAccounts(): Promise<KnownAccount[]> {
+  if (memoryAccountsCache) return memoryAccountsCache;
   try {
     const raw = await AsyncStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    return normalize(JSON.parse(raw));
+    const parsed = raw ? normalize(JSON.parse(raw)) : [];
+    memoryAccountsCache = parsed;
+    return parsed;
   } catch (e) {
     console.warn('⚠️ 读取本地账号档案失败:', (e as { message?: string } | null | undefined)?.message ?? e);
     return [];
   }
 }
 
+async function readAll(): Promise<KnownAccount[]> {
+  return await readKnownAccounts();
+}
+
 async function writeAll(list: KnownAccount[]): Promise<void> {
+  const normalized = normalize(list);
+  notifyAccountListeners(normalized);
   try {
-    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(normalize(list)));
+    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
   } catch (e) {
     console.warn('⚠️ 保存本地账号档案失败:', (e as { message?: string } | null | undefined)?.message ?? e);
   }
 }
 
-export function useAccountSwitcher(): AccountSwitcherApi {
-  const [accounts, setAccounts] = useState<KnownAccount[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+export async function rememberAccountGlobal(profile: RememberAccountProfile): Promise<void> {
+  if (!profile?.id) return;
+  const list = await readAll();
+  const existing = list.find((item) => item.id === profile.id);
+  const incomingEmail = typeof profile.email === 'string' ? profile.email : '';
+  const merged: KnownAccount = {
+    id: profile.id,
+    emailMasked: incomingEmail ? maskEmail(incomingEmail) : existing?.emailMasked ?? '',
+    emailHash: incomingEmail ? hashEmail(incomingEmail) : existing?.emailHash ?? '',
+    nickname: profile.nickname || existing?.nickname || '',
+    syncId: profile.syncId || existing?.syncId || '',
+    avatarUrl: profile.avatarUrl !== undefined ? profile.avatarUrl : (existing?.avatarUrl ?? null),
+    avatarColor: existing?.avatarColor ?? pickAvatarColor(profile.id),
+    lastUsedAt: Date.now(),
+  };
+  const next = [merged, ...list.filter((item) => item.id !== profile.id)];
+  await writeAll(next);
+}
 
-  // 挂载后异步读取一次；不在 effect 内同步 setState
+export function useAccountSwitcher(): AccountSwitcherApi {
+  const [accounts, setAccounts] = useState<KnownAccount[]>(() => memoryAccountsCache ?? []);
+  const [isLoading, setIsLoading] = useState(() => memoryAccountsCache === null);
+
+  // 挂载后异步读取一次并订阅跨页面变更
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      const list = await readAll();
-      if (cancelled) return;
-      setAccounts(list);
-      setIsLoading(false);
-    })();
-    return () => { cancelled = true; };
+    const unsub = subscribeKnownAccounts((next) => {
+      if (!cancelled) {
+        setAccounts(next);
+        setIsLoading(false);
+      }
+    });
+    if (memoryAccountsCache === null) {
+      void readAll().then((list) => {
+        if (cancelled) return;
+        setAccounts(list);
+        setIsLoading(false);
+      });
+    }
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, []);
 
   /**
    * 记录 / 更新一个账号档案（登录成功后调用）
    *
    * 🔒 L-4：入参 email 仅用于「即时计算掩码与指纹」，**绝不原样落盘**。
-   *    调用方（auth.js）从当前 session 动态取 email 传入即可。
    */
   const rememberAccount = useCallback(async (profile: RememberAccountProfile): Promise<void> => {
-    if (!profile?.id) return;
-    const list = await readAll();
-    const existing = list.find((item) => item.id === profile.id);
-    // 本次传入的 email 优先；未传则沿用已有档案的脱敏结果
-    const incomingEmail = typeof profile.email === 'string' ? profile.email : '';
-    const merged: KnownAccount = {
-      id: profile.id,
-      emailMasked: incomingEmail ? maskEmail(incomingEmail) : existing?.emailMasked ?? '',
-      emailHash: incomingEmail ? hashEmail(incomingEmail) : existing?.emailHash ?? '',
-      nickname: profile.nickname ?? existing?.nickname ?? '',
-      syncId: profile.syncId ?? existing?.syncId ?? '',
-      avatarColor: existing?.avatarColor ?? pickAvatarColor(profile.id),
-      lastUsedAt: Date.now(),
-    };
-    const next = [merged, ...list.filter((item) => item.id !== profile.id)];
-    const normalized = normalize(next);
-    setAccounts(normalized);
-    await writeAll(normalized);
+    await rememberAccountGlobal(profile);
   }, []);
 
   /**
@@ -202,14 +243,12 @@ export function useAccountSwitcher(): AccountSwitcherApi {
   const forgetAccount = useCallback(async (id: string): Promise<void> => {
     if (!id) return;
     const list = await readAll();
-    const normalized = normalize(list.filter((item) => item.id !== id));
-    setAccounts(normalized);
-    await writeAll(normalized);
+    await writeAll(list.filter((item) => item.id !== id));
   }, []);
 
   /** 清空全部本机档案 */
   const clearAccounts = useCallback(async (): Promise<void> => {
-    setAccounts([]);
+    notifyAccountListeners([]);
     try {
       await AsyncStorage.removeItem(STORAGE_KEY);
     } catch (e) {

@@ -28,7 +28,8 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_syncId", ["syncId"])
-    .index("by_username", ["username"]),
+    .index("by_username", ["username"])
+    .index("by_expoPushToken", ["expoPushToken"]),
 
   // 2. 双向规范化好友关系（始终 userLow < userHigh，防重复行）
   friendships: defineTable({
