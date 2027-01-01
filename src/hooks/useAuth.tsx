@@ -43,16 +43,19 @@ function readErrField(e: unknown, key: 'code' | 'message'): unknown {
   return (e as { code?: unknown; message?: unknown } | null | undefined)?.[key];
 }
 
-function mapConvexUserError(code: string): AuthErrorLike {
+function mapConvexUserError(code: string, minimumLength?: number): AuthErrorLike {
   switch (code) {
     case 'INVALID_CREDENTIALS':
     case 'USER_NOT_FOUND':
       return { code: 'invalid_credentials', message: '登录失败，请检查账号密码' };
     case 'USERNAME_TAKEN':
       return { code: 'user_already_exists', message: '该邮箱已被注册，请直接登录' };
-    case 'PASSWORD_TOO_SHORT':
+    case 'PASSWORD_TOO_SHORT': {
+      const minLen = typeof minimumLength === 'number' && minimumLength > 0 ? minimumLength : 10;
+      return { code: 'weak_password', message: `密码至少需要 ${minLen} 位字符` };
+    }
     case 'PASSWORD_TOO_COMMON':
-      return { code: 'weak_password', message: '密码强度不足，请设置至少 8 位包含字母与数字的密码' };
+      return { code: 'weak_password', message: '该密码过于常见，请更换更复杂的密码' };
     case 'PASSWORD_TOO_LONG':
       return { code: 'weak_password', message: '密码过长，请缩短后重试' };
     case 'PASSWORD_HAS_SURROUNDING_WHITESPACE':
@@ -180,10 +183,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
       try {
         const res = await convexSignIn({ username: normalized, password });
         if (res.status === 'error') {
-          const code = res.userError?.error ?? 'INVALID_CREDENTIALS';
+          const errObj = res.userError as { error?: string; minimumLength?: number } | undefined;
+          const code = errObj?.error ?? 'INVALID_CREDENTIALS';
           return {
             data: { user: null, session: null },
-            error: mapConvexUserError(code),
+            error: mapConvexUserError(code, errObj?.minimumLength),
           };
         }
         const rawTokens = res.tokens as unknown as {
@@ -241,10 +245,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
       try {
         const res = await convexSignUp({ username: normalized, password });
         if (res.status === 'error') {
-          const code = res.userError?.error ?? 'SIGNUP_FAILED';
+          const errObj = res.userError as { error?: string; minimumLength?: number } | undefined;
+          const code = errObj?.error ?? 'SIGNUP_FAILED';
           return {
             data: { user: null, session: null },
-            error: mapConvexUserError(code),
+            error: mapConvexUserError(code, errObj?.minimumLength),
           };
         }
         const rawTokens = res.tokens as unknown as {
