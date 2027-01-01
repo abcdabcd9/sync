@@ -134,6 +134,28 @@ export default function ChatContextMenu({
     });
   };
 
+  const handleCloseImmediate = (afterDismiss?: () => void) => {
+    scaleAnim.stopAnimation();
+    opacityAnim.stopAnimation();
+    setRenderedMsg(null);
+    if (isFloatingHiddenRef.current) {
+      isFloatingHiddenRef.current = false;
+      DeviceEventEmitter.emit('hideFloatingPlayer', false);
+    }
+    onClose();
+    if (afterDismiss) {
+      if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current);
+      if (Platform.OS === 'ios') {
+        dismissTimerRef.current = setTimeout(() => {
+          dismissTimerRef.current = null;
+          afterDismiss();
+        }, 32);
+      } else {
+        afterDismiss();
+      }
+    }
+  };
+
   const target = actionMessage ?? renderedMsg;
   if (!target) return null;
 
@@ -268,7 +290,7 @@ export default function ChatContextMenu({
                 ]}
                 onPress={() => {
                   const snap = target;
-                  handleClose(() => onQuote?.(snap));
+                  handleCloseImmediate(() => onQuote?.(snap));
                 }}
                 accessibilityRole="button"
                 accessibilityLabel="引用"

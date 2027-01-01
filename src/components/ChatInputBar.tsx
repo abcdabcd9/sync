@@ -5,7 +5,7 @@ import type { ThemeColors } from '../types/settings';
 import type { ChatReplyQuote } from '../types/chat';
 import React, { useState, useRef, useEffect, useCallback, forwardRef, useImperativeHandle } from 'react';
 import {
-  View, Text, TextInput, TouchableOpacity, Animated, Keyboard, Platform,
+  View, Text, TextInput, TouchableOpacity, Animated, Easing, Keyboard, Platform,
   StyleSheet, ScrollView, AppState, Pressable, PanResponder,
   Alert, useWindowDimensions, type GestureResponderEvent, type PanResponderGestureState,
 } from 'react-native';
@@ -261,6 +261,7 @@ interface ChatInputBarProps {
   sessionKey?: string;
   palette: ThemeColors;
   isChatLoaded: boolean;
+  enterToSend?: boolean;
   replyTarget?: ChatReplyQuote | null;
   onCancelReply?: () => void;
   onSendText: (text: string) => void;
@@ -292,6 +293,7 @@ type GestureZone = { left: number; right: number; bottom: number };
 const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   sessionKey,
   isChatLoaded,
+  enterToSend = false,
   replyTarget,
   onCancelReply,
   onSendText,
@@ -422,13 +424,26 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   const inputRowHeightRef = useRef(44);
   const replyBarHeightRef = useRef(0);
   const bottomOffsetRef = useRef(restingPadding);
+  const insetRafRef = useRef<number | null>(null);
+  const lastReportedInsetRef = useRef(-1);
 
   const reportBottomInset = useCallback(
     (nextBottomOffset?: number) => {
       if (typeof nextBottomOffset === 'number') {
         bottomOffsetRef.current = nextBottomOffset;
       }
-      onBottomInsetChange?.(inputRowHeightRef.current + replyBarHeightRef.current + bottomOffsetRef.current + 18);
+      if (!onBottomInsetChange) return;
+      if (insetRafRef.current !== null) return;
+      // 合并同一帧内的 replyBar onLayout + keyboardShow，避免连续触发两次整表重排卡顿
+      insetRafRef.current = requestAnimationFrame(() => {
+        insetRafRef.current = null;
+        const nextTotal =
+          inputRowHeightRef.current + replyBarHeightRef.current + bottomOffsetRef.current + 18;
+        if (nextTotal !== lastReportedInsetRef.current) {
+          lastReportedInsetRef.current = nextTotal;
+          onBottomInsetChange(nextTotal);
+        }
+      });
     },
     [onBottomInsetChange],
   );
@@ -497,20 +512,43 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   }, [bottomPaddingAnim, restingPadding, onPanelVisibilityChange, reportBottomInset]);
 
   const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const focusRafRef = useRef<number | null>(null);
+  const inputModeRef = useRef<'text' | 'voice'>(inputMode);
+  useEffect(() => {
+    inputModeRef.current = inputMode;
+  }, [inputMode]);
 
   useImperativeHandle(ref, () => ({
     closePanels: () => {
       if (activePanelRef.current !== 'none') closeAll();
     },
     focusInput: () => {
-      setInputMode('text');
-      activePanelRef.current = 'none';
-      setActivePanel('none');
-      if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
-      focusTimerRef.current = setTimeout(() => {
+      const needsModeSwitch = inputModeRef.current !== 'text';
+      if (needsModeSwitch) setInputMode('text');
+      if (activePanelRef.current !== 'none') {
+        activePanelRef.current = 'none';
+        setActivePanel('none');
+      }
+      if (focusTimerRef.current) {
+        clearTimeout(focusTimerRef.current);
         focusTimerRef.current = null;
-        textInputRef.current?.focus();
-      }, Platform.OS === 'ios' ? 90 : 40);
+      }
+      if (focusRafRef.current !== null) {
+        cancelAnimationFrame(focusRafRef.current);
+        focusRafRef.current = null;
+      }
+      if (!needsModeSwitch && textInputRef.current) {
+        // 输入框已挂载：下一帧直接拉起键盘，彻底消除 40~90ms 人为延迟与二次跳动
+        focusRafRef.current = requestAnimationFrame(() => {
+          focusRafRef.current = null;
+          textInputRef.current?.focus();
+        });
+      } else {
+        focusTimerRef.current = setTimeout(() => {
+          focusTimerRef.current = null;
+          textInputRef.current?.focus();
+        }, Platform.OS === 'ios' ? 48 : 24);
+      }
     },
   }));
 
@@ -544,6 +582,14 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
       clearTimeout(focusTimerRef.current);
       focusTimerRef.current = null;
     }
+    if (focusRafRef.current !== null) {
+      cancelAnimationFrame(focusRafRef.current);
+      focusRafRef.current = null;
+    }
+    if (insetRafRef.current !== null) {
+      cancelAnimationFrame(insetRafRef.current);
+      insetRafRef.current = null;
+    }
   }, [clearTimers]);
 
   useEffect(() => {
@@ -567,31 +613,52 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
 
     const keyboardShowListener = Keyboard.addListener(showEvent, (e) => {
       const kbHeight = e.endCoordinates.height;
-      activePanelRef.current = 'none';
-      setActivePanel('none');
-      if (onPanelVisibilityChange) onPanelVisibilityChange(false);
+      if (activePanelRef.current !== 'none') {
+        activePanelRef.current = 'none';
+        setActivePanel('none');
+        if (onPanelVisibilityChange) onPanelVisibilityChange(false);
+      }
       reportBottomInset(activePadding + kbHeight);
-      Animated.spring(bottomPaddingAnim, {
-        toValue: activePadding + kbHeight,
-        damping: 26,
-        stiffness: 260,
-        mass: 1,
-        overshootClamping: true,
-        useNativeDriver: false,
-      }).start();
-    });
-
-    const keyboardHideListener = Keyboard.addListener(hideEvent, () => {
-      if (activePanelRef.current === 'none') {
-        reportBottomInset(restingPadding);
+      if (Platform.OS === 'android') {
+        // Android keyboardDidShow 在键盘已弹出时才回调：短促缓出对齐，避免长弹簧在 JS 线程反复触发全屏重排掉帧
+        Animated.timing(bottomPaddingAnim, {
+          toValue: activePadding + kbHeight,
+          duration: 95,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: false,
+        }).start();
+      } else {
         Animated.spring(bottomPaddingAnim, {
-          toValue: restingPadding,
+          toValue: activePadding + kbHeight,
           damping: 26,
           stiffness: 260,
           mass: 1,
           overshootClamping: true,
           useNativeDriver: false,
         }).start();
+      }
+    });
+
+    const keyboardHideListener = Keyboard.addListener(hideEvent, () => {
+      if (activePanelRef.current === 'none') {
+        reportBottomInset(restingPadding);
+        if (Platform.OS === 'android') {
+          Animated.timing(bottomPaddingAnim, {
+            toValue: restingPadding,
+            duration: 95,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: false,
+          }).start();
+        } else {
+          Animated.spring(bottomPaddingAnim, {
+            toValue: restingPadding,
+            damping: 26,
+            stiffness: 260,
+            mass: 1,
+            overshootClamping: true,
+            useNativeDriver: false,
+          }).start();
+        }
       }
     });
     return () => {
@@ -622,7 +689,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   };
 
   const handleSend = () => {
-    if (!inputText.trim()) return;
+    if (!isChatLoaded || !inputText.trim()) return;
     onSendText(inputText.trim());
     setInputText('');
   };
@@ -1216,10 +1283,16 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                   onChangeText={setInputText}
                   multiline
                   maxLength={500}
+                  returnKeyType={enterToSend ? 'send' : 'default'}
+                  submitBehavior={enterToSend ? 'submit' : 'newline'}
+                  enablesReturnKeyAutomatically={enterToSend}
+                  onSubmitEditing={enterToSend ? handleSend : undefined}
                   onFocus={() => {
-                    activePanelRef.current = 'none';
-                    setActivePanel('none');
-                    if (onPanelVisibilityChange) onPanelVisibilityChange(false);
+                    if (activePanelRef.current !== 'none') {
+                      activePanelRef.current = 'none';
+                      setActivePanel('none');
+                      if (onPanelVisibilityChange) onPanelVisibilityChange(false);
+                    }
                   }}
                 />
 

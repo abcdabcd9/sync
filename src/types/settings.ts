@@ -63,6 +63,7 @@ export interface AppSettings {
   chatBackground: SettingsChatBackground;
   earpieceMode: boolean;
   messagePreview: boolean;
+  enterToSend: boolean;
 
   // —— 自动下载 ——
   autoDownloadImage: boolean;

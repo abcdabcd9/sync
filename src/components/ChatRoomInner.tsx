@@ -1236,6 +1236,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         sessionKey={`${currentOwnerKey}::${targetId}`}
         palette={palette}
         isChatLoaded={!isOwnerMismatch}
+        enterToSend={Boolean(appSettings.enterToSend)}
         replyTarget={replyTarget}
         onCancelReply={() => setReplyTarget(null)}
         onSendText={handleSendText}

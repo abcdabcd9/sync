@@ -31,6 +31,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   chatBackground: 'default',
   earpieceMode: false,
   messagePreview: true,
+  enterToSend: false,
 
   // —— 自动下载 ——
   autoDownloadImage: true,
