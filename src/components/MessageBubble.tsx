@@ -71,6 +71,8 @@ interface MessageBubbleProps {
   showReceipt?: boolean;
   /** 点击引用块跳转至原消息时的短暂高亮态 */
   isHighlighted?: boolean;
+  /** 当前消息是否正处于长按原位选词态（由上层原位可拖选气泡接管渲染，避免文字重影） */
+  isMenuTarget?: boolean;
   /** 已有语音条转文字状态（长按语音条触发） */
   voiceTranscript?: VoiceTranscriptDisplay | null;
   onJumpToMessage?: (msgId: string) => void;
@@ -183,6 +185,7 @@ export default React.memo(function MessageBubble({
   onPressPeerAvatar,
   showReceipt = false,
   isHighlighted = false,
+  isMenuTarget = false,
   voiceTranscript = null,
   onJumpToMessage,
   onCopyTranscript,
@@ -401,7 +404,7 @@ export default React.memo(function MessageBubble({
   const triggerLongPressMenu = () => {
     if (!onLongPressMessage) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-    bubbleRef.current?.measure((_x, _y, width, height, pageX, pageY) => {
+    bubbleRef.current?.measureInWindow((pageX, pageY, width, height) => {
       onLongPressMessage({ ...item, layout: { pageX, pageY, width, height } });
     });
   };
@@ -929,8 +932,14 @@ export default React.memo(function MessageBubble({
     );
   }
 
+  const hideForInlineSelection = Boolean(isMenuTarget && msgType === 'text' && !item.subtype);
+
   return renderMessageRow(
-    <View ref={bubbleRef} collapsable={false} style={styles.bubbleWrapper}>
+    <View
+      ref={bubbleRef}
+      collapsable={false}
+      style={[styles.bubbleWrapper, hideForInlineSelection && { opacity: 0 }]}
+    >
       <Pressable
         style={({ pressed }) => {
           const isMedia = msgType === 'image' || msgType === 'video';

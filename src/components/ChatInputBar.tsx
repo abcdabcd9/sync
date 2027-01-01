@@ -536,8 +536,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
         clearTimeout(focusRetryTimerRef.current);
         focusRetryTimerRef.current = null;
       }
-      // 等 Modal 的原生 Dialog 窗口彻底销毁、主 Activity 重新获得窗口焦点后再拉起键盘，
-      // 避免 Android 静默丢弃 showSoftInput()；若首帧仍未聚焦则兜底补一次。
+      // 同窗菜单关闭后下一帧直接聚焦输入栏（无 Modal 窗口竞争），并在 90ms 兜底检查一次确保键盘稳定弹起
       focusTimerRef.current = setTimeout(() => {
         focusTimerRef.current = null;
         textInputRef.current?.focus();
@@ -546,8 +545,8 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
           if (textInputRef.current && !textInputRef.current.isFocused()) {
             textInputRef.current.focus();
           }
-        }, 120);
-      }, Platform.OS === 'ios' ? 70 : 80);
+        }, 90);
+      }, Platform.OS === 'ios' ? 32 : 24);
     },
   }));
 

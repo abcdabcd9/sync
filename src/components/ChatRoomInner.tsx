@@ -4,7 +4,7 @@ import type { ChatReplyQuote } from '../types/chat';
 import type { ChatActionMessage } from './ChatContextMenu';
 import type { ChatInputHandle } from './ChatInputBar';
 import type { VoiceTranscriptDisplay } from './MessageBubble';
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import React, { useState, useRef, useCallback, useEffect, type ComponentRef } from 'react';
 import { View, Text, StyleSheet, FlatList, Keyboard, Modal, Alert, Platform, Pressable, ActivityIndicator } from 'react-native';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
@@ -51,7 +51,6 @@ import MessageBubble from './MessageBubble';
 import ChatInputBar from './ChatInputBar';
 import InteractiveMediaViewer from './InteractiveMediaViewer';
 import ChatContextMenu from './ChatContextMenu';
-import ChatTextSelectModal from './chat/ChatTextSelectModal';
 import ChatCallOverlay, { type CallKind } from './chat/ChatCallOverlay';
 import ChatMediaPickerSheet from './chat/ChatMediaPickerSheet';
 import { useCinema } from '../hooks/useCinema';
@@ -296,7 +295,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const wasCinemaPlayingRef = useRef(false);
   const [previewState, setPreviewState] = useState<{ visible: boolean; index: number; mediaList: LocalChatMessage[] }>({ visible: false, index: 0, mediaList: [] });
   const [actionMessage, setActionMessage] = useState<ChatActionMessage | null>(null);
-  const [textSelectMsg, setTextSelectMsg] = useState<ChatActionMessage | null>(null);
+  const containerRef = useRef<ComponentRef<typeof View> | null>(null);
   const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
   const [audioPlayback, setAudioPlayback] = useState<{
     id: string;
@@ -788,7 +787,23 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
 
   const handleLongPressMessage = useCallback((msg: ChatActionMessage) => {
     Keyboard.dismiss();
-    setActionMessage({ ...msg, openedAt: Date.now() });
+    const openedAt = Date.now();
+    if (containerRef.current?.measureInWindow) {
+      containerRef.current.measureInWindow((cx, cy) => {
+        setActionMessage({
+          ...msg,
+          layout: {
+            pageX: msg.layout.pageX - cx,
+            pageY: msg.layout.pageY - cy,
+            width: msg.layout.width,
+            height: msg.layout.height,
+          },
+          openedAt,
+        });
+      });
+    } else {
+      setActionMessage({ ...msg, openedAt });
+    }
   }, []);
 
   const handleCopy = async (text: string | null | undefined) => {
@@ -1113,7 +1128,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const headerTopOffset = isTabletMode ? Math.max(insets.top + 54, 68) : insets.top + 8;
 
   return (
-    <View style={[styles.container, { backgroundColor: effectiveBg }]}>
+    <View ref={containerRef} collapsable={false} style={[styles.container, { backgroundColor: effectiveBg }]}>
       {customPhotoBg ? (
         <>
           <Image source={{ uri: customPhotoBg.uri }} contentFit="cover" style={StyleSheet.absoluteFill} />
@@ -1136,7 +1151,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         <View style={[styles.chatArea, !customPhotoBg && { backgroundColor: effectiveBg }]}>
           <FlatList
             ref={flatListRef} data={messages} keyExtractor={(item) => item.clientKey || item.id}
-            extraData={{ isDark, playingAudioId, audioPlayback, highlightedMsgId, voiceTranscripts }}
+            extraData={{ isDark, playingAudioId, audioPlayback, highlightedMsgId, voiceTranscripts, menuTargetId: actionMessage?.id ?? null }}
             onScrollToIndexFailed={({ index }) => {
               flatListRef.current?.scrollToOffset({ offset: Math.max(0, index * 72), animated: true });
             }}
@@ -1189,6 +1204,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
                     onPressPeerAvatar={handleOpenPeerProfile}
                     showReceipt={index === 0}
                     isHighlighted={highlightedMsgId === item.id}
+                    isMenuTarget={actionMessage?.id === item.id}
                     voiceTranscript={voiceTranscripts[item.id] ?? null}
                     onJumpToMessage={handleJumpToMessage}
                     onCopyTranscript={handleCopyTranscript}
@@ -1456,7 +1472,6 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         actionMessage={actionMessage}
         onClose={() => setActionMessage(null)}
         onCopy={handleCopy}
-        onSelectText={(msg) => setTextSelectMsg(msg)}
         onSave={handleSaveToAlbum}
         onQuote={handleQuoteMessage}
         onTranscribeVoice={handleTranscribeVoiceMessage}
@@ -1464,12 +1479,6 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         onFavorite={handleFavorite}
         onDelete={handleDelete}
         onRecall={handleRecallMsg}
-      />
-      <ChatTextSelectModal
-        message={textSelectMsg}
-        onClose={() => setTextSelectMsg(null)}
-        onCopyText={handleCopy}
-        onQuoteText={handleQuoteMessage}
       />
       <ChatCallOverlay
         visible={callState.visible}
