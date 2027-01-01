@@ -458,7 +458,7 @@ export default function ProfileMainView({
 
       <View style={styles.brandFooter}>
         <Text style={[profileType.caption, font('400'), { color: palette.secondaryText }]}>
-          {`${Constants.expoConfig?.name ?? 'Sync'} v${Constants.expoConfig?.version ?? '3.0.1'}`}
+          {`${Constants.expoConfig?.name ?? 'Sync'} v${Constants.expoConfig?.version ?? '2.0.3'}`}
         </Text>
       </View>
     </View>
