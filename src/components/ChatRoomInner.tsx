@@ -33,7 +33,9 @@ import { useAuth } from '../hooks/useAuth';
 import { useHealthData } from '../hooks/useHealthData';
 import { useAppTheme } from '../context/ThemeContext';
 import { useChatMessages } from '../hooks/chat/useChatMessages';
+import { getCachedFriendSync } from '../hooks/chat/useChatList';
 import { useProfileCache } from '../hooks/profile/useProfileCache';
+import { useOutboxProfileOverlay } from '../services/offlineOutbox';
 import { useMediaUpload, uploadMediaFile } from '../hooks/chat/useMediaUpload';
 import { useAudioRecorder } from '../hooks/chat/useAudioRecorder';
 import { useChatPrefs } from '../hooks/chat/useChatPrefs';
@@ -173,14 +175,27 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const router = useRouter();
-  const { user } = useAuth()!; // The chat room mounts inside AuthProvider.
+  const { user, isConvexAuthenticated } = useAuth()!; // The chat room mounts inside AuthProvider.
   const { refreshPartner } = useHealthData()!; // The chat room mounts inside HealthProvider.
   const { profile: selfProfile } = useProfileCache(user, 'id, nickname, avatar_url');
-  const liveFriends = useQuery(api.friends.listFriends, targetId && user?.id ? {} : 'skip');
+  const selfOverlay = useOutboxProfileOverlay(user?.id);
+  const liveFriends = useQuery(
+    api.friends.listFriends,
+    targetId && user?.id && isConvexAuthenticated ? {} : 'skip',
+  );
   const livePeer = liveFriends?.find((f) => f.id === targetId) ?? null;
-  const selfAvatarUrl = selfProfile?.avatar_url ?? null;
-  const selfDisplayName = selfProfile?.nickname?.trim() || '我';
-  const peerAvatarUrl = livePeer?.avatarUrl ?? null;
+  const cachedPeer = getCachedFriendSync(user?.id, targetId);
+  const selfAvatarUrl =
+    selfOverlay?.avatarLocalUri ||
+    selfProfile?.avatar_url ||
+    (typeof user?.user_metadata?.avatar_url === 'string' ? user.user_metadata.avatar_url : null) ||
+    null;
+  const selfDisplayName =
+    selfOverlay?.nickname?.trim() ||
+    selfProfile?.nickname?.trim() ||
+    (typeof user?.user_metadata?.nickname === 'string' ? user.user_metadata.nickname.trim() : '') ||
+    '我';
+  const peerAvatarUrl = livePeer?.avatarUrl ?? cachedPeer?.avatar_url ?? null;
 
   const handleOpenPeerProfile = useCallback(() => {
     if (!targetId) return;
@@ -611,21 +626,16 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     let timer: ReturnType<typeof setTimeout> | null = null;
     try {
       await Promise.race([
-        convexClient.mutation(api.friends.bindPartner, {
-          partnerId: targetId as Id<'users'>,
+        convexClient.mutation(api.friends.respondPartnerInvite, {
+          fromUserId: targetId as Id<'users'>,
+          clientMsgId: msg.id,
+          accept: true,
         }),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error('BIND_TIMEOUT')), 8000);
         }),
       ]);
       patchMessage(msg.id, { subtype: 'SYNC_PARTNER_ACCEPTED' });
-      void convexClient
-        .mutation(api.chat.updatePartnerInviteSubtype, {
-          clientMsgId: msg.id,
-          targetUserId: targetId as Id<'users'>,
-          subtype: 'SYNC_PARTNER_ACCEPTED',
-        })
-        .catch(() => {});
       await sendAgoraChatMessage(user.id, targetId, {
         type: 'text',
         subtype: 'SYNC_PARTNER_ACCEPTED',
@@ -652,27 +662,45 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   }, [user, targetId, patchMessage, refreshPartner]);
 
   const handleRejectPartner = useCallback(async (msg: LocalChatMessage) => {
-    if (!user?.id || !targetId) return;
+    if (!user?.id || !targetId || !convexClient) return;
+    if (!convexClient.connectionState().isWebSocketConnected) {
+      Alert.alert('当前处于离线状态', '拒绝搭子邀请需要联网确认，请恢复网络后重试。');
+      return;
+    }
     if (pendingPartnerMsgIdRef.current === msg.id) return;
     pendingPartnerMsgIdRef.current = msg.id;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
+      await Promise.race([
+        convexClient.mutation(api.friends.respondPartnerInvite, {
+          fromUserId: targetId as Id<'users'>,
+          clientMsgId: msg.id,
+          accept: false,
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('REJECT_TIMEOUT')), 8000);
+        }),
+      ]);
       patchMessage(msg.id, { subtype: 'SYNC_PARTNER_REJECTED' });
-      if (convexClient) {
-        void convexClient
-          .mutation(api.chat.updatePartnerInviteSubtype, {
-            clientMsgId: msg.id,
-            targetUserId: targetId as Id<'users'>,
-            subtype: 'SYNC_PARTNER_REJECTED',
-          })
-          .catch(() => {});
-      }
       await sendAgoraChatMessage(user.id, targetId, {
         type: 'text',
         subtype: 'SYNC_PARTNER_REJECTED',
         text: '已拒绝健康搭子邀请',
       });
+      void sendPushNotification(targetId, '', '已拒绝你的健康搭子邀请', {
+        type: 'chat',
+        targetId: user.id,
+      });
+    } catch (err) {
+      const em = (err as { data?: { message?: string } } | null)?.data?.message;
+      const raw = String((err as { message?: unknown } | null)?.message ?? '');
+      Alert.alert(
+        '操作失败',
+        raw === 'REJECT_TIMEOUT' ? '网络响应超时，请稍后重试' : em || '请检查网络后重试',
+      );
     } finally {
+      if (timer) clearTimeout(timer);
       if (pendingPartnerMsgIdRef.current === msg.id) {
         pendingPartnerMsgIdRef.current = null;
       }

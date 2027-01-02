@@ -21,6 +21,7 @@ import { useHealthStorage } from './health/useHealthStorage';
 import { useHealthCloud } from './health/useHealthCloud';
 import { useStreak } from './health/useStreak';
 import {
+  getCachedProfileSync,
   readProfileCache,
   writeProfileCache,
   normalizeProfile,
@@ -162,9 +163,13 @@ export function HealthProvider({ children }: HealthProviderProps) {
   // 每次打开自增，作为「选中实例」唯一标识（同账号连续打开不同餐次 / 重开同一餐次均可区分）
   const selectionSeqRef = useRef(0);
 
-  // 👤 个人资料（Cache-First）：断网时永远保留本地缓存，绝不重置为 null
-  const [profile, setProfile] = useState<ProfileCacheRecord | null>(null);
-  const [profileLoading, setProfileLoading] = useState(true);
+  // 👤 个人资料（Cache-First）：第 0 帧同步命中内存镜像，断网时永远保留本地缓存，绝不重置为 null
+  const [profile, setProfile] = useState<ProfileCacheRecord | null>(() =>
+    getCachedProfileSync(user?.id),
+  );
+  const [profileLoading, setProfileLoading] = useState(() =>
+    Boolean(user?.id && !getCachedProfileSync(user?.id)),
+  );
 
   // 🛡️ 竞态守卫：用户一旦产生任何交互，云端回包就不再允许覆盖本地状态
   const userInteractedRef = useRef(false);
@@ -226,8 +231,9 @@ export function HealthProvider({ children }: HealthProviderProps) {
   const [prevProfileOwner, setPrevProfileOwner] = useState<string>(currentOwnerKey);
   if (prevProfileOwner !== currentOwnerKey) {
     setPrevProfileOwner(currentOwnerKey);
-    setProfile(null);
-    setProfileLoading(!!user?.id);
+    const nextMem = getCachedProfileSync(user?.id);
+    setProfile(nextMem);
+    setProfileLoading(Boolean(user?.id && !nextMem));
     setDateAnomalyNotice(null);
   }
 
@@ -291,6 +297,10 @@ export function HealthProvider({ children }: HealthProviderProps) {
           avatar_url: me.avatarUrl ?? null,
           cover_url: me.coverUrl ?? null,
           bound_partner_id: me.partnerId ?? null,
+          bound_partner_nickname:
+            me.partnerId && cached?.bound_partner_id === me.partnerId
+              ? (cached?.bound_partner_nickname ?? null)
+              : null,
           last_id_modified_at: me.syncIdUpdatedAt
             ? new Date(me.syncIdUpdatedAt).toISOString()
             : null,
@@ -347,18 +357,22 @@ export function HealthProvider({ children }: HealthProviderProps) {
         const pId = me?.partnerId ?? null;
 
         if (pId) {
-          bindPartner(pId);
+          if (pId !== partnerId) {
+            bindPartner(pId);
+          }
           setProfile(prev => {
-            if (!prev) return prev;
+            if (!prev || prev.bound_partner_id === pId) return prev;
             const next = { ...prev, bound_partner_id: pId };
             writeProfileCache(next);
             return next;
           });
         } else {
-          clearPartner(partnerId);
+          if (partnerId) {
+            clearPartner(partnerId);
+          }
           setProfile(prev => {
             if (!prev || !prev.bound_partner_id) return prev;
-            const next = { ...prev, bound_partner_id: null };
+            const next = { ...prev, bound_partner_id: null, bound_partner_nickname: null };
             writeProfileCache(next);
             return next;
           });
@@ -412,15 +426,14 @@ export function HealthProvider({ children }: HealthProviderProps) {
   useEffect(() => { loadAllDataRef.current = loadAllData; });
 
   useEffect(() => {
-    // 仅在 userId 或 authEpoch 真实变化时重载，避免保存推送 Token / 改头像触发重复全量重载与重置交互标记
-    const t = setTimeout(() => { loadAllDataRef.current(); }, 0);
-    return () => clearTimeout(t);
+    // 仅在 userId 或 authEpoch 真实变化时立即同步加载本地数据（零 setTimeout 延迟）
+    void loadAllDataRef.current();
   }, [user?.id, authEpoch]);
 
   // 👤 个人资料独立加载：与健康数据解耦，断网时也能第 0 帧显示缓存
   useEffect(() => {
     loadProfile();
-  }, [loadProfile, user?.id]);
+  }, [loadProfile, user?.id, authEpoch]);
 
   // 🌐 监听全局断网重连信号：联网恢复瞬间自动把离线饮水/三餐待同步队列补传上云
   useEffect(() => {

@@ -165,6 +165,10 @@ export default React.memo(function MessageBubble({
         msgType = 'action';
         displayText = '已拒绝健康搭子邀请';
         break;
+      case 'SYNC_PARTNER_CANCELLED':
+        msgType = 'action';
+        displayText = '已取消健康搭子邀请';
+        break;
       case 'SYNC_PARTNER_UNBOUND':
         msgType = 'action';
         displayText = '已解除健康守护伴侣关系';

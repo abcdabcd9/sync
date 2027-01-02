@@ -25,7 +25,10 @@ import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
 import { convexClient } from '../services/convex';
 import { enqueueOutboxOp, useOutboxProfileOverlay } from '../services/offlineOutbox';
+import { getHomePartnerCardSync } from '../services/coldStartHydration';
+import { setLocalAvatarImmediate, useLocalAvatarUri } from '../services/avatarDiskCache';
 import {
+  getCachedProfileSync,
   readProfileCache,
   writeProfileCache,
   normalizeProfile,
@@ -97,16 +100,17 @@ export default function AccountInfoScreen() {
     activeUserIdRef.current = currentUid;
   }, [currentUid]);
 
-  const [profileState, setProfileState] = useState<{ owner: string | null; data: ProfileCacheRecord | null }>({
+  const initialProfileSync = getCachedProfileSync(currentUid);
+  const [profileState, setProfileState] = useState<{ owner: string | null; data: ProfileCacheRecord | null }>(() => ({
     owner: currentUid,
-    data: null,
-  });
+    data: initialProfileSync,
+  }));
   const profile = profileState.owner === currentUid ? profileState.data : null;
   const setProfile = useCallback(
     (next: ProfileCacheRecord | null) => setProfileState({ owner: currentUid, data: next }),
     [currentUid],
   );
-  const [loadingProfile, setLoadingProfile] = useState(true);
+  const [loadingProfile, setLoadingProfile] = useState(() => Boolean(currentUid && !initialProfileSync));
 
   const [activeModal, setActiveModal] = useState<'nickname' | 'syncId' | 'bio' | null>(null);
   const [avatarSheetVisible, setAvatarSheetVisible] = useState(false);
@@ -158,9 +162,14 @@ export default function AccountInfoScreen() {
   const [editValue, setEditValue] = useState<string | null | undefined>('');
   const [isSaving, setIsSaving] = useState(false);
 
-  const [partnerNameState, setPartnerNameState] = useState<{ owner: string | null; name: string }>({
-    owner: currentUid,
-    name: '未绑定',
+  const [partnerNameState, setPartnerNameState] = useState<{ owner: string | null; name: string }>(() => {
+    const snap = getHomePartnerCardSync(currentUid);
+    const cachedName = snap?.partnerName || initialProfileSync?.bound_partner_nickname || null;
+    const hasPartner = Boolean(snap?.partnerId || initialProfileSync?.bound_partner_id);
+    return {
+      owner: currentUid,
+      name: cachedName || (hasPartner ? '守护伴侣' : '未绑定'),
+    };
   });
   const boundPartnerName = partnerNameState.owner === currentUid ? partnerNameState.name : '未绑定';
   const setBoundPartnerName = useCallback(
@@ -179,7 +188,7 @@ export default function AccountInfoScreen() {
 
   useEffect(() => {
     let isMounted = true;
-    const uid = user?.id ?? null;
+    const uid = currentUid;
     queueMicrotask(() => {
       if (!isMounted) return;
       setActiveModal(null);
@@ -189,7 +198,7 @@ export default function AccountInfoScreen() {
       setCoverPickerVisible(false);
     });
     const fetchProfileData = async () => {
-      if (!user || !uid) {
+      if (!uid) {
         if (isMounted) setLoadingProfile(false);
         return;
       }
@@ -303,7 +312,7 @@ export default function AccountInfoScreen() {
     return () => {
       isMounted = false;
     };
-  }, [user, setProfile, setBoundPartnerName]);
+  }, [currentUid, setProfile, setBoundPartnerName]);
 
   const syncPartner = useCallback(async () => {
     const uid = user?.id ?? null;
@@ -567,6 +576,7 @@ export default function AccountInfoScreen() {
     try {
       const savedUri = await saveNormalizedProfileImage(sourceUri, 'profile_avatar', user.id, 640);
       setLocalAvatarUri(savedUri);
+      void setLocalAvatarImmediate(user.id, 'avatar', savedUri);
       await AsyncStorage.setItem(`@profile_avatar_${user.id}`, savedUri);
       const nextProfile = normalizeProfile({ ...profileRef.current, avatar_url: savedUri });
       setProfile(nextProfile);
@@ -613,6 +623,7 @@ export default function AccountInfoScreen() {
     try {
       const savedUri = await saveNormalizedProfileImage(sourceUri, 'profile_cover', user.id, 1920);
       setLocalCoverUri(savedUri);
+      void setLocalAvatarImmediate(user.id, 'cover', savedUri);
       await AsyncStorage.setItem(`@profile_cover_${user.id}`, savedUri);
       const nextProfile = normalizeProfile({ ...profileRef.current, cover_url: savedUri });
       setProfile(nextProfile);
@@ -645,6 +656,7 @@ export default function AccountInfoScreen() {
     setCoverSheetVisible(false);
     if (!user?.id) return;
     setLocalCoverUri(null);
+    void setLocalAvatarImmediate(user.id, 'cover', null);
     await AsyncStorage.removeItem(`@profile_cover_${user.id}`).catch(() => {});
     const nextProfile = normalizeProfile({ ...(profileRef.current || {}), id: user.id, cover_url: null });
     setProfile(nextProfile);
@@ -658,10 +670,12 @@ export default function AccountInfoScreen() {
 
   const displayNickname = profileOverlay?.nickname ?? profile?.nickname ?? '我的昵称';
   const avatarChar = getInitialChar(displayNickname || profile?.sync_id, 'S');
-  const avatarUri = profileOverlay?.avatarLocalUri || localAvatarUri || profile?.avatar_url || null;
-  const coverUri = profileOverlay?.clearCover
+  const rawAvatarUri = profileOverlay?.avatarLocalUri || localAvatarUri || profile?.avatar_url || null;
+  const rawCoverUri = profileOverlay?.clearCover
     ? null
     : profileOverlay?.coverLocalUri || localCoverUri || profile?.cover_url || null;
+  const { uri: avatarUri } = useLocalAvatarUri(currentUid, rawAvatarUri, 'avatar');
+  const { uri: coverUri } = useLocalAvatarUri(currentUid, rawCoverUri, 'cover');
   const bioText =
     (profileOverlay?.bio !== undefined ? profileOverlay.bio : null) ||
     profile?.motto ||
@@ -705,7 +719,13 @@ export default function AccountInfoScreen() {
               {uploadingAvatar ? (
                 <ActivityIndicator color={palette.avatarText} />
               ) : avatarUri ? (
-                <Image source={{ uri: avatarUri }} style={styles.avatarImage} />
+                <Image
+                  source={{ uri: avatarUri }}
+                  style={styles.avatarImage}
+                  contentFit="cover"
+                  cachePolicy="memory-disk"
+                  transition={0}
+                />
               ) : (
                 <Text style={[styles.avatarText, font('700'), { color: palette.avatarText }]}>
                   {avatarChar}
@@ -739,7 +759,13 @@ export default function AccountInfoScreen() {
               </Text>
               <View style={styles.rowRight}>
                 {coverUri ? (
-                  <Image source={{ uri: coverUri }} style={styles.coverThumb} resizeMode="cover" />
+                  <Image
+                    source={{ uri: coverUri }}
+                    style={styles.coverThumb}
+                    contentFit="cover"
+                    cachePolicy="memory-disk"
+                    transition={0}
+                  />
                 ) : (
                   <Text
                     numberOfLines={1}

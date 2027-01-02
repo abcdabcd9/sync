@@ -10,6 +10,7 @@ import { StatusBar } from 'expo-status-bar';
 import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
 import { convexClient } from '../services/convex';
+import { getCachedFriendSync } from '../hooks/chat/useChatList';
 import {
   clearPendingChatLocation,
   getPendingChatLocation,
@@ -44,20 +45,29 @@ export default function ChatRoomScreen() {
   const { isDark } = useAppTheme();
   const chatTheme = isDark ? chatColors.dark : chatColors.light;
   const router = useRouter();
-  const { user } = useAuth()!;
+  const { user, isConvexAuthenticated } = useAuth()!;
   const { targetId, targetName, locLat, locLng, locLabel } = useLocalSearchParams<
     Partial<ChatRoomParams> & { locLat?: string; locLng?: string; locLabel?: string }
   >();
 
   // 实时订阅好友列表，修改备注/对方改昵称后聊天室顶部标题无需返回立即生效
-  const liveFriends = useQuery(api.friends.listFriends, user && targetId ? {} : 'skip');
+  const liveFriends = useQuery(
+    api.friends.listFriends,
+    user && isConvexAuthenticated && targetId ? {} : 'skip',
+  );
   const liveFriend = liveFriends?.find((f) => f.id === targetId) ?? null;
-  const liveFriendUsername = liveFriend?.username?.trim() || '';
+  const cachedFriend = getCachedFriendSync(user?.id, targetId);
+  const liveFriendUsername = (liveFriend?.username ?? cachedFriend?.username ?? '').trim();
   const cleanLiveUsername = liveFriendUsername.includes('@')
     ? liveFriendUsername.split('@')[0]!
     : liveFriendUsername;
   const liveFriendTitle =
-    liveFriend?.remark?.trim() || liveFriend?.nickname?.trim() || cleanLiveUsername || '';
+    liveFriend?.remark?.trim() ||
+    liveFriend?.nickname?.trim() ||
+    cachedFriend?.remark?.trim() ||
+    cachedFriend?.nickname?.trim() ||
+    cleanLiveUsername ||
+    '';
 
   // 订阅来自 /chat/location 的一次性内存位置回传（校验当前账号归属 + router.back() 零压栈重复）
   const slotLocation = useSyncExternalStore(

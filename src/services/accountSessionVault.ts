@@ -77,6 +77,20 @@ export function clearActiveVaultDraft(): void {
 // 按 userId 串行化读写与刷新，彻底消除 Refresh Token 轮转竞争
 const userLocks = new Map<string, Promise<unknown>>();
 const vaultChangeListeners = new Set<() => void>();
+// 同步内存镜像：记录各账号是否拥有免密保险箱会话，避免切换账号页每次冷开闪烁「需验证 → 免密切换」
+const vaultPresenceCache = new Map<string, boolean>();
+
+export function getAccountSessionSync(userId: string): boolean | undefined {
+  return vaultPresenceCache.get(userId);
+}
+
+export function getVaultPresenceSnapshot(): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  for (const [k, v] of vaultPresenceCache.entries()) {
+    out[k] = v;
+  }
+  return out;
+}
 
 function notifyVaultChange(): void {
   for (const fn of vaultChangeListeners) {
@@ -226,12 +240,15 @@ export async function saveAccountTokens(
       updatedAt: Date.now(),
     });
   });
+  vaultPresenceCache.set(userId, true);
   notifyVaultChange();
 }
 
 export async function getAccountTokens(userId: string): Promise<VaultedSessionTokens | null> {
   if (!userId) return null;
-  return await withAccountVaultLock(userId, () => readRawVault(userId));
+  const res = await withAccountVaultLock(userId, () => readRawVault(userId));
+  vaultPresenceCache.set(userId, res !== null);
+  return res;
 }
 
 export async function hasAccountSession(userId: string): Promise<boolean> {
@@ -242,6 +259,7 @@ export async function hasAccountSession(userId: string): Promise<boolean> {
 export async function removeAccountTokens(userId: string): Promise<void> {
   if (!userId) return;
   await withAccountVaultLock(userId, () => deleteRawVault(userId));
+  vaultPresenceCache.set(userId, false);
   notifyVaultChange();
 }
 

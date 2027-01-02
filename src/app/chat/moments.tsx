@@ -9,6 +9,7 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
@@ -19,9 +20,13 @@ import { useQuery } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
 import { convexClient } from '../../services/convex';
+import { useAuth } from '../../hooks/useAuth';
+import { getCachedFriendSync } from '../../hooks/chat/useChatList';
+import { useLocalAvatarUri } from '../../services/avatarDiskCache';
 import { useSignedMediaUrl } from '../../hooks/chat/useSignedMediaUrl';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
+import ChatAvatar from '../../components/chat/ChatAvatar';
 import { chatColors } from '../../components/chat/chatDesign';
 import GlassSurface from '../../components/ui/GlassSurface';
 import SemanticIcon from '../../components/ui/SemanticIcon';
@@ -44,18 +49,35 @@ const formatTime = (ts: number | null) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
 
-function pickSwatchIndex(seed: string, len: number): number {
-  let hash = 0;
-  for (let i = 0; i < seed.length; i += 1) {
-    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
-  }
-  return len > 0 ? hash % len : 0;
+interface CachedFriendMomentItem {
+  id: string;
+  content: string;
+  mediaUrls: string[];
+  createdAt: number;
 }
+
+interface CachedFriendMomentsPayload {
+  items: CachedFriendMomentItem[];
+  nickname?: string | null;
+  avatarUrl?: string | null;
+  coverUrl?: string | null;
+  cachedAt: number;
+}
+
+const friendMomentsMemory = new Map<string, CachedFriendMomentsPayload>();
 
 function FriendMomentPhoto({ uri }: { uri: string }) {
   const { url } = useSignedMediaUrl(uri);
-  if (!url) return null;
-  return <Image source={{ uri: url }} contentFit="cover" style={StyleSheet.absoluteFill} />;
+  if (!url) return <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(142,142,147,0.16)' }]} />;
+  return (
+    <Image
+      source={{ uri: url, cacheKey: uri }}
+      contentFit="cover"
+      cachePolicy="memory-disk"
+      transition={0}
+      style={StyleSheet.absoluteFill}
+    />
+  );
 }
 
 export default function FriendMomentsScreen() {
@@ -65,23 +87,84 @@ export default function FriendMomentsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { width: winWidth } = useWindowDimensions();
+  const { user, isConvexAuthenticated } = useAuth()!;
   const { id, nickname } = useLocalSearchParams<Partial<MomentsParams>>();
   const authorId = id ? (id as Id<'users'>) : null;
+  const cacheKey = user?.id && authorId ? `@friend_moments_v1_${user.id}_${authorId}` : null;
+  const cachedFriendEntry = getCachedFriendSync(user?.id, id);
+
+  const [diskCache, setDiskCache] = useState<{
+    key: string;
+    payload: CachedFriendMomentsPayload;
+  } | null>(() => {
+    if (cacheKey && friendMomentsMemory.has(cacheKey)) {
+      return { key: cacheKey, payload: friendMomentsMemory.get(cacheKey)! };
+    }
+    return null;
+  });
+
+  useEffect(() => {
+    if (!cacheKey) return undefined;
+    let cancelled = false;
+    AsyncStorage.getItem(cacheKey)
+      .then((raw) => {
+        if (cancelled || !raw) return;
+        const parsed = JSON.parse(raw) as CachedFriendMomentsPayload;
+        if (parsed && Array.isArray(parsed.items)) {
+          friendMomentsMemory.set(cacheKey, parsed);
+          setDiskCache({ key: cacheKey, payload: parsed });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [cacheKey]);
 
   const momentsData = useQuery(
     api.social.listMoments,
-    authorId ? { authorId, limit: 50 } : 'skip',
+    authorId && isConvexAuthenticated ? { authorId, limit: 50 } : 'skip',
   );
   const profileRows = useQuery(
     api.users.getProfilesByIds,
-    authorId ? { ids: [authorId] } : 'skip',
+    authorId && isConvexAuthenticated ? { ids: [authorId] } : 'skip',
   );
 
+  const activeDisk = cacheKey && diskCache?.key === cacheKey ? diskCache.payload : null;
   const prof = profileRows?.[0];
-  const friendAvatarUrl = prof?.avatarUrl ?? null;
-  const friendCoverUrl = prof?.coverUrl ?? null;
-  const friendName = prof?.nickname?.trim() || prof?.username?.trim() || nickname || '好友';
+  const rawFriendAvatarUrl =
+    prof?.avatarUrl ?? activeDisk?.avatarUrl ?? cachedFriendEntry?.avatar_url ?? null;
+  const rawFriendCoverUrl =
+    prof?.coverUrl ?? activeDisk?.coverUrl ?? cachedFriendEntry?.cover_url ?? null;
+  const { uri: friendCoverUrl } = useLocalAvatarUri(id ?? null, rawFriendCoverUrl, 'cover');
+  const friendName =
+    prof?.nickname?.trim() ||
+    prof?.username?.trim() ||
+    activeDisk?.nickname?.trim() ||
+    cachedFriendEntry?.remark?.trim() ||
+    cachedFriendEntry?.nickname?.trim() ||
+    nickname ||
+    '好友';
   const [offlineFallback, setOfflineFallback] = useState(false);
+
+  // 云端数据到达后静默落盘，支持离线秒开好友动态与封面/头像
+  useEffect(() => {
+    if (!cacheKey || momentsData === undefined) return;
+    const payload: CachedFriendMomentsPayload = {
+      items: momentsData.map((m) => ({
+        id: String(m.id),
+        content: m.content || '',
+        mediaUrls: Array.isArray(m.mediaUrls) ? m.mediaUrls : [],
+        createdAt: m.createdAt,
+      })),
+      nickname: prof?.nickname ?? prof?.username ?? activeDisk?.nickname ?? nickname ?? null,
+      avatarUrl: prof?.avatarUrl ?? activeDisk?.avatarUrl ?? cachedFriendEntry?.avatar_url ?? null,
+      coverUrl: prof?.coverUrl ?? activeDisk?.coverUrl ?? cachedFriendEntry?.cover_url ?? null,
+      cachedAt: Date.now(),
+    };
+    friendMomentsMemory.set(cacheKey, payload);
+    AsyncStorage.setItem(cacheKey, JSON.stringify(payload)).catch(() => {});
+  }, [cacheKey, momentsData, prof?.nickname, prof?.username, prof?.avatarUrl, prof?.coverUrl, activeDisk?.nickname, activeDisk?.avatarUrl, activeDisk?.coverUrl, cachedFriendEntry?.avatar_url, cachedFriendEntry?.cover_url, nickname]);
 
   useEffect(() => {
     if (!authorId || momentsData !== undefined) {
@@ -101,9 +184,9 @@ export default function FriendMomentsScreen() {
     return () => clearTimeout(timer);
   }, [authorId, momentsData]);
 
-  const items = momentsData ?? [];
-  const loading = Boolean(authorId) && momentsData === undefined && !offlineFallback;
-  const unavailable = offlineFallback && momentsData === undefined;
+  const items = momentsData ?? activeDisk?.items ?? [];
+  const loading = Boolean(authorId) && momentsData === undefined && !activeDisk && !offlineFallback;
+  const unavailable = offlineFallback && momentsData === undefined && !activeDisk;
 
   const handleBack = () => {
     haptic.light();
@@ -115,8 +198,6 @@ export default function FriendMomentsScreen() {
   const pageBg = isDark ? '#202124' : '#F2F2F7';
   const authorLinkColor = isDark ? '#7D90A9' : '#576B95';
   const hairlineColor = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(60,60,67,0.12)';
-  const swatches = palette.swatches;
-  const swatch = swatches[pickSwatchIndex(id || displayName, swatches.length)] ?? swatches[0]!;
 
   const coverHeight = Math.max(250, Math.min(310, Math.round(winWidth * 0.62)));
   const topBarY = Math.max(insets.top + 10, 20);
@@ -162,6 +243,9 @@ export default function FriendMomentsScreen() {
             <Image
               source={{ uri: friendCoverUrl }}
               contentFit="cover"
+              cachePolicy="memory-disk"
+              transition={0}
+              recyclingKey={id ? `friend-cover-${id}` : 'friend-cover'}
               style={StyleSheet.absoluteFill}
             />
           ) : (
@@ -191,19 +275,14 @@ export default function FriendMomentsScreen() {
               >
                 {displayName}
               </Text>
-              <View style={[styles.coverAvatar, { backgroundColor: swatch.bg }]}>
-                {friendAvatarUrl ? (
-                  <Image
-                    source={{ uri: friendAvatarUrl }}
-                    contentFit="cover"
-                    style={StyleSheet.absoluteFill}
-                  />
-                ) : (
-                  <Text style={[styles.coverAvatarText, font('600'), { color: swatch.text }]}>
-                    {displayName.slice(0, 1).toUpperCase()}
-                  </Text>
-                )}
-              </View>
+              <ChatAvatar
+                seed={id || displayName}
+                name={displayName}
+                avatarUrl={rawFriendAvatarUrl}
+                size={60}
+                radius={14}
+                dark={isDark}
+              />
             </View>
           </View>
         </View>
@@ -265,21 +344,14 @@ export default function FriendMomentsScreen() {
                       },
                     ]}
                   >
-                    <View style={[styles.postAvatar, { backgroundColor: swatch.bg }]}>
-                      {friendAvatarUrl ? (
-                        <Image
-                          source={{ uri: friendAvatarUrl }}
-                          contentFit="cover"
-                          style={StyleSheet.absoluteFill}
-                        />
-                      ) : (
-                        <Text
-                          style={[styles.postAvatarText, font('600'), { color: swatch.text }]}
-                        >
-                          {displayName.slice(0, 1).toUpperCase()}
-                        </Text>
-                      )}
-                    </View>
+                    <ChatAvatar
+                      seed={id || displayName}
+                      name={displayName}
+                      avatarUrl={rawFriendAvatarUrl}
+                      size={40}
+                      radius={10}
+                      dark={isDark}
+                    />
 
                     <View style={styles.postBody}>
                       <Text

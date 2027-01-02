@@ -9,6 +9,7 @@ import { useAccountSwitcher } from '../../hooks/useAccountSwitcher';
 import { convexDeploymentUrl } from '../../services/convex';
 import { clearRemotePushBoundForUser } from '../../hooks/usePushNotifications';
 import {
+  getVaultPresenceSnapshot,
   hasAccountSession,
   revokeAndRemoveAccountSession,
   subscribeAccountVault,
@@ -59,7 +60,9 @@ export default function AccountsSettingsScreen() {
 
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
-  const [vaultStatus, setVaultStatus] = useState<Record<string, boolean>>({});
+  const [vaultStatus, setVaultStatus] = useState<Record<string, boolean>>(() =>
+    getVaultPresenceSnapshot(),
+  );
   const [mountedAt] = useState(() => Date.now());
 
   // 实时检查每个本机账号是否拥有有效的免密保险箱会话

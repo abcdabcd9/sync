@@ -340,7 +340,19 @@ export function AuthProvider({ children }: AuthProviderProps) {
   }, [warmUser, convexAuthLoading, isAuthenticated, authToken, isIdentityTransitioning]);
 
   const user = useMemo<AuthUser | null>(() => {
-    return liveUser ?? warmUser;
+    if (!liveUser) return warmUser;
+    // 若 liveUser 与 warmUser 字段完全一致，保持同一对象引用，避免子页面 [user] effect 误重跑（如关闭弹窗）
+    if (
+      warmUser &&
+      warmUser.id === liveUser.id &&
+      warmUser.email === liveUser.email &&
+      warmUser.user_metadata?.nickname === liveUser.user_metadata?.nickname &&
+      warmUser.user_metadata?.sync_id === liveUser.user_metadata?.sync_id &&
+      warmUser.user_metadata?.avatar_url === liveUser.user_metadata?.avatar_url
+    ) {
+      return warmUser;
+    }
+    return liveUser;
   }, [liveUser, warmUser]);
 
   const session = useMemo<AuthSession | null>(() => {
@@ -1073,6 +1085,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       user,
       session,
       isAuthLoading,
+      isConvexAuthenticated: isAuthenticated,
       authError,
       retrySession,
       ownerId: user?.id ?? null,
@@ -1088,6 +1101,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       user,
       session,
       isAuthLoading,
+      isAuthenticated,
       authError,
       retrySession,
       authEpoch,

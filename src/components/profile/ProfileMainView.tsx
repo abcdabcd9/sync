@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  DeviceEventEmitter,
   ScrollView,
   StyleSheet,
   Text,
@@ -16,6 +17,7 @@ import Skeleton, { SkeletonCircle } from '../ui/Skeleton';
 import SpringGlassPressable from '../ui/SpringGlassPressable';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
 import { useSharedTypography } from '../ui/sharedTypography';
+import { useLocalAvatarUri } from '../../services/avatarDiskCache';
 import {
   getInitialChar,
   getProfileLayoutGeometry,
@@ -27,6 +29,8 @@ export interface ProfileMainViewProps {
   dark: boolean;
   isSignedIn: boolean;
   loadingProfile: boolean;
+  selfId?: string | null;
+  partnerId?: string | null;
   avatarUrl?: string | null;
   coverUrl?: string | null;
   nickname: string;
@@ -61,6 +65,8 @@ export default function ProfileMainView({
   dark,
   isSignedIn,
   loadingProfile,
+  selfId,
+  partnerId,
   avatarUrl,
   coverUrl,
   nickname,
@@ -99,12 +105,39 @@ export default function ProfileMainView({
 
   const avatarChar = getInitialChar(nickname, 'S');
   const partnerChar = partnerBound ? getInitialChar(partnerName, '搭') : '+';
+  const { uri: resolvedSelfAvatarUri, markBroken: markSelfAvatarBroken } = useLocalAvatarUri(
+    isSignedIn ? (selfId ?? null) : null,
+    isSignedIn ? (avatarUrl ?? null) : null,
+    'avatar',
+  );
+  const { uri: resolvedCoverUri, markBroken: markCoverBroken } = useLocalAvatarUri(
+    isSignedIn ? (selfId ?? null) : null,
+    isSignedIn ? (coverUrl ?? null) : null,
+    'cover',
+  );
+  const { uri: resolvedPartnerAvatarUri, markBroken: markPartnerAvatarBroken } = useLocalAvatarUri(
+    partnerBound ? (partnerId ?? null) : null,
+    partnerBound ? (partnerAvatarUrl ?? null) : null,
+    'avatar',
+  );
   const [failedSelfAvatar, setFailedSelfAvatar] = useState<string | null>(null);
   const [failedPartnerAvatar, setFailedPartnerAvatar] = useState<string | null>(null);
   const [failedCover, setFailedCover] = useState<string | null>(null);
-  const showSelfAvatar = Boolean(avatarUrl && failedSelfAvatar !== avatarUrl);
-  const showPartnerAvatar = Boolean(partnerBound && partnerAvatarUrl && failedPartnerAvatar !== partnerAvatarUrl);
-  const showCover = Boolean(coverUrl && failedCover !== coverUrl);
+
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      setFailedSelfAvatar(null);
+      setFailedPartnerAvatar(null);
+      setFailedCover(null);
+    });
+    return () => sub.remove();
+  }, []);
+
+  const showSelfAvatar = Boolean(resolvedSelfAvatarUri && failedSelfAvatar !== resolvedSelfAvatarUri);
+  const showPartnerAvatar = Boolean(
+    partnerBound && resolvedPartnerAvatarUri && failedPartnerAvatar !== resolvedPartnerAvatarUri,
+  );
+  const showCover = Boolean(coverUrl !== null && resolvedCoverUri && failedCover !== resolvedCoverUri);
 
   const identitySection = (
     <View>
@@ -135,14 +168,18 @@ export default function ProfileMainView({
           end={{ x: 0.9, y: 1 }}
           style={StyleSheet.absoluteFill}
         />
-        {showCover && coverUrl ? (
+        {showCover && resolvedCoverUri ? (
           <Image
-            source={{ uri: coverUrl }}
+            source={{ uri: resolvedCoverUri }}
             contentFit="cover"
             cachePolicy="memory-disk"
             transition={0}
+            recyclingKey={selfId ? `profile-cover-${selfId}` : 'profile-cover'}
             style={StyleSheet.absoluteFill}
-            onError={() => setFailedCover(coverUrl)}
+            onError={() => {
+              markCoverBroken(resolvedCoverUri);
+              setFailedCover(resolvedCoverUri);
+            }}
           />
         ) : null}
       </SpringGlassPressable>
@@ -163,14 +200,18 @@ export default function ProfileMainView({
               <Text style={[styles.avatarChar, font('700'), { color: palette.avatarText }]}>
                 {avatarChar}
               </Text>
-              {showSelfAvatar && avatarUrl ? (
+              {showSelfAvatar && resolvedSelfAvatarUri ? (
                 <Image
-                  source={{ uri: avatarUrl }}
+                  source={{ uri: resolvedSelfAvatarUri }}
                   style={[StyleSheet.absoluteFill, styles.avatarImg]}
                   contentFit="cover"
                   cachePolicy="memory-disk"
                   transition={0}
-                  onError={() => setFailedSelfAvatar(avatarUrl)}
+                  recyclingKey={selfId ? `profile-self-${selfId}` : 'profile-self'}
+                  onError={() => {
+                    markSelfAvatarBroken(resolvedSelfAvatarUri);
+                    setFailedSelfAvatar(resolvedSelfAvatarUri);
+                  }}
                 />
               ) : null}
             </>
@@ -293,14 +334,18 @@ export default function ProfileMainView({
             <Text style={[styles.partnerDotText, font('500'), { color: palette.partnerMeText }]}>
               我
             </Text>
-            {isSignedIn && showSelfAvatar && avatarUrl ? (
+            {isSignedIn && showSelfAvatar && resolvedSelfAvatarUri ? (
               <Image
-                source={{ uri: avatarUrl }}
+                source={{ uri: resolvedSelfAvatarUri }}
                 style={[StyleSheet.absoluteFill, { width: '100%', height: '100%' }]}
                 contentFit="cover"
                 cachePolicy="memory-disk"
                 transition={0}
-                onError={() => setFailedSelfAvatar(avatarUrl)}
+                recyclingKey={selfId ? `profile-mini-self-${selfId}` : 'profile-mini-self'}
+                onError={() => {
+                  markSelfAvatarBroken(resolvedSelfAvatarUri);
+                  setFailedSelfAvatar(resolvedSelfAvatarUri);
+                }}
               />
             ) : null}
           </View>
@@ -314,14 +359,18 @@ export default function ProfileMainView({
             <Text style={[styles.partnerDotText, font('500'), { color: palette.partnerOtherText }]}>
               {partnerChar}
             </Text>
-            {showPartnerAvatar && partnerAvatarUrl ? (
+            {showPartnerAvatar && resolvedPartnerAvatarUri ? (
               <Image
-                source={{ uri: partnerAvatarUrl }}
+                source={{ uri: resolvedPartnerAvatarUri }}
                 style={[StyleSheet.absoluteFill, { width: '100%', height: '100%' }]}
                 contentFit="cover"
                 cachePolicy="memory-disk"
                 transition={0}
-                onError={() => setFailedPartnerAvatar(partnerAvatarUrl)}
+                recyclingKey={partnerId ? `profile-mini-partner-${partnerId}` : 'profile-mini-partner'}
+                onError={() => {
+                  markPartnerAvatarBroken(resolvedPartnerAvatarUri);
+                  setFailedPartnerAvatar(resolvedPartnerAvatarUri);
+                }}
               />
             ) : null}
           </View>

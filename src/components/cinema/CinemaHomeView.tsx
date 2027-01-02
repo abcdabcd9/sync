@@ -165,10 +165,11 @@ export default function CinemaHomeView({
       ]}
     >
       <Image
-        key={heroUseRemote ? heroRemotePoster : 'hero-placeholder'}
         source={heroSource}
         contentFit="cover"
-        transition={180}
+        cachePolicy="memory-disk"
+        transition={0}
+        recyclingKey={featured?.id ? `cinema-hero-${featured.id}` : 'cinema-hero-placeholder'}
         style={StyleSheet.absoluteFill}
         onError={
           featured && heroUseRemote
@@ -428,10 +429,11 @@ export default function CinemaHomeView({
                     ]}
                   >
                     <Image
-                      key={useRemote ? remotePoster : `thumb-placeholder-${idx}`}
                       source={thumbSource}
                       contentFit="cover"
-                      transition={180}
+                      cachePolicy="memory-disk"
+                      transition={0}
+                      recyclingKey={`cinema-thumb-${item.id}`}
                       style={StyleSheet.absoluteFill}
                       onError={
                         useRemote ? () => handlePosterLoadError(item, remotePoster) : undefined

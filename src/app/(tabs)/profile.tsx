@@ -17,6 +17,8 @@ import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
 import { convexClient } from '../../services/convex';
 import { enqueueOutboxOp, useOutboxProfileOverlay } from '../../services/offlineOutbox';
+import { getHomePartnerCardSync } from '../../services/coldStartHydration';
+import { setLocalAvatarImmediate } from '../../services/avatarDiskCache';
 import ProfileMainView from '../../components/profile/ProfileMainView';
 import ChatMediaPickerSheet, { type PickedMediaAsset } from '../../components/chat/ChatMediaPickerSheet';
 import ActionSheetModal from '../../components/ui/ActionSheetModal';
@@ -27,15 +29,17 @@ import ActionSheetModal from '../../components/ui/ActionSheetModal';
  * 性能优化：不再重复挂载整套 useChatList（避免与聊天页并发订阅 Realtime 及重复拉全量消息），
  * 改为仅读取本地好友缓存 + 聚焦时单次 head count 计数查询。
  */
+const profileFriendsCountMemory = new Map<string, number>();
+
 export default function ProfileScreen() {
   const { isDark } = useAppTheme();
   const router = useRouter();
-  const { user } = useAuth()!;
+  const { user, isConvexAuthenticated } = useAuth()!;
   const { ownerKey } = useOwnerKey();
 
   const { profile, loading: loadingProfile, refresh, updateLocalProfile } = useProfileCache(user);
-  const liveMe = useQuery(api.users.getMe, user ? {} : 'skip');
-  const liveFriends = useQuery(api.friends.listFriends, user ? {} : 'skip');
+  const liveMe = useQuery(api.users.getMe, user && isConvexAuthenticated ? {} : 'skip');
+  const liveFriends = useQuery(api.friends.listFriends, user && isConvexAuthenticated ? {} : 'skip');
   const profileOverlay = useOutboxProfileOverlay(user?.id);
   const health = useHealthData();
   const { count: favoritesCount } = useChatFavorites(user);
@@ -79,15 +83,19 @@ export default function ProfileScreen() {
   const [friendsCountState, setFriendsCountState] = useState<{
     ownerKey: string;
     count: number;
-  }>({ ownerKey, count: 0 });
+  }>(() => ({
+    ownerKey,
+    count: userId ? (profileFriendsCountMemory.get(userId) ?? 0) : 0,
+  }));
 
+  const preloadedPartnerCard = getHomePartnerCardSync(userId);
   const partnerId =
     liveMe !== undefined
       ? (liveMe?.partnerId ?? null)
-      : (health?.partnerId ?? profile?.bound_partner_id ?? null);
+      : (health?.partnerId ?? profile?.bound_partner_id ?? preloadedPartnerCard?.partnerId ?? null);
   const partnerProfiles = useQuery(
     api.users.getProfilesByIds,
-    user && partnerId ? { ids: [partnerId as Id<'users'>] } : 'skip',
+    user && isConvexAuthenticated && partnerId ? { ids: [partnerId as Id<'users'>] } : 'skip',
   );
   const livePartner = partnerProfiles?.[0] ?? null;
 
@@ -101,6 +109,7 @@ export default function ProfileScreen() {
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
+          profileFriendsCountMemory.set(uid, parsed.length);
           setFriendsCountState({ ownerKey: ownerSnapshot, count: parsed.length });
         }
       }
@@ -118,6 +127,7 @@ export default function ProfileScreen() {
             }),
           ]);
           if (activeUserIdRef.current !== uid) return;
+          profileFriendsCountMemory.set(uid, list.length);
           setFriendsCountState({ ownerKey: ownerSnapshot, count: list.length });
           AsyncStorage.setItem(
             `@friends_list_${uid}`,
@@ -127,9 +137,15 @@ export default function ProfileScreen() {
                 sync_id: f.syncId,
                 nickname: f.nickname,
                 username: f.username,
+                bio: f.bio ?? null,
                 avatar_url: f.avatarUrl,
+                cover_url: f.coverUrl ?? null,
                 remark: f.remark,
                 is_starred: Boolean(f.isStarred),
+                isMuted: Boolean(f.isMuted),
+                isBlocked: Boolean(f.isBlocked),
+                hideMyMoments: Boolean(f.hideMyMoments),
+                hideTheirMoments: Boolean(f.hideTheirMoments),
               })),
             ),
           ).catch(() => {});
@@ -180,17 +196,21 @@ export default function ProfileScreen() {
     }, [refresh, refreshFriendsCount, userId, setLocalAvatarUri, setLocalCoverUri]),
   );
 
+  const matchedPartnerCard =
+    partnerId && preloadedPartnerCard?.partnerId === partnerId ? preloadedPartnerCard : null;
   const resolvedPartnerName =
     (livePartner?.nickname || livePartner?.username || '').trim() ||
+    matchedPartnerCard?.partnerName ||
     profile?.bound_partner_nickname ||
     null;
-  const resolvedPartnerAvatarUrl = livePartner?.avatarUrl ?? null;
+  const resolvedPartnerAvatarUrl =
+    livePartner?.avatarUrl ?? matchedPartnerCard?.partnerAvatarUrl ?? null;
 
   const friendsCount = Array.isArray(liveFriends)
     ? liveFriends.length
     : friendsCountState.ownerKey === ownerKey
       ? friendsCountState.count
-      : 0;
+      : (userId ? (profileFriendsCountMemory.get(userId) ?? 0) : 0);
 
   const isSignedIn = Boolean(user);
   const nickname = isSignedIn ? liveMe?.nickname || profile?.nickname || '我的昵称' : '本地账户';
@@ -218,6 +238,7 @@ export default function ProfileScreen() {
     try {
       const savedUri = await saveNormalizedProfileImage(sourceUri, 'profile_cover', userId, 1920);
       setLocalCoverUri(savedUri);
+      void setLocalAvatarImmediate(userId, 'cover', savedUri);
       await AsyncStorage.setItem(`@profile_cover_${userId}`, savedUri);
       enqueueOutboxOp(userId, {
         kind: 'profile.update',
@@ -262,12 +283,12 @@ export default function ProfileScreen() {
   };
 
   const resolvedAvatarUrl = isSignedIn
-    ? profileOverlay?.avatarLocalUri || liveMe?.avatarUrl || localAvatarUri || profile?.avatar_url || null
+    ? profileOverlay?.avatarLocalUri || localAvatarUri || liveMe?.avatarUrl || profile?.avatar_url || null
     : null;
   const resolvedCoverUrl = isSignedIn
     ? profileOverlay?.clearCover
       ? null
-      : profileOverlay?.coverLocalUri || liveMe?.coverUrl || localCoverUri || profile?.cover_url || null
+      : profileOverlay?.coverLocalUri || localCoverUri || liveMe?.coverUrl || profile?.cover_url || null
     : null;
   const effectiveNickname = profileOverlay?.nickname ?? nickname;
   const effectiveBioText = profileOverlay?.bio ?? bioText;
@@ -278,6 +299,8 @@ export default function ProfileScreen() {
         dark={isDark}
         isSignedIn={isSignedIn}
         loadingProfile={loadingProfile}
+        selfId={userId}
+        partnerId={partnerId}
         avatarUrl={resolvedAvatarUrl}
         coverUrl={resolvedCoverUrl}
         nickname={effectiveNickname}

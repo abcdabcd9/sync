@@ -136,6 +136,11 @@ function hydrateFavBucket(storageKey: string): Promise<void> {
   return b.loadingPromise;
 }
 
+export function prefetchChatFavorites(userId: string | null | undefined): Promise<void> {
+  if (!userId) return Promise.resolve();
+  return hydrateFavBucket(`${KEY_PREFIX}${userId}`);
+}
+
 function mutateFavBucket(storageKey: string, compute: (base: FavoriteItem[]) => FavoriteItem[]): void {
   const b = getFavBucket(storageKey);
   const next = compute(b.items);

@@ -173,6 +173,7 @@ export function formatAgoraPreview(msg: LocalChatMessage | null | undefined): st
   if (msg.subtype === 'SYNC_PARTNER_INVITE') return '[健康搭子邀请]';
   if (msg.subtype === 'SYNC_PARTNER_ACCEPTED') return '你们已成为健康搭子！';
   if (msg.subtype === 'SYNC_PARTNER_REJECTED') return '已拒绝健康搭子邀请';
+  if (msg.subtype === 'SYNC_PARTNER_CANCELLED') return '已取消健康搭子邀请';
   if (msg.subtype === 'SYNC_PARTNER_UNBOUND') return '已解除健康守护伴侣关系';
   if (msg.type === 'action') return msg.text || '撤回了一条消息';
   const rawText = (msg.text || '').trim();

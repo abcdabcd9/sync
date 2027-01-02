@@ -1,8 +1,12 @@
 // --- START OF FILE src/hooks/chat/useSignedMediaUrl.ts ---
 import { useEffect, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
 import { convexClient } from '../../services/convex';
+
+const SIGNED_URL_STORAGE_PREFIX = '@signed_url_cache_v1_';
+const MAX_PERSISTED_ENTRIES = 300;
 
 const R2_PREFIX = 'r2:';
 const CONVEX_STORAGE_PREFIX = 'convex:';
@@ -36,6 +40,9 @@ export function setSignedUrlOwner(ownerId: string | null, forceBump: boolean = f
     retryVersion += 1;
     cache.clear();
     inflight.clear();
+    if (next) {
+      void preloadSignedUrlCache(next);
+    }
     for (const notify of identitySubscribers) {
       try {
         notify();
@@ -65,6 +72,67 @@ interface CacheEntry {
 
 const cache = new Map<string, CacheEntry>();
 const inflight = new Map<string, Promise<string | null>>();
+let persistSignedTimer: ReturnType<typeof setTimeout> | null = null;
+
+function schedulePersistSignedUrlCache(ownerId: string | null): void {
+  if (!ownerId) return;
+  if (persistSignedTimer) return;
+  persistSignedTimer = setTimeout(() => {
+    persistSignedTimer = null;
+    if (currentOwnerId !== ownerId) return;
+    const prefix = `${ownerId}::`;
+    const now = Date.now();
+    const entries: [string, CacheEntry][] = [];
+    for (const [k, entry] of cache.entries()) {
+      if (k.startsWith(prefix) && entry.expiresAt > now) {
+        entries.push([k, entry]);
+      }
+    }
+    const trimmed = entries.slice(-MAX_PERSISTED_ENTRIES);
+    void AsyncStorage.setItem(
+      `${SIGNED_URL_STORAGE_PREFIX}${ownerId}`,
+      JSON.stringify(trimmed),
+    ).catch(() => {});
+  }, 400);
+}
+
+/** 冷启动/切号时预加载持久化预签名 URL，确保 R2 图片在重启后直接命中 expo-image 磁盘缓存不重签不闪图 */
+export async function preloadSignedUrlCache(ownerId: string | null | undefined): Promise<void> {
+  if (!ownerId) return;
+  try {
+    const raw = await AsyncStorage.getItem(`${SIGNED_URL_STORAGE_PREFIX}${ownerId}`);
+    if (!raw) return;
+    if (currentOwnerId && currentOwnerId !== ownerId) return;
+    const parsed = JSON.parse(raw) as [string, CacheEntry][] | null;
+    if (!Array.isArray(parsed)) return;
+    const now = Date.now();
+    const prefix = `${ownerId}::`;
+    let hydrated = 0;
+    for (const item of parsed) {
+      if (!Array.isArray(item) || item.length !== 2) continue;
+      const [k, entry] = item;
+      if (
+        typeof k === 'string' &&
+        k.startsWith(prefix) &&
+        entry &&
+        typeof entry.url === 'string' &&
+        typeof entry.expiresAt === 'number' &&
+        entry.expiresAt > now &&
+        !cache.has(k)
+      ) {
+        cache.set(k, entry);
+        hydrated += 1;
+      }
+    }
+    if (hydrated > 0) {
+      for (const notify of identitySubscribers) {
+        try {
+          notify();
+        } catch {}
+      }
+    }
+  } catch {}
+}
 
 export function toStoragePath(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -99,6 +167,7 @@ function cacheSet(cacheKey: string, url: string, ttlSeconds: number): void {
     if (oldest === undefined) break;
     cache.delete(oldest);
   }
+  schedulePersistSignedUrlCache(currentOwnerId);
 }
 
 function cacheGet(cacheKey: string): string | null {

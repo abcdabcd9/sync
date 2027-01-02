@@ -944,13 +944,14 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   useEffect(() => {
     const uid = ownerKey ? ownerKey.split('::')[0]?.trim() : '';
     if (!uid || uid === 'anon' || !player || restoredSessionUidRef.current === uid) return;
-    restoredSessionUidRef.current = uid;
     const key = buildCinemaSessionKey(ownerKey);
     if (!key) return;
     let cancelled = false;
     void AsyncStorage.getItem(key)
       .then(async (raw) => {
-        if (cancelled || !raw || currentUrlRef.current) return;
+        if (cancelled) return;
+        restoredSessionUidRef.current = uid;
+        if (!raw || currentUrlRef.current) return;
         const parsed = JSON.parse(raw) as Partial<PersistedCinemaSession> | null;
         if (
           !parsed ||
@@ -1040,6 +1041,27 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       cancelled = true;
     };
   }, [ownerKey, player, publishLocalLoad, clearRecoverySeekSub]);
+
+  // 播放期间每 15 秒静默刷新断点快照，即使直接强杀进程重启也能恢复到最近播放秒数
+  useEffect(() => {
+    if (!currentUrl || !player) return undefined;
+    const interval = setInterval(() => {
+      if (!currentUrlRef.current) return;
+      const curTime = player.currentTime > 0 ? player.currentTime : lastGoodTimeRef.current;
+      const safeTime = isFinite(curTime) && curTime > 0 ? curTime : 0;
+      void persistCinemaSession(ownerKeyRef.current, {
+        url: currentUrlRef.current,
+        pageUrl: episodePageUrlRef.current ?? null,
+        title: customTitleRef.current ?? null,
+        episodeLabel: currentEpisodeLabelRef.current ?? null,
+        time: safeTime,
+        isLocal: isLocalMediaRef.current,
+        roomId: cinemaRoomIdRef.current ?? null,
+        savedAt: Date.now(),
+      });
+    }, 15_000);
+    return () => clearInterval(interval);
+  }, [currentUrl, player]);
 
   // 🐞 修复「最小化后点悬浮窗/影院卡回到影院，视频从 0 秒重播」：
   //    remoteCommand 由 useSyncRoom 持有（CinemaProvider 内），影院页卸载后仍残留。

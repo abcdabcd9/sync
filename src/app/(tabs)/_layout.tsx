@@ -24,6 +24,8 @@ import CustomTabBar from '../../components/CustomTabBar';
 import { CinemaHomeBlurContext } from '../../components/cinema/CinemaHomeBlurContext';
 import { haptic } from '../../constants/haptics';
 import { useAppTheme } from '../../context/ThemeContext';
+import { useAuth } from '../../hooks/useAuth';
+import { getLastActiveTabSync, setLastActiveTab } from '../../services/coldStartHydration';
 
 const PRIMARY_TABS = [
   { name: 'index', title: '首页', href: '/' },
@@ -58,8 +60,15 @@ export default function TabsLayout() {
   const blurTarget = useRef<ComponentRef<typeof View> | null>(null);
   const pagerRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const isUserSwipingRef = useRef(false);
-  const lastSyncedIdxRef = useRef(0);
-  const [pagerProgress] = useState(() => new Animated.Value(0));
+  const { user } = useAuth()!;
+  const restoredInitialTab = getLastActiveTabSync(user?.id);
+  const restoredInitialIdx = Math.max(
+    0,
+    PRIMARY_TABS.findIndex((t) => t.name === restoredInitialTab),
+  );
+  const lastSyncedIdxRef = useRef(restoredInitialIdx);
+  const restoredTabForUidRef = useRef<string | null>(null);
+  const [pagerProgress] = useState(() => new Animated.Value(restoredInitialIdx));
   const { isDark } = useAppTheme();
   const { width: winWidth } = useWindowDimensions();
 
@@ -73,6 +82,32 @@ export default function TabsLayout() {
     const idx = PRIMARY_TABS.findIndex((t) => t.name === currentRouteName);
     return idx >= 0 ? idx : 0;
   }, [currentRouteName]);
+
+  // 冷启动无感恢复上次退出时所在的 Tab（Splash 期间已同步读取磁盘，此处首帧直接落位）
+  useEffect(() => {
+    const uid = user?.id ?? null;
+    if (!uid || restoredTabForUidRef.current === uid) return;
+    restoredTabForUidRef.current = uid;
+    const saved = getLastActiveTabSync(uid);
+    if (saved && saved !== currentRouteName) {
+      const idx = PRIMARY_TABS.findIndex((t) => t.name === saved);
+      if (idx >= 0) {
+        lastSyncedIdxRef.current = idx;
+        pagerProgress.setValue(idx);
+        if (winWidth > 0) {
+          pagerRef.current?.scrollTo({ x: idx * winWidth, animated: false });
+        }
+        navigation.navigate(saved);
+      }
+    }
+  }, [user?.id, currentRouteName, navigation, pagerProgress, winWidth]);
+
+  // 每次停留 Tab 稳定后静默持久化，下次重启原样复原
+  useEffect(() => {
+    if (!user?.id) return;
+    if (restoredTabForUidRef.current !== user.id) return;
+    setLastActiveTab(user.id, currentRouteName);
+  }, [user?.id, currentRouteName]);
 
   // 冷启动预加载全部 4 个主 Tab，确保不切走当前页的前提下：
   // 1) Dock 栏第 0 帧完整显示 4 个按钮；

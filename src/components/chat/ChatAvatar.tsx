@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { DeviceEventEmitter, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Image } from 'expo-image';
 import { useSharedTypography } from '../ui/sharedTypography';
+import { useLocalAvatarUri } from '../../services/avatarDiskCache';
 import { pickAvatarSwatch } from './chatDesign';
 
 export interface ChatAvatarProps {
@@ -16,8 +17,8 @@ export interface ChatAvatarProps {
 
 /**
  * 聊天模块统一柔和方圆头像（Figma `07 · 聊天与联系人`：列表 48×48 r14 / 详情 96×96 r24）。
- * 有真实 `avatarUrl` 时通过 expo-image 内存+磁盘缓存展示（零闪图），底层同步保留首字兜底，
- * 即使切深浅色或图片瞬态异常也绝不会出现空白头像。
+ * 优先走 `documentDirectory/avatar_cache/` 本地持久化 `file://` 渲染（第 0 帧零网络、零闪图），
+ * 底层同步保留首字兜底，断网重连自动静默修复加载失败的头像，绝不因 URL 切换破坏已有位图。
  */
 export default React.memo(function ChatAvatar({
   seed,
@@ -33,8 +34,17 @@ export default React.memo(function ChatAvatar({
   const resolvedRadius = radius ?? Math.round(size * 0.29);
   const initial = (name || '友').trim().slice(0, 1).toUpperCase();
   const fontSize = size < 24 ? Math.max(8, Math.round(size * 0.52)) : Math.max(14, Math.round(size * 0.39));
+  const { uri: resolvedUri, markBroken } = useLocalAvatarUri(seed || null, avatarUrl ?? null, 'avatar');
   const [failedUri, setFailedUri] = useState<string | null>(null);
-  const showImage = Boolean(avatarUrl && failedUri !== avatarUrl);
+
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      setFailedUri(null);
+    });
+    return () => sub.remove();
+  }, []);
+
+  const showImage = Boolean(resolvedUri && failedUri !== resolvedUri);
 
   return (
     <View
@@ -62,15 +72,18 @@ export default React.memo(function ChatAvatar({
       >
         {initial}
       </Text>
-      {showImage && avatarUrl ? (
+      {showImage && resolvedUri ? (
         <Image
-          source={{ uri: avatarUrl }}
+          source={{ uri: resolvedUri }}
           style={[StyleSheet.absoluteFill, { width: size, height: size, borderRadius: resolvedRadius }]}
           contentFit="cover"
           cachePolicy="memory-disk"
           transition={0}
-          recyclingKey={avatarUrl}
-          onError={() => setFailedUri(avatarUrl)}
+          recyclingKey={seed || name || 'avatar'}
+          onError={() => {
+            markBroken(resolvedUri);
+            setFailedUri(resolvedUri);
+          }}
         />
       ) : null}
     </View>

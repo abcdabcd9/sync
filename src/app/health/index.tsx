@@ -16,11 +16,13 @@ import { StatusBar } from 'expo-status-bar';
 import { useHealthData } from '../../hooks/useHealthData';
 import { useAuth } from '../../hooks/useAuth';
 import { useHealthV2Store, type HealthCategoryKey } from '../../hooks/health/useHealthV2Store';
+import { getHomePartnerCardSync } from '../../services/coldStartHydration';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
 import GlassSurface from '../../components/ui/GlassSurface';
 import SemanticIcon from '../../components/ui/SemanticIcon';
 import SpringGlassPressable from '../../components/ui/SpringGlassPressable';
+import ChatAvatar from '../../components/chat/ChatAvatar';
 import HealthGoalAndManageModals, { type HealthModalKind } from '../../components/health/HealthGoalAndManageModals';
 import { getDeviceLayout } from '../../components/ui/adaptiveLayout';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
@@ -44,6 +46,11 @@ const SHARING_LABELS: Record<string, string> = {
   cycle: '经期管理',
 };
 type HealthSegment = 'summary' | 'sharing' | 'browse';
+
+const healthPrefsMemoryCache = new Map<
+  string,
+  { summaryPrefs: Record<string, boolean> | null; sharingPrefs: Record<string, boolean> }
+>();
 
 interface SparkBarProps {
   color: string;
@@ -111,6 +118,7 @@ export default function HealthDetailScreen() {
     maxWater,
     partnerId,
     partnerData,
+    profile,
     dateAnomalyNotice,
     clearDateAnomalyNotice,
   } = useHealthData()!;
@@ -118,6 +126,14 @@ export default function HealthDetailScreen() {
   const { data: v2, updateData: updateV2 } = useHealthV2Store(user?.id);
 
   const uid = user?.id || 'guest';
+  const partnerCardSnap = getHomePartnerCardSync(user?.id);
+  const partnerDisplayName =
+    (partnerCardSnap?.partnerId === partnerId ? partnerCardSnap?.partnerName : null) ||
+    profile?.bound_partner_nickname ||
+    '我的搭子';
+  const partnerDisplayAvatar =
+    partnerCardSnap?.partnerId === partnerId ? partnerCardSnap?.partnerAvatarUrl : null;
+
   const [segment, setSegment] = useState<HealthSegment>('summary');
   const [sharedGoalModal, setSharedGoalModal] = useState<HealthModalKind>(null);
   const [todayLabel] = useState(() => formatHealthDateLabel(new Date()));
@@ -125,13 +141,16 @@ export default function HealthDetailScreen() {
     owner: string;
     summaryPrefs: Record<string, boolean> | null;
     sharingPrefs: Record<string, boolean>;
-  }>({
-    owner: uid,
-    summaryPrefs: null,
-    sharingPrefs: { water: true, diet: true },
+  }>(() => {
+    const cached = healthPrefsMemoryCache.get(uid);
+    return {
+      owner: uid,
+      summaryPrefs: cached?.summaryPrefs ?? null,
+      sharingPrefs: cached?.sharingPrefs ?? {},
+    };
   });
   const summaryPrefs = prefsState.owner === uid ? prefsState.summaryPrefs : null;
-  const sharingPrefs = prefsState.owner === uid ? prefsState.sharingPrefs : { water: true, diet: true };
+  const sharingPrefs = prefsState.owner === uid ? prefsState.sharingPrefs : {};
 
   useFocusEffect(
     useCallback(() => {
@@ -140,22 +159,21 @@ export default function HealthDetailScreen() {
         .then((raw) => {
           if (cancelled) return;
           if (!raw) {
-            setPrefsState({
-              owner: uid,
-              summaryPrefs: null,
-              sharingPrefs: { water: true, diet: true },
-            });
+            const next = { summaryPrefs: null, sharingPrefs: {} };
+            healthPrefsMemoryCache.set(uid, next);
+            setPrefsState({ owner: uid, ...next });
             return;
           }
           const parsed = JSON.parse(raw) as {
             summaryItems?: Record<string, boolean>;
             sharingPerms?: Record<string, boolean>;
           };
-          setPrefsState({
-            owner: uid,
+          const next = {
             summaryPrefs: parsed?.summaryItems ?? null,
-            sharingPrefs: parsed?.sharingPerms ?? { water: true, diet: true },
-          });
+            sharingPrefs: parsed?.sharingPerms ?? {},
+          };
+          healthPrefsMemoryCache.set(uid, next);
+          setPrefsState({ owner: uid, ...next });
         })
         .catch(() => {});
       return () => {
@@ -671,14 +689,17 @@ export default function HealthDetailScreen() {
                     ]}
                   >
                     <View style={styles.shareHeroTop}>
-                      <View style={[styles.partnerAvatar, { backgroundColor: palette.trackBg }]}>
-                        <Text style={[styles.partnerAvatarText, font('600'), { color: palette.primaryText }]}>
-                          搭
-                        </Text>
-                      </View>
+                      <ChatAvatar
+                        seed={partnerId}
+                        name={partnerDisplayName}
+                        avatarUrl={partnerDisplayAvatar}
+                        size={42}
+                        radius={21}
+                        dark={isDark}
+                      />
                       <View style={styles.shareHeroMeta}>
                         <Text style={[styles.shareHeroTitle, font('600'), { color: palette.primaryText }]}>
-                          我的搭子
+                          {partnerDisplayName}
                         </Text>
                         <Text style={[healthType.caption, font('400'), { color: palette.secondaryText }]}>
                           今日饮水 {partnerWater} mL，三餐 {partnerMealsDone}/{MEALS.length} 餐

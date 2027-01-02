@@ -617,7 +617,7 @@ export default function ChatFavoritesScreen() {
         )}
 
         <View style={[styles.card, { backgroundColor: palette.cardBg }]}>
-          {favorites.count === 0 ? (
+          {!favorites.loaded ? null : favorites.count === 0 ? (
             <View style={styles.empty}>
               <SemanticIcon name="starOutline" size={38} color={palette.mutedText} />
               <Text style={[chatType.rowTitle, font('500'), { color: palette.primaryText }]}>

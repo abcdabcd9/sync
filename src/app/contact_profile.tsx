@@ -10,6 +10,7 @@ import type { Id } from '../../convex/_generated/dataModel';
 import { useAppTheme } from '../context/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import { useHealthData } from '../hooks/useHealthData';
+import { getCachedFriendSync, patchCachedFriendSync } from '../hooks/chat/useChatList';
 import { sendAgoraChatMessage } from '../services/agoraChat';
 import { useOutboxFriendMetaOverlay } from '../services/offlineOutbox';
 import { haptic } from '../constants/haptics';
@@ -32,7 +33,7 @@ export default function ContactProfileScreen() {
   const palette = isDark ? chatColors.dark : chatColors.light;
   const font = useSharedTypography();
   const router = useRouter();
-  const { user } = useAuth()!;
+  const { user, isConvexAuthenticated } = useAuth()!;
   const health = useHealthData();
 
   const { id, nickname, sync_id, username, remark } =
@@ -40,28 +41,38 @@ export default function ContactProfileScreen() {
 
   const liveProfiles = useQuery(
     api.users.getProfilesByIds,
-    user && id ? { ids: [id as Id<'users'>] } : 'skip',
+    user && isConvexAuthenticated && id ? { ids: [id as Id<'users'>] } : 'skip',
   );
-  const liveFriends = useQuery(api.friends.listFriends, user && id ? {} : 'skip');
+  const liveFriends = useQuery(
+    api.friends.listFriends,
+    user && isConvexAuthenticated && id ? {} : 'skip',
+  );
   const metaOverlay = useOutboxFriendMetaOverlay(user?.id, id);
 
-  // 本地缓存兜底：离线或云端首帧尚未到达时立刻展示 Sync ID / 头像 / 备注，避免详情页缺字空白
+  // 本地缓存兜底：第 0 帧直接同步命中内存好友镜像，离线或云端首帧尚未到达时零空白零闪烁
   const [cachedFriend, setCachedFriend] = useState<{
     id: string;
-    nickname?: string;
-    remark?: string;
-    syncId?: string;
-    sync_id?: string;
-    username?: string;
+    nickname?: string | null;
+    remark?: string | null;
+    syncId?: string | null;
+    sync_id?: string | null;
+    username?: string | null;
     avatarUrl?: string | null;
     avatar_url?: string | null;
     bio?: string | null;
-  } | null>(null);
+  } | null>(() => getCachedFriendSync(user?.id, id));
 
   useEffect(() => {
     let cancelled = false;
     if (!user?.id || !id) {
       queueMicrotask(() => setCachedFriend(null));
+      return () => { cancelled = true; };
+    }
+    const syncHit = getCachedFriendSync(user.id, id);
+    if (syncHit) {
+      queueMicrotask(() => {
+        if (!cancelled) setCachedFriend(syncHit);
+      });
       return () => { cancelled = true; };
     }
     void AsyncStorage.getItem(`@friends_list_${user.id}`)
@@ -89,6 +100,19 @@ export default function ContactProfileScreen() {
     cachedFriend && id && String(cachedFriend.id) === String(id) ? cachedFriend : null;
   const liveProfile = liveProfiles?.[0] ?? null;
   const liveFriendEntry = liveFriends?.find((f) => f.id === id) ?? null;
+
+  // 云端资料到达时静默回写本地好友缓存，保证离线查看该联系人时 bio / cover / avatar 永远齐全
+  useEffect(() => {
+    if (!user?.id || !id || !liveProfile) return;
+    patchCachedFriendSync(user.id, id, {
+      nickname: liveProfile.nickname,
+      username: liveProfile.username,
+      sync_id: liveProfile.syncId,
+      avatar_url: liveProfile.avatarUrl ?? null,
+      cover_url: liveProfile.coverUrl ?? null,
+      bio: liveProfile.bio ?? null,
+    });
+  }, [user?.id, id, liveProfile]);
 
   const liveRemark =
     metaOverlay?.remark !== undefined
@@ -203,7 +227,7 @@ export default function ContactProfileScreen() {
         </Pressable>
       }
     >
-      <View key={isDark ? 'profile-body-dark' : 'profile-body-light'}>
+      <View>
       <View style={styles.profileHeader}>
         <ChatAvatar
           seed={id || displayName}

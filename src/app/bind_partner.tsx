@@ -1,6 +1,6 @@
 // --- START OF FILE src/app/bind_partner.tsx ---
 import type { FriendProfile } from '../hooks/chat/useChatList';
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Platform, View, Text, StyleSheet, FlatList, Pressable, Alert, Modal, ScrollView, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -12,9 +12,11 @@ import { useAppTheme } from '../context/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import { useHealthData } from '../hooks/useHealthData';
 import { buildProfileCacheKey } from '../hooks/profile/useProfileCache';
+import { useConvexAuth, useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
 import { convexClient } from '../services/convex';
+import { sendAgoraChatMessage } from '../services/agoraChat';
 import { enqueueOutboxOp, useOutboxPartnerAuthOverlay } from '../services/offlineOutbox';
 import { sendPushNotification } from '../services/pushService';
 import FigmaSwitch from '../components/ui/FigmaSwitch';
@@ -43,8 +45,8 @@ const PARTNER_SHARING_MODULES: readonly { key: string; label: string }[] = [
 ];
 
 const DEFAULT_SHARING_PERMS: Record<string, boolean> = {
-  water: true,
-  diet: true,
+  water: false,
+  diet: false,
   activity: false,
   sleep: false,
   body: false,
@@ -53,6 +55,25 @@ const DEFAULT_SHARING_PERMS: Record<string, boolean> = {
   medication: false,
   cycle: false,
 };
+
+interface PendingPartnerInviteItem {
+  inviteId?: string;
+  peerId: string;
+  peerName: string;
+  peerAvatarUrl?: string | null;
+  clientMsgId?: string | null;
+  createdAt?: number;
+}
+
+interface PartnerPageMemoryEntry {
+  friends: FriendProfile[];
+  boundPartnerId: string | null;
+  outgoingInvite: PendingPartnerInviteItem | null;
+  incomingInvites: PendingPartnerInviteItem[];
+  sharingPerms: Record<string, boolean>;
+}
+
+const partnerPageMemoryCache = new Map<string, PartnerPageMemoryEntry>();
 
 interface PartnerIdentity { userId: string | null; epoch: number }
 interface PartnerPageData {
@@ -67,23 +88,36 @@ export default function BindPartnerScreen() {
   const { colors: palette } = useAppTheme();
   const router = useRouter();
   const { user, authEpoch } = useAuth()!; // This page mounts inside AuthProvider.
-  // 🌐 全局健康上下文：解绑/绑定后必须同步刷新，否则首页伴侣卡片要等冷启动才更新
-  //    partnerId 同时作为断网兜底数据源：全局已恢复的绑定关系可直接复用，无需等网络
+  const { isAuthenticated: isConvexAuthenticated } = useConvexAuth();
   const { refreshPartner, partnerId: globalPartnerId } = useHealthData()!; // This page mounts inside HealthProvider.
 
-  // 🛡️ L4-R2：页面数据与「数据归属身份」必须**原子一致**。
-  //    旧实现把 friends / boundPartnerId / loading 拆成三个独立 useState，
-  //    再用一个独立的 stateOwnerKey 标记归属，导致「归属已推进、兄弟字段仍是
-  //    旧账号值」的中间态：
-  //      · RPC 先返回 → claimStateOwner(B) 但 friends 仍是 A 的 → A 好友复活（B3-L4-06）
-  //      · 缓存恢复只写数据不推进归属 → B 的合法离线缓存被整体屏蔽（B3-L4-07）
-  //    现在四个 state 只允许经由 commitPageState 一次性提交（同一批次内落地），
-  //    归属推进与内容更新不可分割，结构上不可能出现「owner 与内容不一致」的
-  //    可见状态。stateOwnerKey 与数据同批更新，因此渲染期比对即可安全派生。
-  const [friends, setFriends] = useState<FriendProfile[]>([]);
-  const [boundPartnerId, setBoundPartnerId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const initialMem = user?.id ? partnerPageMemoryCache.get(user.id) : undefined;
+  const [friends, setFriends] = useState<FriendProfile[]>(() => initialMem?.friends ?? []);
+  const [boundPartnerId, setBoundPartnerId] = useState<string | null>(
+    () => initialMem?.boundPartnerId ?? globalPartnerId ?? null,
+  );
+  const [loading, setLoading] = useState(() => !initialMem);
   const [stateOwnerKey, setStateOwnerKey] = useState(`${user?.id ?? ''}::${authEpoch}`);
+  const [pendingInvite, setPendingInvite] = useState<PendingPartnerInviteItem | null>(
+    () => initialMem?.outgoingInvite ?? null,
+  );
+  const [incomingInvites, setIncomingInvites] = useState<PendingPartnerInviteItem[]>(
+    () => initialMem?.incomingInvites ?? [],
+  );
+  const [sharingModalVisible, setSharingModalVisible] = useState(false);
+  const [sharingPerms, setSharingPerms] = useState<Record<string, boolean>>(
+    () => initialMem?.sharingPerms ?? DEFAULT_SHARING_PERMS,
+  );
+
+  // 实时订阅云端待处理搭子邀请（含我发出的 + 对方发给我的），无需手动刷新
+  const livePendingInvites = useQuery(
+    api.friends.listPendingPartnerInvites,
+    user?.id && isConvexAuthenticated ? {} : 'skip',
+  );
+  const liveMe = useQuery(
+    api.users.getMe,
+    user?.id && isConvexAuthenticated ? {} : 'skip',
+  );
   // 供同步读取的镜像（渲染期禁止读写 ref，故仅在 effect 内同步）。
   const pageStateRef = useRef({ ownerKey: stateOwnerKey, friends, boundPartnerId, loading });
   useEffect(() => {
@@ -195,6 +229,12 @@ export default function BindPartnerScreen() {
             if (cachedData.boundPartnerId !== undefined && cachedData.boundPartnerId !== null) {
               patch.boundPartnerId = cachedData.boundPartnerId;
               hasLocalData = true;
+            }
+            if (cachedData.outgoingInvite && typeof cachedData.outgoingInvite === 'object') {
+              runIfCurrentRef.current!(origin, () => setPendingInvite(cachedData.outgoingInvite));
+            }
+            if (Array.isArray(cachedData.incomingInvites)) {
+              runIfCurrentRef.current!(origin, () => setIncomingInvites(cachedData.incomingInvites));
             }
           }
           // 缓存已渲染 → 立刻结束 loading，绝不卡在转圈状态
@@ -313,15 +353,35 @@ export default function BindPartnerScreen() {
           nickname: f.nickname,
           sync_id: f.syncId,
           avatar_url: f.avatarUrl,
+          bio: f.bio ?? null,
+          cover_url: f.coverUrl ?? null,
           remark: f.remark ?? undefined,
+          isMuted: f.isMuted,
+          isBlocked: f.isBlocked,
+          hideMyMoments: f.hideMyMoments,
+          hideTheirMoments: f.hideTheirMoments,
         }));
         commitPageStateRef.current!(origin, { friends: nextFriends });
 
         if (!isIdentityCurrent(origin)) return;
+        const prevMem = partnerPageMemoryCache.get(origin.userId);
+        partnerPageMemoryCache.set(origin.userId, {
+          friends: nextFriends,
+          boundPartnerId: currentPartnerId,
+          outgoingInvite: prevMem?.outgoingInvite ?? null,
+          incomingInvites: prevMem?.incomingInvites ?? [],
+          sharingPerms: prevMem?.sharingPerms ?? DEFAULT_SHARING_PERMS,
+        });
         try {
           await AsyncStorage.setItem(
             partnerPageCacheKey,
-            JSON.stringify({ friends: nextFriends, boundPartnerId: currentPartnerId, cachedAt: Date.now() })
+            JSON.stringify({
+              friends: nextFriends,
+              boundPartnerId: currentPartnerId,
+              outgoingInvite: prevMem?.outgoingInvite ?? null,
+              incomingInvites: prevMem?.incomingInvites ?? [],
+              cachedAt: Date.now(),
+            }),
           );
         } catch (writeError) {
           console.warn('⚠️ 写入守护伴侣页缓存失败:', (writeError as { message?: unknown } | null)?.message ?? writeError);
@@ -354,9 +414,78 @@ export default function BindPartnerScreen() {
     // 🛡️ B3-06：依赖 authEpoch，同账号新会话必须重新加载并作废旧闭包。
   }, [user, authEpoch, globalPartnerId, isIdentityCurrent]);
 
-  const [pendingInvite, setPendingInvite] = useState<{ friendId: string; friendName: string } | null>(null);
-  const [sharingModalVisible, setSharingModalVisible] = useState(false);
-  const [sharingPerms, setSharingPerms] = useState<Record<string, boolean>>(DEFAULT_SHARING_PERMS);
+  // 实时派生云端待处理搭子邀请（发出/收到），离线或首帧未达时平滑回退到本地持久化态
+  const liveOutgoingInvite = useMemo<PendingPartnerInviteItem | null | undefined>(() => {
+    if (livePendingInvites === undefined) return undefined;
+    const first = livePendingInvites.outgoing?.[0];
+    if (!first) return null;
+    return {
+      inviteId: String(first.inviteId),
+      peerId: String(first.peerId),
+      peerName: first.peerNickname || first.peerUsername || '好友',
+      peerAvatarUrl: first.peerAvatarUrl ?? null,
+      clientMsgId: first.clientMsgId ?? null,
+      createdAt: first.createdAt,
+    };
+  }, [livePendingInvites]);
+
+  const liveIncomingInvites = useMemo<PendingPartnerInviteItem[] | undefined>(() => {
+    if (livePendingInvites === undefined) return undefined;
+    return (livePendingInvites.incoming ?? []).map((inv) => ({
+      inviteId: String(inv.inviteId),
+      peerId: String(inv.peerId),
+      peerName: inv.peerNickname || inv.peerUsername || '好友',
+      peerAvatarUrl: inv.peerAvatarUrl ?? null,
+      clientMsgId: inv.clientMsgId ?? null,
+      createdAt: inv.createdAt,
+    }));
+  }, [livePendingInvites]);
+
+  const effectiveOutgoingInvite =
+    liveOutgoingInvite !== undefined ? liveOutgoingInvite : pendingInvite;
+  const effectiveIncomingInvites =
+    liveIncomingInvites !== undefined ? liveIncomingInvites : incomingInvites;
+
+  // 实时同步 liveMe.partnerId（例如对方刚刚同意了我的搭子邀请，当前页立即变成已绑定）
+  useEffect(() => {
+    if (!user?.id || !liveMe) return;
+    if (String(liveMe.id) !== user.id) return;
+    const livePartner = liveMe.partnerId ? String(liveMe.partnerId) : null;
+    const origin = { userId: user.id, epoch: authEpoch };
+    if (pageStateRef.current.boundPartnerId !== livePartner) {
+      queueMicrotask(() => {
+        commitPageStateRef.current?.(origin, { boundPartnerId: livePartner });
+        if (livePartner) {
+          setPendingInvite(null);
+        }
+      });
+      void refreshPartner(livePartner);
+    }
+  }, [liveMe, user, authEpoch, refreshPartner]);
+
+  // 云端待处理搭子邀请到达时静默持久化到内存与磁盘（供下次离线/冷启动秒开）
+  useEffect(() => {
+    if (!user?.id || liveOutgoingInvite === undefined || liveIncomingInvites === undefined) return;
+    const prevMem = partnerPageMemoryCache.get(user.id);
+    partnerPageMemoryCache.set(user.id, {
+      friends: pageStateRef.current.friends.length > 0 ? pageStateRef.current.friends : (prevMem?.friends ?? []),
+      boundPartnerId: pageStateRef.current.boundPartnerId,
+      outgoingInvite: liveOutgoingInvite,
+      incomingInvites: liveIncomingInvites,
+      sharingPerms: prevMem?.sharingPerms ?? DEFAULT_SHARING_PERMS,
+    });
+    AsyncStorage.setItem(
+      `@partner_page_data_${user.id}`,
+      JSON.stringify({
+        friends: pageStateRef.current.friends,
+        boundPartnerId: pageStateRef.current.boundPartnerId,
+        outgoingInvite: liveOutgoingInvite,
+        incomingInvites: liveIncomingInvites,
+        cachedAt: Date.now(),
+      }),
+    ).catch(() => {});
+  }, [liveOutgoingInvite, liveIncomingInvites, user]);
+
   const authOverlay = useOutboxPartnerAuthOverlay(user?.id, visibleBoundPartnerId);
 
   const effectiveSharingPerms: Record<string, boolean> = (() => {
@@ -369,76 +498,192 @@ export default function BindPartnerScreen() {
     return next;
   })();
 
-  const handleBindPartner = async (friendId: string, friendName: string) => {
+  const handleSendPartnerInvite = async (friendId: string, friendName: string) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    Alert.alert('绑定健康搭子', `确定与 [${friendName}] 建立健康守护搭子关系吗？\n绑定后可在「健康共享权限」中按类别控制共享内容。`, [
-      { text: '取消', style: 'cancel' },
-      { text: '确认绑定', onPress: async () => {
+    if (visibleBoundPartnerId) {
+      Alert.alert('已绑定健康搭子', '请先解除当前的搭子关系，再向其他好友发送邀请。');
+      return;
+    }
+    if (effectiveIncomingInvites.some((inv) => inv.peerId === friendId)) {
+      Alert.alert('对方已向你发送邀请', `[${friendName}] 已经向你发送了健康搭子邀请，请直接在上方点击「接受邀请」。`);
+      return;
+    }
+    if (effectiveOutgoingInvite?.peerId === friendId) {
+      Alert.alert('已发送邀请', `正在等待 [${friendName}] 接受你的搭子邀请，也可以在聊天中提醒对方确认。`);
+      return;
+    }
+    Alert.alert(
+      '发送搭子邀请',
+      `确定向 [${friendName}] 发送健康搭子邀请吗？\n对方同意后才会建立搭子关系，健康数据默认不共享。`,
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '发送邀请',
+          onPress: async () => {
+            const origin = { userId: user?.id ?? null, epoch: authEpoch };
+            if (!isIdentityCurrent(origin) || !convexClient || !origin.userId) return;
+            if (!convexClient.connectionState().isWebSocketConnected) {
+              Alert.alert('当前处于离线状态', '发送搭子邀请需要联网确认，请恢复网络后重试。');
+              return;
+            }
+            const clientMsgId = `partner_invite_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+            try {
+              let inviteTimer: ReturnType<typeof setTimeout> | null = null;
+              const res = await Promise.race([
+                convexClient.mutation(api.friends.sendPartnerInvite, {
+                  targetUserId: friendId as Id<'users'>,
+                  clientMsgId,
+                }),
+                new Promise<never>((_, reject) => {
+                  inviteTimer = setTimeout(() => reject(new Error('发送邀请超时，请检查网络后重试')), 8000);
+                }),
+              ]).finally(() => {
+                if (inviteTimer) clearTimeout(inviteTimer);
+              });
+              if (!isIdentityCurrent(origin)) return;
+              if (res?.status === 'already_bound') {
+                commitPageStateRef.current!(origin, { boundPartnerId: friendId });
+                await refreshPartner(friendId);
+                return;
+              }
+            } catch (err) {
+              if (!isIdentityCurrent(origin)) return;
+              const msg =
+                (err as { data?: { message?: string }; message?: string } | null)?.data?.message ??
+                (err as { message?: string } | null)?.message ??
+                '请检查网络后重试';
+              runIfCurrentRef.current!(origin, () => {
+                Alert.alert('发送邀请失败', msg);
+              });
+              return;
+            }
+
+            // 同步发送聊天卡片邀请，便于对方在聊天室直接点击「接受」或「拒绝」
+            await sendAgoraChatMessage(origin.userId, friendId, {
+              clientMsgId,
+              type: 'text',
+              subtype: 'SYNC_PARTNER_INVITE',
+              text: '邀请你成为我的健康搭子',
+            }).catch(() => {});
+
+            runIfCurrentRef.current!(origin, () => {
+              const nextOut: PendingPartnerInviteItem = {
+                peerId: friendId,
+                peerName: friendName,
+                clientMsgId,
+                createdAt: Date.now(),
+              };
+              setPendingInvite(nextOut);
+              sendPushNotification(friendId, '', '邀请你成为健康搭子', {
+                type: 'chat',
+                targetId: origin.userId!,
+              });
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+            });
+          },
+        },
+      ],
+    );
+  };
+
+  const handleCancelPartnerInvite = async (friendId: string, friendName: string) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    Alert.alert('取消搭子邀请', `确定撤回发给 [${friendName}] 的搭子邀请吗？`, [
+      { text: '再等等', style: 'cancel' },
+      {
+        text: '取消邀请',
+        style: 'destructive',
+        onPress: async () => {
           const origin = { userId: user?.id ?? null, epoch: authEpoch };
-          if (!isIdentityCurrent(origin) || !convexClient) return;
+          if (!isIdentityCurrent(origin) || !convexClient || !origin.userId) return;
           if (!convexClient.connectionState().isWebSocketConnected) {
-            Alert.alert('当前处于离线状态', '建立搭子关系需要联网确认，请恢复网络后重试。');
+            Alert.alert('当前处于离线状态', '取消搭子邀请需要联网确认，请恢复网络后重试。');
             return;
           }
-          commitPageStateRef.current!(origin, { loading: true });
-
           try {
-            let bindTimer: ReturnType<typeof setTimeout> | null = null;
+            let timer: ReturnType<typeof setTimeout> | null = null;
             await Promise.race([
-              convexClient.mutation(api.friends.bindPartner, {
-                partnerId: friendId as Id<'users'>,
+              convexClient.mutation(api.friends.cancelPartnerInvite, {
+                targetUserId: friendId as Id<'users'>,
               }),
               new Promise<never>((_, reject) => {
-                bindTimer = setTimeout(() => reject(new Error('绑定超时，请检查网络后重试')), 8000);
+                timer = setTimeout(() => reject(new Error('CANCEL_TIMEOUT')), 8000);
               }),
             ]).finally(() => {
-              if (bindTimer) clearTimeout(bindTimer);
+              if (timer) clearTimeout(timer);
             });
-          } catch (err) {
-            if (!isIdentityCurrent(origin)) return;
-            const msg = (err as { data?: { message?: string }; message?: string } | null)?.data?.message
-              ?? (err as { message?: string } | null)?.message
-              ?? '请检查网络后重试';
             runIfCurrentRef.current!(origin, () => {
-              commitPageStateRef.current!(origin, { loading: false });
-              Alert.alert('绑定失败', msg);
+              setPendingInvite((prev) => (prev?.peerId === friendId ? null : prev));
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
             });
-            return;
-          }
-
-          // 走离线优先队列同步健康共享类别：授权瞬态失败不影响已成功的搭子绑定态，重连自动补传
-          if (user?.id) {
-            const allowedCategories = Object.entries(effectiveSharingPerms)
-              .filter(([, enabled]) => Boolean(enabled))
-              .map(([k]) => k);
-            enqueueOutboxOp(user.id, {
-              kind: 'health.setPartnerAuthorization',
-              payload: {
-                granteeId: friendId,
-                active: allowedCategories.length > 0,
-                allowedCategories,
-              },
+          } catch {
+            runIfCurrentRef.current!(origin, () => {
+              Alert.alert('操作失败', '网络异常，请稍后重试。');
             });
           }
-
-          if (!isIdentityCurrent(origin)) return;
-          commitPageStateRef.current!(origin, { boundPartnerId: friendId });
-          if (user?.id) {
-            AsyncStorage.setItem(
-              `@partner_page_data_${user.id}`,
-              JSON.stringify({ friends: pageStateRef.current.friends, boundPartnerId: friendId }),
-            ).catch(() => {});
-          }
-          await refreshPartner(friendId);
-
-          runIfCurrentRef.current!(origin, () => {
-            sendPushNotification(friendId, '', '已与你建立健康搭子关系', { type: 'chat', targetId: user!.id });
-            commitPageStateRef.current!(origin, { loading: false });
-            setPendingInvite(null);
-            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-          });
-      }}
+        },
+      },
     ]);
+  };
+
+  const handleRespondIncomingInvite = async (invite: PendingPartnerInviteItem, accept: boolean) => {
+    const origin = { userId: user?.id ?? null, epoch: authEpoch };
+    if (!isIdentityCurrent(origin) || !convexClient || !origin.userId) return;
+    if (!convexClient.connectionState().isWebSocketConnected) {
+      Alert.alert('当前处于离线状态', `${accept ? '接受' : '拒绝'}搭子邀请需要联网确认，请恢复网络后重试。`);
+      return;
+    }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    try {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      await Promise.race([
+        convexClient.mutation(api.friends.respondPartnerInvite, {
+          fromUserId: invite.peerId as Id<'users'>,
+          clientMsgId: invite.clientMsgId ?? undefined,
+          accept,
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('RESPOND_TIMEOUT')), 8000);
+        }),
+      ]).finally(() => {
+        if (timer) clearTimeout(timer);
+      });
+      if (!isIdentityCurrent(origin)) return;
+      if (accept) {
+        commitPageStateRef.current!(origin, { boundPartnerId: invite.peerId });
+        setPendingInvite(null);
+        setIncomingInvites((prev) => prev.filter((item) => item.peerId !== invite.peerId));
+        await sendAgoraChatMessage(origin.userId, invite.peerId, {
+          type: 'text',
+          subtype: 'SYNC_PARTNER_ACCEPTED',
+          text: '我已同意你的健康搭子邀请，互相监督吧！',
+        }).catch(() => {});
+        sendPushNotification(invite.peerId, '', '已同意成为你的健康搭子！', {
+          type: 'chat',
+          targetId: origin.userId,
+        });
+        await refreshPartner(invite.peerId);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      } else {
+        setIncomingInvites((prev) => prev.filter((item) => item.peerId !== invite.peerId));
+        await sendAgoraChatMessage(origin.userId, invite.peerId, {
+          type: 'text',
+          subtype: 'SYNC_PARTNER_REJECTED',
+          text: '已拒绝健康搭子邀请',
+        }).catch(() => {});
+        sendPushNotification(invite.peerId, '', '已拒绝你的健康搭子邀请', {
+          type: 'chat',
+          targetId: origin.userId,
+        });
+      }
+    } catch (err) {
+      if (!isIdentityCurrent(origin)) return;
+      const msg =
+        (err as { data?: { message?: string }; message?: string } | null)?.data?.message ??
+        (err as { message?: string } | null)?.message ??
+        '请检查网络后重试';
+      Alert.alert(accept ? '接受失败' : '操作失败', msg);
+    }
   };
 
   const handleUnbind = () => {
@@ -572,11 +817,14 @@ export default function BindPartnerScreen() {
       <BindPartnerContent
         friends={visibleFriends}
         boundPartnerId={visibleBoundPartnerId}
-        pendingInvite={visibleBoundPartnerId ? null : pendingInvite}
+        pendingInvite={visibleBoundPartnerId ? null : effectiveOutgoingInvite}
+        incomingInvites={visibleBoundPartnerId ? [] : effectiveIncomingInvites}
         sharingEnabledCount={Object.values(effectiveSharingPerms).filter(Boolean).length}
         loading={visibleLoading}
         onBack={() => router.back()}
-        onBindPartner={handleBindPartner}
+        onSendInvite={handleSendPartnerInvite}
+        onCancelInvite={handleCancelPartnerInvite}
+        onRespondIncomingInvite={handleRespondIncomingInvite}
         onUnbind={handleUnbind}
         onOpenSharingPerms={() => {
           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -724,11 +972,14 @@ function PartnerSharingPermsModal({
 interface BindPartnerContentProps {
   friends: FriendProfile[];
   boundPartnerId: string | null;
-  pendingInvite: { friendId: string; friendName: string } | null;
+  pendingInvite: PendingPartnerInviteItem | null;
+  incomingInvites: PendingPartnerInviteItem[];
   sharingEnabledCount: number;
   loading: boolean;
   onBack: () => void;
-  onBindPartner: (friendId: string, friendName: string) => void;
+  onSendInvite: (friendId: string, friendName: string) => void;
+  onCancelInvite: (friendId: string, friendName: string) => void;
+  onRespondIncomingInvite: (invite: PendingPartnerInviteItem, accept: boolean) => void;
   onUnbind: () => void;
   onOpenSharingPerms: () => void;
 }
@@ -737,10 +988,13 @@ function BindPartnerContent({
   friends,
   boundPartnerId,
   pendingInvite,
+  incomingInvites,
   sharingEnabledCount,
   loading,
   onBack,
-  onBindPartner,
+  onSendInvite,
+  onCancelInvite,
+  onRespondIncomingInvite,
   onUnbind,
   onOpenSharingPerms,
 }: BindPartnerContentProps) {
@@ -823,18 +1077,34 @@ function BindPartnerContent({
         /* Figma P2.5 `401:19291` 搭子空间 / 等待接受 */
         <View style={[styles.relationCard, { backgroundColor: palette.cardBg }]}>
           <Text style={[styles.relationName, font('600'), { color: palette.primaryText }]}>
-            {pendingInvite.friendName}
+            {pendingInvite.peerName}
           </Text>
           <Text style={[profileType.body, font('400'), styles.relationState, { color: palette.accent }]}>
             已发送搭子邀请
           </Text>
           <Text style={[profileType.caption, font('400'), styles.relationNote, { color: palette.secondaryText }]}>
-            健康数据默认不共享
+            对方同意后才会建立搭子关系，健康数据默认不共享
           </Text>
-          <View style={[styles.pendingPill, { backgroundColor: palette.pageBg }]}>
-            <Text style={[profileType.caption, font('500'), { color: palette.secondaryText }]}>
-              等待对方接受邀请
-            </Text>
+          <View style={styles.pendingFooterRow}>
+            <View style={[styles.pendingPill, { backgroundColor: palette.pageBg }]}>
+              <Text style={[profileType.caption, font('500'), { color: palette.secondaryText }]}>
+                等待对方接受邀请
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => onCancelInvite(pendingInvite.peerId, pendingInvite.peerName)}
+              style={({ pressed }) => [
+                styles.cancelInviteBtn,
+                { backgroundColor: palette.pageBg },
+                pressed && styles.pressed,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="取消邀请"
+            >
+              <Text style={[profileType.caption, font('500'), { color: palette.danger }]}>
+                取消邀请
+              </Text>
+            </Pressable>
           </View>
         </View>
       ) : (
@@ -845,6 +1115,66 @@ function BindPartnerContent({
           <Text style={[profileType.caption, font('400'), styles.relationNote, { color: palette.secondaryText }]}>
             从下方好友中选择一位发送搭子邀请，对方同意后双方打卡进度将互相通知。
           </Text>
+        </View>
+      )}
+
+      {!boundPartnerId && incomingInvites.length > 0 && (
+        <View style={styles.incomingSection}>
+          <Text style={[profileType.sectionTitle, font('700'), styles.incomingHeading, { color: palette.primaryText }]}>
+            收到的搭子邀请
+          </Text>
+          {incomingInvites.map((inv) => (
+            <View key={inv.peerId} style={[styles.incomingCard, { backgroundColor: palette.cardBg }]}>
+              <View style={styles.incomingRow}>
+                <ChatAvatar
+                  seed={inv.peerId}
+                  name={inv.peerName}
+                  avatarUrl={inv.peerAvatarUrl ?? null}
+                  size={42}
+                  radius={12}
+                  dark={isDark}
+                />
+                <View style={styles.incomingMeta}>
+                  <Text numberOfLines={1} style={[profileType.rowTitle, font('600'), { color: palette.primaryText }]}>
+                    {inv.peerName}
+                  </Text>
+                  <Text style={[profileType.caption, font('400'), { color: palette.secondaryText }]}>
+                    邀请你成为健康搭子（数据默认不共享）
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.incomingActions}>
+                <Pressable
+                  onPress={() => onRespondIncomingInvite(inv, false)}
+                  style={({ pressed }) => [
+                    styles.incomingRejectBtn,
+                    { backgroundColor: palette.pageBg },
+                    pressed && styles.pressed,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel={`拒绝 ${inv.peerName} 的搭子邀请`}
+                >
+                  <Text style={[profileType.caption, font('500'), { color: palette.secondaryText }]}>
+                    拒绝
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => onRespondIncomingInvite(inv, true)}
+                  style={({ pressed }) => [
+                    styles.incomingAcceptBtn,
+                    { backgroundColor: palette.accent },
+                    pressed && styles.pressed,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel={`接受 ${inv.peerName} 的搭子邀请`}
+                >
+                  <Text style={[profileType.caption, font('600'), { color: '#FFFFFF' }]}>
+                    接受邀请
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          ))}
         </View>
       )}
 
@@ -903,6 +1233,7 @@ function BindPartnerContent({
         renderItem={({ item, index }) => {
           const label = item.nickname || item.username || '好友';
           const isBound = boundPartnerId === item.id;
+          const isPendingOut = !boundPartnerId && pendingInvite?.peerId === item.id;
           const isFirst = index === 0;
           const isLast = index === friends.length - 1;
           return (
@@ -920,10 +1251,10 @@ function BindPartnerContent({
               ]}
               onPress={() => {
                 if (isBound) return;
-                onBindPartner(item.id, label);
+                onSendInvite(item.id, label);
               }}
               accessibilityRole="button"
-              accessibilityLabel={`${label}${isBound ? '，当前已绑定' : '，发送搭子邀请'}`}
+              accessibilityLabel={`${label}${isBound ? '，当前已绑定' : isPendingOut ? '，等待对方接受' : '，发送搭子邀请'}`}
             >
               <ChatAvatar
                 seed={item.id}
@@ -941,6 +1272,10 @@ function BindPartnerContent({
               </Text>
               {isBound ? (
                 <SemanticIcon name="check" size={18} color={palette.success} />
+              ) : isPendingOut ? (
+                <Text style={[profileType.caption, font('500'), { color: palette.secondaryText }]}>
+                  等待确认
+                </Text>
               ) : (
                 <Text style={[profileType.caption, font('500'), { color: palette.accent }]}>
                   邀请
@@ -1022,12 +1357,58 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  pendingPill: {
+  pendingFooterRow: {
     marginTop: 14,
-    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  pendingPill: {
     paddingHorizontal: 14,
     paddingVertical: 7,
     borderRadius: 14,
+  },
+  cancelInviteBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 14,
+  },
+  incomingSection: {
+    marginTop: 18,
+    gap: 10,
+  },
+  incomingHeading: {
+    marginBottom: 2,
+  },
+  incomingCard: {
+    borderRadius: 18,
+    padding: 16,
+    gap: 14,
+  },
+  incomingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  incomingMeta: {
+    flex: 1,
+    gap: 2,
+  },
+  incomingActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 10,
+  },
+  incomingRejectBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 12,
+  },
+  incomingAcceptBtn: {
+    paddingHorizontal: 18,
+    paddingVertical: 8,
+    borderRadius: 12,
   },
   sharingHeader: {
     flexDirection: 'row',

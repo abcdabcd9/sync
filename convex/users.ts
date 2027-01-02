@@ -388,6 +388,10 @@ export const deleteMyAccount = mutation({
     for (const r of sentReqs) await ctx.db.delete(r._id);
     const recvReqs = await ctx.db.query("friendRequests").withIndex("by_to_status", (q) => q.eq("toUserId", userId)).collect();
     for (const r of recvReqs) await ctx.db.delete(r._id);
+    const sentPartnerInvs = await ctx.db.query("partnerInvites").withIndex("by_from_status", (q) => q.eq("fromUserId", userId)).collect();
+    for (const inv of sentPartnerInvs) await ctx.db.delete(inv._id);
+    const recvPartnerInvs = await ctx.db.query("partnerInvites").withIndex("by_to_status", (q) => q.eq("toUserId", userId)).collect();
+    for (const inv of recvPartnerInvs) await ctx.db.delete(inv._id);
     // 清理转写配额、云端聊天消息、多端同步设备/快照与媒体索引
     const devices = await ctx.db.query("userDevices").withIndex("by_user", (q) => q.eq("userId", userId)).collect();
     for (const d of devices) await ctx.db.delete(d._id);

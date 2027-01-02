@@ -15,6 +15,7 @@ import { useAuth } from '../../hooks/useAuth';
 import { useHealthData } from '../../hooks/useHealthData';
 import { haptic } from '../../constants/haptics';
 import { useChatPrefs } from '../../hooks/chat/useChatPrefs';
+import { getCachedFriendSync } from '../../hooks/chat/useChatList';
 import { CHAT_BACKGROUNDS, labelOf } from '../../constants/settings';
 import ChatAvatar from '../../components/chat/ChatAvatar';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
@@ -32,15 +33,19 @@ export default function ChatSettingsScreen() {
   const palette = isDark ? chatColors.dark : chatColors.light;
   const font = useSharedTypography();
   const router = useRouter();
-  const { user } = useAuth()!;
+  const { user, isConvexAuthenticated } = useAuth()!;
   const health = useHealthData();
   const { targetId, targetName } = useLocalSearchParams<{
     [Key in keyof ChatSettingsParams]: ChatSettingsParams[Key];
   }>();
 
   const prefs = useChatPrefs(user);
-  const liveFriends = useQuery(api.friends.listFriends, user && targetId ? {} : 'skip');
+  const liveFriends = useQuery(
+    api.friends.listFriends,
+    user && isConvexAuthenticated && targetId ? {} : 'skip',
+  );
   const liveFriend = liveFriends?.find((f) => f.id === targetId) ?? null;
+  const cachedFriend = getCachedFriendSync(user?.id, targetId);
   const metaOverlay = useOutboxFriendMetaOverlay(user?.id, targetId);
 
   const profileScopeKey = `${user?.id ?? 'guest'}::${targetId ?? ''}`;
@@ -97,9 +102,28 @@ export default function ChatSettingsScreen() {
     return () => { cancelled = true; };
   }, [user?.id, targetId, profileScopeKey]);
 
-  const liveRemark = metaOverlay?.remark !== undefined ? metaOverlay.remark : (liveFriend?.remark || '');
-  const displayName = liveRemark || profile?.nickname || liveFriend?.nickname || profile?.username || targetName || '好友';
-  const displayId = profile?.sync_id || liveFriend?.syncId || profile?.username || '';
+  const liveRemark =
+    metaOverlay?.remark !== undefined
+      ? metaOverlay.remark
+      : (liveFriend?.remark || cachedFriend?.remark || '');
+  const displayName =
+    liveRemark ||
+    profile?.nickname ||
+    liveFriend?.nickname ||
+    cachedFriend?.nickname ||
+    profile?.username ||
+    cachedFriend?.username ||
+    targetName ||
+    '好友';
+  const displayId =
+    profile?.sync_id ||
+    liveFriend?.syncId ||
+    cachedFriend?.sync_id ||
+    profile?.username ||
+    cachedFriend?.username ||
+    '';
+  const resolvedAvatarUrl =
+    profile?.avatar_url ?? liveFriend?.avatarUrl ?? cachedFriend?.avatar_url ?? null;
   const isMutedEffective =
     metaOverlay?.isMuted !== undefined
       ? Boolean(metaOverlay.isMuted)
@@ -194,7 +218,7 @@ export default function ChatSettingsScreen() {
         <ChatAvatar
           seed={targetId || displayName}
           name={displayName}
-          avatarUrl={profile?.avatar_url ?? null}
+          avatarUrl={resolvedAvatarUrl}
           size={48}
           radius={14}
           dark={isDark}

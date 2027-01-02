@@ -14,6 +14,7 @@ import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
 import { cleanupFriendChatPrefs, useChatPrefs } from '../../hooks/chat/useChatPrefs';
+import { getCachedFriendSync, removeCachedFriendSync } from '../../hooks/chat/useChatList';
 import { useFriendActions } from '../../hooks/chat/useFriendActions';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors, chatType } from '../../components/chat/chatDesign';
@@ -30,15 +31,16 @@ export default function FriendSettingsScreen() {
   const palette = isDark ? chatColors.dark : chatColors.light;
   const font = useSharedTypography();
   const router = useRouter();
-  const { user } = useAuth()!; // The chat routes are mounted inside AuthProvider.
+  const { user, isConvexAuthenticated } = useAuth()!; // The chat routes are mounted inside AuthProvider.
   const { id, nickname, username, sync_id, remark } = useLocalSearchParams<{
     [Key in keyof FriendSettingsParams]: FriendSettingsParams[Key];
   }>();
 
   const prefs = useChatPrefs(user);
   const { deleteFriend } = useFriendActions(user);
-  const liveFriends = useQuery(api.friends.listFriends, user ? {} : 'skip');
+  const liveFriends = useQuery(api.friends.listFriends, user && isConvexAuthenticated ? {} : 'skip');
   const liveFriend = liveFriends?.find((f) => String(f.id) === String(id)) ?? null;
+  const cachedFriend = getCachedFriendSync(user?.id, id);
   const metaOverlay = useOutboxFriendMetaOverlay(user?.id, id);
 
   // 本地优先：离线编辑与云端实时值自动融合，按当前账号+好友作用域隔离，不串号
@@ -50,16 +52,20 @@ export default function FriendSettingsScreen() {
     localRemarkOverride ??
     metaOverlay?.remark ??
     liveFriend?.remark ??
+    cachedFriend?.remark ??
     remark ??
     '';
 
   const effectiveStarred =
-    metaOverlay?.isStarred ?? (liveFriend ? Boolean(liveFriend.isStarred) : prefs.isStarred(id));
+    metaOverlay?.isStarred ??
+    (liveFriend ? Boolean(liveFriend.isStarred) : cachedFriend ? Boolean(cachedFriend.is_starred) : prefs.isStarred(id));
   const effectiveBlocked =
-    metaOverlay?.isBlocked ?? (liveFriend ? Boolean(liveFriend.isBlocked) : prefs.isBlocked(id));
+    metaOverlay?.isBlocked ??
+    (liveFriend ? Boolean(liveFriend.isBlocked) : cachedFriend ? Boolean(cachedFriend.isBlocked) : prefs.isBlocked(id));
 
-  const displayName = currentRemark || liveFriend?.nickname || nickname || username || '未知用户';
-  const displayId = liveFriend?.syncId || sync_id || username || '暂无 ID';
+  const displayName =
+    currentRemark || liveFriend?.nickname || cachedFriend?.nickname || nickname || username || '未知用户';
+  const displayId = liveFriend?.syncId || cachedFriend?.sync_id || sync_id || username || '暂无 ID';
 
   const [remarkEditing, setRemarkEditing] = useState(false);
   const [remarkDraft, setRemarkDraft] = useState(remark || '');
@@ -200,6 +206,7 @@ export default function FriendSettingsScreen() {
                 if (user?.id && id) {
                   void deleteAgoraConversation(String(id), user.id);
                   cleanupFriendChatPrefs(user.id, String(id));
+                  removeCachedFriendSync(user.id, String(id));
                   AsyncStorage.multiRemove([
                     `@chatMessages_${user.id}_${id}`,
                     `@deletedMsgIds_${user.id}_${id}`,

@@ -57,6 +57,21 @@ interface PrivateVaultData {
   photos: PrivatePhoto[];
 }
 
+type CachedCloudNote = {
+  _id: Id<'privateNotes'>;
+  title: string;
+  content: string;
+  updatedAt: number;
+};
+
+interface PrivateSpaceMemoryEntry {
+  vault: PrivateVaultData;
+  cloudNotes: CachedCloudNote[];
+  lastTab: 'notes' | 'photos';
+}
+
+const privateSpaceMemory = new Map<string, PrivateSpaceMemoryEntry>();
+
 function formatDate(ts: number): string {
   const d = new Date(ts);
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -241,16 +256,17 @@ export default function PrivateSpaceScreen() {
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const insets = useSafeAreaInsets();
-  const { user } = useAuth()!;
+  const { user, isConvexAuthenticated } = useAuth()!;
 
   const uid = user?.id || 'guest';
   const storageKey = `@sync_private_vault_v1_${uid}`;
   const cloudCacheKey = `@sync_private_cloud_notes_v1_${uid}`;
-  const [tab, setTab] = useState<'notes' | 'photos'>('notes');
-  const [vaultState, setVaultState] = useState<{ owner: string; data: PrivateVaultData }>({
+  const initialMem = privateSpaceMemory.get(uid);
+  const [tab, setTab] = useState<'notes' | 'photos'>(() => initialMem?.lastTab ?? 'notes');
+  const [vaultState, setVaultState] = useState<{ owner: string; data: PrivateVaultData }>(() => ({
     owner: uid,
-    data: { notes: [], photos: [] },
-  });
+    data: initialMem?.vault ?? { notes: [], photos: [] },
+  }));
   const vault = useMemo<PrivateVaultData>(
     () => (vaultState.owner === uid ? vaultState.data : { notes: [], photos: [] }),
     [vaultState, uid],
@@ -260,24 +276,33 @@ export default function PrivateSpaceScreen() {
       setVaultState((prev) => {
         const base = prev.owner === uid ? prev.data : { notes: [], photos: [] };
         const next = typeof updater === 'function' ? updater(base) : updater;
+        const prevMem = privateSpaceMemory.get(uid);
+        privateSpaceMemory.set(uid, {
+          vault: next,
+          cloudNotes: prevMem?.cloudNotes ?? [],
+          lastTab: prevMem?.lastTab ?? 'notes',
+        });
         return { owner: uid, data: next };
       });
     },
     [uid],
   );
 
-  type CachedCloudNote = { _id: Id<'privateNotes'>; title: string; content: string; updatedAt: number };
-  const [cachedCloudState, setCachedCloudState] = useState<{ owner: string; notes: CachedCloudNote[] }>({
+  const [cachedCloudState, setCachedCloudState] = useState<{ owner: string; notes: CachedCloudNote[] }>(() => ({
     owner: uid,
-    notes: [],
-  });
+    notes: initialMem?.cloudNotes ?? [],
+  }));
+  const [hydratedOwner, setHydratedOwner] = useState<string | null>(() => (initialMem ? uid : null));
   const cachedCloudNotes = useMemo(
     () => (cachedCloudState.owner === uid ? cachedCloudState.notes : []),
     [cachedCloudState, uid],
   );
   const [swipedNoteId, setSwipedNoteId] = useState<string | null>(null);
 
-  const cloudNotes = useQuery(api.social.listPrivateNotes, user ? {} : 'skip');
+  const cloudNotes = useQuery(
+    api.social.listPrivateNotes,
+    user && isConvexAuthenticated ? {} : 'skip',
+  );
 
   const [editingNote, setEditingNote] = useState<PrivateNote | null>(null);
   const [noteModalOpen, setNoteModalOpen] = useState(false);
@@ -319,13 +344,21 @@ export default function PrivateSpaceScreen() {
             if (Array.isArray(parsed)) nextCloud = parsed;
           } catch {}
         }
+        const prevMem = privateSpaceMemory.get(uid);
+        privateSpaceMemory.set(uid, {
+          vault: nextVault,
+          cloudNotes: nextCloud,
+          lastTab: prevMem?.lastTab ?? 'notes',
+        });
         setVaultState({ owner: uid, data: nextVault });
         setCachedCloudState({ owner: uid, notes: nextCloud });
+        setHydratedOwner(uid);
       })
       .catch(() => {
         if (!cancelled) {
           setVaultState({ owner: uid, data: { notes: [], photos: [] } });
           setCachedCloudState({ owner: uid, notes: [] });
+          setHydratedOwner(uid);
         }
       });
     return () => {
@@ -341,8 +374,14 @@ export default function PrivateSpaceScreen() {
       content: cn.content,
       updatedAt: cn.updatedAt,
     }));
+    const prevMem = privateSpaceMemory.get(uid);
+    privateSpaceMemory.set(uid, {
+      vault: prevMem?.vault ?? { notes: [], photos: [] },
+      cloudNotes: slim,
+      lastTab: prevMem?.lastTab ?? 'notes',
+    });
     AsyncStorage.setItem(cloudCacheKey, JSON.stringify(slim)).catch(() => {});
-  }, [cloudNotes, user?.id, cloudCacheKey]);
+  }, [cloudNotes, user?.id, uid, cloudCacheKey]);
 
   const noteOverlay = useOutboxPrivateNoteOverlay(user?.id);
 
@@ -566,6 +605,12 @@ export default function PrivateSpaceScreen() {
               onPress={() => {
                 haptic.selection();
                 setTab(item.key);
+                const prevMem = privateSpaceMemory.get(uid);
+                privateSpaceMemory.set(uid, {
+                  vault: prevMem?.vault ?? vault,
+                  cloudNotes: prevMem?.cloudNotes ?? cachedCloudNotes,
+                  lastTab: item.key,
+                });
               }}
               style={[
                 styles.segmentItem,
@@ -588,6 +633,7 @@ export default function PrivateSpaceScreen() {
 
       {tab === 'notes' ? (
         visibleNotes.length === 0 ? (
+          hydratedOwner !== uid && cloudNotes === undefined ? null : (
           <View style={styles.emptyOpenWrap}>
             <SemanticIcon name="lock" size={38} color={palette.mutedText} />
             <Text style={[profileType.tileTitle, font('500'), styles.title, { color: palette.primaryText }]}>
@@ -607,6 +653,7 @@ export default function PrivateSpaceScreen() {
               <Text style={[styles.emptyBtnText, font('500')]}>写第一条笔记</Text>
             </Pressable>
           </View>
+          )
         ) : (
           <View style={styles.noteListOpen}>
             {visibleNotes.map((note, index) => (

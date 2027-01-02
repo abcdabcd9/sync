@@ -460,6 +460,43 @@ async function flushV2BucketToCloud(storageKey: string): Promise<void> {
   }
 }
 
+export async function preloadHealthV2Cache(userId: string | null | undefined): Promise<void> {
+  if (!userId) return;
+  const targetKey = `@health_v2_store_${userId}`;
+  const bucket = getV2Bucket(targetKey);
+  if (bucket.loaded) return;
+  const todayKey = getLocalDateKey();
+  try {
+    const [raw, dirtyFlag] = await Promise.all([
+      AsyncStorage.getItem(targetKey),
+      AsyncStorage.getItem(dirtyKeyFor(targetKey)),
+    ]);
+    const wasDirty = dirtyFlag === '1';
+    if (!raw) {
+      bucket.data = { ...DEFAULT_HEALTH_V2_STORE, lastActiveDate: todayKey };
+      bucket.loaded = true;
+      bucket.dirty = wasDirty;
+      notifyV2Bucket(bucket);
+      return;
+    }
+    const hydrated = hydrateHealthV2(JSON.parse(raw) as Partial<HealthV2StoreData>);
+    const { data: resolved, rolled } = rolloverIfNewDay(hydrated, todayKey);
+    if (rolled) {
+      AsyncStorage.setItem(targetKey, JSON.stringify(resolved)).catch(() => {});
+    }
+    bucket.data = resolved;
+    bucket.loaded = true;
+    if (wasDirty) {
+      bucket.dirty = true;
+      bucket.pendingSnapshot = rolled ? hydrated : resolved;
+      bucket.pendingUserId = userId;
+    }
+    notifyV2Bucket(bucket);
+  } catch {
+    bucket.loaded = true;
+  }
+}
+
 export function useHealthV2Store(userId: string | null | undefined) {
   const storageKey = `@health_v2_store_${userId || 'guest'}`;
   const [, setTick] = useState(0);
@@ -706,8 +743,13 @@ export function useHealthV2Store(userId: string | null | undefined) {
 
   useFocusEffect(
     useCallback(() => {
+      const bucket = getV2Bucket(storageKey);
+      // 严禁在本地磁盘与 dirty 标记尚未加载完毕前用云端覆盖离线编辑！
+      if (!bucket.loaded) return;
       ensureLoadedRollover(storageKey);
-      void hydrateFromConvex(storageKey, userId);
+      if (!bucket.dirty && !bucket.pendingSnapshot) {
+        void hydrateFromConvex(storageKey, userId);
+      }
     }, [storageKey, ensureLoadedRollover, hydrateFromConvex, userId]),
   );
 

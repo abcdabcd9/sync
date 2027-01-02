@@ -9,6 +9,7 @@ import type { Id } from '../../../convex/_generated/dataModel';
 import { convexClient } from '../../services/convex';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
+import { getCachedChatListSync, getCachedFriendsListSync } from '../../hooks/chat/useChatList';
 import { useOutboxAllFriendMetaOverlay } from '../../services/offlineOutbox';
 import { haptic } from '../../constants/haptics';
 import ChatAvatar from '../../components/chat/ChatAvatar';
@@ -28,10 +29,16 @@ export default function ChatContactsScreen() {
   const { isDark } = useAppTheme();
   const palette = isDark ? chatColors.dark : chatColors.light;
   const font = useSharedTypography();
-  const { user } = useAuth()!;
+  const { user, isConvexAuthenticated } = useAuth()!;
 
-  const friendsRaw = useQuery(api.friends.listFriends, user ? {} : 'skip');
-  const requestsRaw = useQuery(api.friends.listPendingRequests, user ? {} : 'skip');
+  const friendsRaw = useQuery(
+    api.friends.listFriends,
+    user && isConvexAuthenticated ? {} : 'skip',
+  );
+  const requestsRaw = useQuery(
+    api.friends.listPendingRequests,
+    user && isConvexAuthenticated ? {} : 'skip',
+  );
   const respondRequest = useMutation(api.friends.respondRequest);
   const pendingMeta = useOutboxAllFriendMetaOverlay(user?.id);
 
@@ -44,7 +51,24 @@ export default function ChatContactsScreen() {
     avatarUrl: string | null;
     isStarred: boolean;
   };
-  const [cachedFriends, setCachedFriends] = useState<{ ownerId: string; rows: CachedFriendRow[] } | null>(null);
+  const [cachedFriends, setCachedFriends] = useState<{ ownerId: string; rows: CachedFriendRow[] } | null>(() => {
+    const uid = user?.id;
+    if (!uid) return null;
+    const mem = getCachedFriendsListSync(uid);
+    if (!mem) return null;
+    return {
+      ownerId: uid,
+      rows: mem.map((p) => ({
+        id: p.id,
+        syncId: p.sync_id || '',
+        nickname: p.nickname || '',
+        username: p.username || '',
+        remark: p.remark ?? null,
+        avatarUrl: p.avatar_url ?? null,
+        isStarred: Boolean(p.is_starred),
+      })),
+    };
+  });
 
   useEffect(() => {
     const uid = user?.id;
@@ -79,6 +103,8 @@ export default function ChatContactsScreen() {
               isStarred: Boolean(p.is_starred),
             })),
           });
+        } else {
+          setCachedFriends({ ownerId: uid, rows: [] });
         }
       })
       .catch(() => {
@@ -91,7 +117,7 @@ export default function ChatContactsScreen() {
 
   const activeCachedRows = user?.id && cachedFriends?.ownerId === user.id ? cachedFriends.rows : null;
 
-  // 实时好友列表更新时，顺带写回本地快照（包含 is_starred），保证断网冷启动也能完整展示
+  // 实时好友列表更新时，保留全部字段写回本地快照（含 bio/cover_url/权限），避免擦除其他页缓存
   useEffect(() => {
     const uid = user?.id;
     if (!uid || !friendsRaw) return;
@@ -103,9 +129,15 @@ export default function ChatContactsScreen() {
           sync_id: f.syncId,
           nickname: f.nickname,
           username: f.username,
+          bio: f.bio ?? null,
           remark: f.remark ?? null,
           avatar_url: f.avatarUrl ?? null,
+          cover_url: f.coverUrl ?? null,
           is_starred: Boolean(f.isStarred),
+          isMuted: Boolean(f.isMuted),
+          isBlocked: Boolean(f.isBlocked),
+          hideMyMoments: Boolean(f.hideMyMoments),
+          hideTheirMoments: Boolean(f.hideTheirMoments),
         })),
       ),
     ).catch(() => {});
@@ -137,7 +169,21 @@ export default function ChatContactsScreen() {
       })
       .sort((a, b) => Number(Boolean(b.isStarred)) - Number(Boolean(a.isStarred)));
   }, [friendsRaw, activeCachedRows, pendingMeta]);
-  const requests = useMemo(() => requestsRaw ?? [], [requestsRaw]);
+  const requests = useMemo(() => {
+    if (requestsRaw) return requestsRaw;
+    const cachedReqs = getCachedChatListSync(user?.id)?.requests ?? [];
+    return cachedReqs
+      .filter((r) => Boolean(r.id && r.sender_id))
+      .map((r) => ({
+        id: r.id as Id<'friendRequests'>,
+        fromUserId: r.sender_id as Id<'users'>,
+        fromNickname: r.sender_profile?.nickname || '好友申请',
+        fromSyncId: r.sender_profile?.sync_id || '',
+        fromAvatarUrl: r.sender_profile?.avatar_url ?? null,
+        message: typeof r.message === 'string' ? r.message : null,
+        createdAt: typeof r.createdAt === 'number' ? r.createdAt : 0,
+      }));
+  }, [requestsRaw, user?.id]);
   const busyReqIdsRef = useRef<Set<string>>(new Set());
 
   const handleAcceptRequest = useCallback(

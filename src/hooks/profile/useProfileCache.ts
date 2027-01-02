@@ -54,11 +54,25 @@ export function buildProfileCacheKey(userId: string | null | undefined): string 
 // 云端 profiles 查询超时（毫秒）：超时即视为离线，直接降级到本地缓存
 const CLOUD_TIMEOUT_MS = 30000;
 
-// 🆔 当前身份 owner（由 useProfileCache 在身份变化时同步更新）
+// 🆔 当前身份 owner（由 AuthProvider 在身份变化时同步更新）
 //    用于 writeProfileCache 的代际校验：只有「仍是当前 owner」的写入才落盘。
 let currentOwnerId: string | null = null;
 // 🧭 身份代际计数：每次 owner 变化 +1，用于拦截旧异步链路的迟到写入
 let ownerGeneration = 0;
+// ⚡ 模块级同步内存镜像（按 userId 隔离），支持组件第 0 帧同步拿到资料，零骨架屏闪烁
+const memoryProfileCache = new Map<string, ProfileCacheRecord>();
+
+export function getCachedProfileSync(userId: string | null | undefined): ProfileCacheRecord | null {
+  if (!userId) return null;
+  return memoryProfileCache.get(userId) ?? null;
+}
+
+export async function preloadProfileCache(userId: string | null | undefined): Promise<ProfileCacheRecord | null> {
+  if (!userId) return null;
+  const existing = memoryProfileCache.get(userId);
+  if (existing) return existing;
+  return await readProfileCache(userId);
+}
 
 /**
  * 由 Hook 在身份变化时调用，同步更新 owner 与代际。
@@ -108,7 +122,11 @@ export async function readProfileCache(userId: string | null | undefined): Promi
     const record = parsed as ProfileCacheRecord;
     // 缓存归属校验：只认当前登录用户自己的资料，避免换号后串数据
     if (record.id && record.id !== userId) return null;
-    return normalizeProfile(record);
+    const normalized = normalizeProfile(record);
+    if (normalized && userId) {
+      memoryProfileCache.set(userId, normalized);
+    }
+    return normalized;
   } catch (e) {
     console.warn('⚠️ 读取个人资料缓存失败:', (e as Error)?.message ?? e);
     return null;
@@ -136,8 +154,12 @@ export async function writeProfileCache(
   if (expectedGeneration !== null && expectedGeneration !== ownerGeneration) return false;
   const key = buildProfileCacheKey(profile.id);
   if (!key) return false;
+  const normalized = normalizeProfile(profile);
+  if (normalized) {
+    memoryProfileCache.set(profile.id, normalized);
+  }
   try {
-    await AsyncStorage.setItem(key, JSON.stringify(profile));
+    await AsyncStorage.setItem(key, JSON.stringify(normalized ?? profile));
     return true;
   } catch (e) {
     console.warn('⚠️ 写入个人资料缓存失败:', (e as Error)?.message ?? e);
@@ -150,6 +172,7 @@ export async function writeProfileCache(
  * 无 userId 时不做任何事（绝不删除旧全局 key）。
  */
 export async function clearProfileCache(userId: string | null | undefined): Promise<void> {
+  if (userId) memoryProfileCache.delete(userId);
   const key = buildProfileCacheKey(userId);
   if (!key) return;
   try {
@@ -255,10 +278,11 @@ export function useProfileCache(
   user: ProfileCacheUser | null | undefined,
   columns = 'id, username, sync_id, nickname'
 ): UseProfileCacheResult {
-  const [profile, setProfile] = useState<ProfileCacheRecord | null>(null);
-  const [loading, setLoading] = useState(true);
-
   const userId = user?.id ?? null;
+  const [profile, setProfile] = useState<ProfileCacheRecord | null>(() =>
+    userId ? getCachedProfileSync(userId) : null,
+  );
+  const [loading, setLoading] = useState(() => (userId ? !getCachedProfileSync(userId) : false));
 
   // 防止组件卸载后 setState
   const mountedRef = useRef(true);
@@ -267,17 +291,14 @@ export function useProfileCache(
     return () => { mountedRef.current = false; };
   }, []);
 
-  // 🆔 身份代际：userId 变化时清空内存态，避免上一账号资料在新账号下短暂可见。
-  //    采用 React 官方推荐的「渲染期调整 state」模式（而非 effect 内 setState），
-  //    既能在读取新账号数据前完成重置，又避免级联渲染告警。
-  //    ⚠️ 渲染期只允许 setState，不允许写 ref（react-hooks/refs）。
-  //       owner 代际登记由 refresh() 在异步路径中完成（见 refresh 开头）。
+  // 🆔 身份代际：userId 变化时立即切至新账号同步内存缓存（命中则零闪烁），避免上一账号资料在新账号下短暂可见。
   const generationRef = useRef(0);
   const [prevOwner, setPrevOwner] = useState<string | null>(userId);
   if (prevOwner !== userId) {
     setPrevOwner(userId);
-    setProfile(null);
-    setLoading(!!userId);
+    const nextMem = userId ? getCachedProfileSync(userId) : null;
+    setProfile(nextMem);
+    setLoading(Boolean(userId && !nextMem));
   }
 
   // 用 ref 持有最新参数，保证 refresh 的引用稳定（避免 useFocusEffect 反复触发）
@@ -341,8 +362,17 @@ export function useProfileCache(
     if (data) {
       // 🛡️ 14-05：setProfile 前再校验一次，确保旧会话结果绝不进入 React state。
       if (!isGenerationCurrent()) return;
-      setProfile(data);
-      writeProfileCache(data, startGeneration);
+      // 保留既有本地已缓存的 bound_partner_nickname，避免每次云端 getMe 把伴侣昵称覆盖成 null
+      const prevKnown = memoryProfileCache.get(uid) ?? cached;
+      const merged: ProfileCacheRecord =
+        data.bound_partner_id &&
+        !data.bound_partner_nickname &&
+        prevKnown?.bound_partner_id === data.bound_partner_id &&
+        prevKnown?.bound_partner_nickname
+          ? { ...data, bound_partner_nickname: prevKnown.bound_partner_nickname }
+          : data;
+      setProfile(merged);
+      writeProfileCache(merged, startGeneration);
     } else {
       console.warn('离线状态，继续使用本地缓存的个人资料', (error as Error)?.message ?? error);
     }

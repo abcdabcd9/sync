@@ -5,6 +5,7 @@ import React, { useEffect } from 'react';
 import { AppState, DeviceEventEmitter, View, Text, StyleSheet, Platform, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, useRouter, useSegments } from 'expo-router';
+import * as SplashScreen from 'expo-splash-screen';
 import { HealthProvider, useHealthData } from '../hooks/useHealthData';
 import { CinemaProvider } from '../hooks/useCinema';
 import { BrowserSessionProvider } from '../context/BrowserSessionContext';
@@ -28,6 +29,13 @@ import { flushOutboxNow } from '../services/offlineOutbox';
 import { reconnectAgoraChatIfNeeded } from '../services/agoraChat';
 import { retryHealthV2PendingSync } from '../hooks/health/useHealthV2Store';
 import { triggerSignedUrlRetry } from '../hooks/chat/useSignedMediaUrl';
+import { flushMediaCacheIndex } from '../services/mediaCache';
+import { flushAvatarDiskCacheIndex } from '../services/avatarDiskCache';
+import {
+  hydrateColdStartBase,
+  hydrateColdStartForUser,
+  isColdStartHydratedForUser,
+} from '../services/coldStartHydration';
 import ChatCallOverlay from '../components/chat/ChatCallOverlay';
 import InAppNotificationBanner from '../components/ui/InAppNotificationBanner';
 import { useAccountSwitcher } from '../hooks/useAccountSwitcher';
@@ -37,6 +45,10 @@ import {
   stopAllSecondaryWatchers,
   syncSecondaryAccountWatchers,
 } from '../services/multiAccountWatcher';
+
+// 原生启动屏保持覆盖直至本地持久化缓存全部水合到内存，消除冷启动白屏/骨架屏/头像刷新闪烁
+void SplashScreen.preventAutoHideAsync().catch(() => {});
+void hydrateColdStartBase();
 
 // 🔒 安全审计 #10：无需登录即可访问的公开路由白名单
 const PUBLIC_ROUTES = new Set<string | undefined>(['auth']);
@@ -97,15 +109,34 @@ export function computeAuthRedirect({
 function RootNavigation() {
   const { isInitialized } = useHealthData()!; // RootLayout installs HealthProvider before RootNavigation.
   // 🎨 统一主题控制权：跟随系统 / 强制浅色 / 强制深色
-  const { colors: palette } = useAppTheme();
+  const { colors: palette, isThemeLoaded } = useAppTheme();
 
   // 🔒 安全审计 #10：全局登录态守卫
   const { user, isAuthLoading, authError, retrySession, isIdentityTransitioning } = useAuth()!; // RootLayout installs AuthProvider before RootNavigation.
   const router = useRouter();
   const segments = useSegments();
   const [hasMountedStack, setHasMountedStack] = React.useState(false);
+  const [hydratedUid, setHydratedUid] = React.useState<string | null>(() =>
+    user?.id && isColdStartHydratedForUser(user.id) ? user.id : null,
+  );
+  const splashHiddenRef = React.useRef(false);
 
   usePushNotifications();
+
+  // 在原生 Splash 退出前把当前账号的全部本地持久化缓存一次性水合到内存
+  useEffect(() => {
+    const uid = user?.id ?? null;
+    if (!uid || isColdStartHydratedForUser(uid)) {
+      return;
+    }
+    let cancelled = false;
+    void hydrateColdStartForUser(uid).finally(() => {
+      if (!cancelled) setHydratedUid(uid);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
 
   // 全局基线放开横竖屏自适应（ALL_BUT_UPSIDE_DOWN），避免离开影院后全软件被强制锁死竖屏
   useEffect(() => claimCinemaOrientation('adaptive'), []);
@@ -115,43 +146,62 @@ function RootNavigation() {
   const isPrivacyPolicyRoute =
     currentRoute === 'settings' && (segments as string[])[1] === 'privacy-policy';
 
-  // 🛡️ P0.3 iOS-02 修复：路由决策统一由纯函数 computeAuthRedirect 给出。
-  //    关键点：未登录（!user）时**不再**受 isInitialized 阻塞，直接跳 /auth，
-  //    从而打破「白屏占位」与「跳转守卫」共用 isInitialized 造成的死锁。
+  const isColdHydratingUser =
+    Boolean(user?.id) && hydratedUid !== user?.id && !isColdStartHydratedForUser(user?.id);
+
   const redirectTarget = isPrivacyPolicyRoute
     ? null
     : computeAuthRedirect({
         user,
         isAuthLoading,
         authError,
-        isInitialized,
+        isInitialized: isInitialized && !isColdHydratingUser,
         isPublicRoute,
         isIdentityTransitioning,
       });
 
-  const isOverlayMasking = isIdentityTransitioning || isAuthLoading || (Boolean(user) && !isInitialized);
+  const isOverlayMasking =
+    isIdentityTransitioning ||
+    !isThemeLoaded ||
+    isAuthLoading ||
+    (Boolean(user) && (!isInitialized || isColdHydratingUser));
 
   if (!authError && !isOverlayMasking && !hasMountedStack) {
     setHasMountedStack(true);
   }
 
+  // 所有本地缓存与主题就绪后立刻隐藏原生 Splash；额外加 1200ms 兜底超时防止任何异常卡死启动屏
   useEffect(() => {
-    // 仅在确有跳转目标时执行；此时下方渲染分支保证 Stack（导航器）已挂载，
-    // 满足「不得在导航器未挂载时调用 router.replace()」的约束。
-    if (redirectTarget) {
+    if (splashHiddenRef.current) return;
+    if (authError || !isOverlayMasking) {
+      splashHiddenRef.current = true;
+      const raf = requestAnimationFrame(() => {
+        void SplashScreen.hideAsync().catch(() => {});
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+    const safety = setTimeout(() => {
+      if (!splashHiddenRef.current) {
+        splashHiddenRef.current = true;
+        void SplashScreen.hideAsync().catch(() => {});
+      }
+    }, 1200);
+    return () => clearTimeout(safety);
+  }, [authError, isOverlayMasking]);
+
+  useEffect(() => {
+    if (redirectTarget && hasMountedStack) {
       router.replace(redirectTarget);
     }
-  }, [redirectTarget, router]);
+  }, [redirectTarget, router, hasMountedStack]);
 
   // 🔒 Batch C：安全存储不可用 → 显式失败页（冻结会话使用，提供重试）。
-  //    此分支 redirectTarget 恒为 null（computeAuthRedirect 已对 authError 返回 null），
-  //    故不会在错误页状态下触发跳转。
   if (authError) {
     return <AuthStorageErrorView code={authError.code} onRetry={retrySession} palette={palette} />;
   }
 
-  // 首次冷启动尚未挂载 Stack 前保持占位；一旦 Stack 已挂载，切号/重载本地存储期间改用顶层遮罩覆盖，
-  // 绝不卸载整棵 Stack / InAppNotificationBanner，彻底避免跨账号通知跳转被吞掉！
+  // 首次冷启动尚未挂载 Stack 前保持占位（此时原生 Splash 正在盖着，用户零感知）；
+  // 一旦 Stack 已挂载，切号期间改用顶层遮罩覆盖，绝不卸载整棵 Stack / InAppNotificationBanner。
   if (!hasMountedStack && isOverlayMasking) {
     return <View style={{ flex: 1, backgroundColor: palette.background }} />;
   }
@@ -320,6 +370,8 @@ function OfflineSyncBridge() {
         }
         cancelDeferredSync();
         retryHealthV2PendingSync();
+        void flushMediaCacheIndex();
+        void flushAvatarDiskCacheIndex();
       }
     });
     return () => sub.remove();
@@ -334,8 +386,8 @@ function OfflineSyncBridge() {
  * - 锁存当前已接听来电（`!latchedCall && !isRtcCallActive()`），防止通话中被第三方来电劫持或外呼冲突。
  */
 function GlobalIncomingCallOverlay() {
-  const { user } = useAuth()!;
-  const incoming = useQuery(api.calls.getIncomingCall, user ? {} : 'skip');
+  const { user, isConvexAuthenticated } = useAuth()!;
+  const incoming = useQuery(api.calls.getIncomingCall, user && isConvexAuthenticated ? {} : 'skip');
   const [dismissedCallId, setDismissedCallId] = React.useState<string | null>(null);
   const [latchedCall, setLatchedCall] = React.useState<NonNullable<typeof incoming> | null>(null);
   const [prevUserId, setPrevUserId] = React.useState<string | null>(user?.id ?? null);
