@@ -20,6 +20,11 @@ import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { useHealthData } from '../../hooks/useHealthData';
 import { getLocalDateKey } from '../../hooks/health/useHealthV2Store';
+import { getCachedProfileSync } from '../../hooks/profile/useProfileCache';
+import {
+  getHomePartnerCardSync,
+  registerColdStartUserHydrator,
+} from '../../services/coldStartHydration';
 import { haptic } from '../../constants/haptics';
 import GlassSurface from '../../components/ui/GlassSurface';
 import SemanticIcon from '../../components/ui/SemanticIcon';
@@ -49,6 +54,39 @@ type PartnerHealthRemoteSnapshot = {
 
 const partnerHealthDetailMemory = new Map<string, PartnerHealthRemoteSnapshot>();
 const partnerHealthAuthMemory = new Map<string, { authorized: boolean; allowedCategories: string[] }>();
+
+// 注册到冷启动并行水合队列：在原生 Splash 退出前把搭子健康详情与授权快照预热进内存，首次进页绝不闪「待对方授权」
+registerColdStartUserHydrator('partner_health_detail', async (uid: string) => {
+  const partnerId =
+    getCachedProfileSync(uid)?.bound_partner_id ||
+    getHomePartnerCardSync(uid)?.partnerId ||
+    null;
+  if (!partnerId) return;
+  const todayKey = getLocalDateKey();
+  const detailKey = `@partner_health_detail_v1_${uid}_${partnerId}_${todayKey}`;
+  const authKey = `@partner_health_auth_v1_${uid}_${partnerId}`;
+  try {
+    const [rawDetail, rawAuth] = await Promise.all([
+      AsyncStorage.getItem(detailKey),
+      AsyncStorage.getItem(authKey),
+    ]);
+    if (rawDetail) {
+      const parsed = JSON.parse(rawDetail) as PartnerHealthRemoteSnapshot;
+      if (parsed && typeof parsed === 'object') {
+        partnerHealthDetailMemory.set(detailKey, parsed);
+      }
+    }
+    if (rawAuth) {
+      const parsedAuth = JSON.parse(rawAuth) as { authorized?: boolean; allowedCategories?: string[] };
+      if (parsedAuth && typeof parsedAuth === 'object') {
+        partnerHealthAuthMemory.set(authKey, {
+          authorized: Boolean(parsedAuth.authorized),
+          allowedCategories: Array.isArray(parsedAuth.allowedCategories) ? parsedAuth.allowedCategories : [],
+        });
+      }
+    }
+  } catch {}
+});
 
 function SevenDaySparkBars({
   color,

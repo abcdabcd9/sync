@@ -1,5 +1,5 @@
 // --- START OF FILE src/app/bind_partner.tsx ---
-import type { FriendProfile } from '../hooks/chat/useChatList';
+import { getCachedFriendsListSync, type FriendProfile } from '../hooks/chat/useChatList';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Platform, View, Text, StyleSheet, FlatList, Pressable, Alert, Modal, ScrollView, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -11,13 +11,19 @@ import { StatusBar } from 'expo-status-bar';
 import { useAppTheme } from '../context/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import { useHealthData } from '../hooks/useHealthData';
+import { getHealthPrefsSync, setHealthPrefsSync } from '../hooks/health/useHealthPrefsStore';
 import { buildProfileCacheKey } from '../hooks/profile/useProfileCache';
+import { getHomePartnerCardSync } from '../services/coldStartHydration';
 import { useConvexAuth, useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
 import { convexClient } from '../services/convex';
 import { sendAgoraChatMessage } from '../services/agoraChat';
-import { enqueueOutboxOp, useOutboxPartnerAuthOverlay } from '../services/offlineOutbox';
+import {
+  enqueueOutboxOp,
+  useOutboxAllFriendMetaOverlay,
+  useOutboxPartnerAuthOverlay,
+} from '../services/offlineOutbox';
 import { sendPushNotification } from '../services/pushService';
 import FigmaSwitch from '../components/ui/FigmaSwitch';
 import GlassSurface from '../components/ui/GlassSurface';
@@ -75,6 +81,24 @@ interface PartnerPageMemoryEntry {
 
 const partnerPageMemoryCache = new Map<string, PartnerPageMemoryEntry>();
 
+/** 删除好友或注销账号时同步清理搭子关系页模块级内存缓存，防止返回瞬间闪现已删好友 */
+export function prunePartnerPageMemory(userId: string | null | undefined, friendId?: string): void {
+  if (!userId) return;
+  if (!friendId) {
+    partnerPageMemoryCache.delete(userId);
+    return;
+  }
+  const existing = partnerPageMemoryCache.get(userId);
+  if (!existing) return;
+  partnerPageMemoryCache.set(userId, {
+    ...existing,
+    friends: existing.friends.filter((f) => f.id !== friendId),
+    boundPartnerId: existing.boundPartnerId === friendId ? null : existing.boundPartnerId,
+    outgoingInvite: existing.outgoingInvite?.peerId === friendId ? null : existing.outgoingInvite,
+    incomingInvites: existing.incomingInvites.filter((inv) => inv.peerId !== friendId),
+  });
+}
+
 interface PartnerIdentity { userId: string | null; epoch: number }
 interface PartnerPageData {
   friends: FriendProfile[];
@@ -92,11 +116,18 @@ export default function BindPartnerScreen() {
   const { refreshPartner, partnerId: globalPartnerId } = useHealthData()!; // This page mounts inside HealthProvider.
 
   const initialMem = user?.id ? partnerPageMemoryCache.get(user.id) : undefined;
-  const [friends, setFriends] = useState<FriendProfile[]>(() => initialMem?.friends ?? []);
-  const [boundPartnerId, setBoundPartnerId] = useState<string | null>(
-    () => initialMem?.boundPartnerId ?? globalPartnerId ?? null,
+  const preloadedFriends = user?.id ? getCachedFriendsListSync(user.id) : null;
+  const preloadedPartnerCard = getHomePartnerCardSync(user?.id);
+  const preloadedHealthPrefs = getHealthPrefsSync(user?.id);
+  const friendMetaOverlays = useOutboxAllFriendMetaOverlay(user?.id);
+
+  const [friends, setFriends] = useState<FriendProfile[]>(
+    () => initialMem?.friends ?? preloadedFriends ?? [],
   );
-  const [loading, setLoading] = useState(() => !initialMem);
+  const [boundPartnerId, setBoundPartnerId] = useState<string | null>(
+    () => initialMem?.boundPartnerId ?? globalPartnerId ?? preloadedPartnerCard?.partnerId ?? null,
+  );
+  const [loading, setLoading] = useState(() => !initialMem && !preloadedFriends);
   const [stateOwnerKey, setStateOwnerKey] = useState(`${user?.id ?? ''}::${authEpoch}`);
   const [pendingInvite, setPendingInvite] = useState<PendingPartnerInviteItem | null>(
     () => initialMem?.outgoingInvite ?? null,
@@ -106,10 +137,10 @@ export default function BindPartnerScreen() {
   );
   const [sharingModalVisible, setSharingModalVisible] = useState(false);
   const [sharingPerms, setSharingPerms] = useState<Record<string, boolean>>(
-    () => initialMem?.sharingPerms ?? DEFAULT_SHARING_PERMS,
+    () => initialMem?.sharingPerms ?? { ...DEFAULT_SHARING_PERMS, ...preloadedHealthPrefs.sharingPerms },
   );
 
-  // 实时订阅云端待处理搭子邀请（含我发出的 + 对方发给我的），无需手动刷新
+  // 实时订阅云端待处理搭子邀请、个人资料与好友列表（零轮询，对方删好友/改备注/换头像毫秒级同步）
   const livePendingInvites = useQuery(
     api.friends.listPendingPartnerInvites,
     user?.id && isConvexAuthenticated ? {} : 'skip',
@@ -118,6 +149,32 @@ export default function BindPartnerScreen() {
     api.users.getMe,
     user?.id && isConvexAuthenticated ? {} : 'skip',
   );
+  const liveFriendsQuery = useQuery(
+    api.friends.listFriends,
+    user?.id && isConvexAuthenticated ? {} : 'skip',
+  );
+
+  useEffect(() => {
+    if (!user?.id || !Array.isArray(liveFriendsQuery)) return;
+    const mapped: FriendProfile[] = liveFriendsQuery.map((f) => ({
+      id: f.id,
+      username: f.username,
+      nickname: f.nickname,
+      sync_id: f.syncId,
+      avatar_url: f.avatarUrl,
+      bio: f.bio ?? null,
+      cover_url: f.coverUrl ?? null,
+      remark: f.remark ?? undefined,
+      isMuted: f.isMuted,
+      isBlocked: f.isBlocked,
+      hideMyMoments: f.hideMyMoments,
+      hideTheirMoments: f.hideTheirMoments,
+    }));
+    queueMicrotask(() => {
+      setFriends(mapped);
+      setLoading(false);
+    });
+  }, [user?.id, liveFriendsQuery]);
   // 供同步读取的镜像（渲染期禁止读写 ref，故仅在 effect 内同步）。
   const pageStateRef = useRef({ ownerKey: stateOwnerKey, friends, boundPartnerId, loading });
   useEffect(() => {
@@ -192,7 +249,10 @@ export default function BindPartnerScreen() {
   //    首帧即不暴露旧账号内容。
   const ownerKey = `${user?.id ?? ''}::${authEpoch}`;
   const stateIsCurrentOwner = stateOwnerKey === ownerKey;
-  const visibleFriends = stateIsCurrentOwner ? friends : [];
+  const visibleFriends = useMemo(
+    () => (stateIsCurrentOwner ? friends : []),
+    [stateIsCurrentOwner, friends],
+  );
   const visibleBoundPartnerId = stateIsCurrentOwner ? boundPartnerId : null;
   const visibleLoading = stateIsCurrentOwner ? loading : true;
 
@@ -736,59 +796,45 @@ export default function BindPartnerScreen() {
   };
 
   const prefsStorageKey = `@health_v2_prefs_${user?.id || 'guest'}`;
+  const livePartnerAuth = useQuery(
+    api.health.getMyAuthorization,
+    user?.id && isConvexAuthenticated && visibleBoundPartnerId
+      ? { granteeId: visibleBoundPartnerId as Id<'users'> }
+      : 'skip',
+  );
 
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const raw = await AsyncStorage.getItem(prefsStorageKey);
-        if (!cancelled) {
-          if (raw) {
-            const parsed = JSON.parse(raw) as { sharingPerms?: Record<string, boolean> };
-            if (parsed?.sharingPerms) {
-              setSharingPerms({ ...DEFAULT_SHARING_PERMS, ...parsed.sharingPerms });
-            } else {
-              setSharingPerms(DEFAULT_SHARING_PERMS);
-            }
-          } else {
-            // 切号后若新账号暂无本地共享权限缓存，必须重置为默认全部不共享，严禁沿用上一账号的权限状态
-            setSharingPerms(DEFAULT_SHARING_PERMS);
-          }
-        }
-      } catch {
-        if (!cancelled) setSharingPerms(DEFAULT_SHARING_PERMS);
+    if (!visibleBoundPartnerId || livePartnerAuth === undefined) return;
+    if (livePartnerAuth) {
+      const allowed = new Set(livePartnerAuth.allowedCategories ?? []);
+      const synced: Record<string, boolean> = {};
+      for (const mod of PARTNER_SHARING_MODULES) {
+        synced[mod.key] = Boolean(livePartnerAuth.active && allowed.has(mod.key));
       }
-      if (!cancelled && visibleBoundPartnerId && convexClient && convexClient.connectionState().isWebSocketConnected) {
-        try {
-          let authTimer: ReturnType<typeof setTimeout> | null = null;
-          const cloudAuth = await Promise.race([
-            convexClient.query(api.health.getMyAuthorization, {
-              granteeId: visibleBoundPartnerId as Id<'users'>,
-            }),
-            new Promise<never>((_, reject) => {
-              authTimer = setTimeout(() => reject(new Error('AUTH_QUERY_TIMEOUT')), 6000);
-            }),
-          ]).finally(() => {
-            if (authTimer) clearTimeout(authTimer);
-          });
-          if (!cancelled && cloudAuth) {
-            const allowed = new Set(cloudAuth.allowedCategories ?? []);
-            const synced: Record<string, boolean> = {};
-            for (const mod of PARTNER_SHARING_MODULES) {
-              synced[mod.key] = cloudAuth.active && allowed.has(mod.key);
-            }
-            setSharingPerms(synced);
-          }
-        } catch {}
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [prefsStorageKey, visibleBoundPartnerId]);
+      queueMicrotask(() => setSharingPerms(synced));
+    }
+  }, [visibleBoundPartnerId, livePartnerAuth]);
+
+  const friendsWithMetaOverlay = useMemo<FriendProfile[]>(
+    () =>
+      visibleFriends.map((f) => {
+        const ov = friendMetaOverlays[f.id];
+        if (!ov) return f;
+        return {
+          ...f,
+          ...(ov.remark !== undefined ? { remark: ov.remark } : {}),
+          ...(ov.isMuted !== undefined ? { isMuted: ov.isMuted } : {}),
+          ...(ov.isBlocked !== undefined ? { isBlocked: ov.isBlocked } : {}),
+        };
+      }),
+    [visibleFriends, friendMetaOverlays],
+  );
 
   const handleSaveSharingPerms = async (nextPerms: Record<string, boolean>) => {
     setSharingPerms(nextPerms);
+    if (user?.id) {
+      setHealthPrefsSync(user.id, { sharingPerms: nextPerms as unknown as typeof preloadedHealthPrefs.sharingPerms });
+    }
     try {
       const raw = await AsyncStorage.getItem(prefsStorageKey);
       const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
@@ -815,7 +861,7 @@ export default function BindPartnerScreen() {
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: palette.background }]} edges={['left', 'right']}>
       <BindPartnerContent
-        friends={visibleFriends}
+        friends={friendsWithMetaOverlay}
         boundPartnerId={visibleBoundPartnerId}
         pendingInvite={visibleBoundPartnerId ? null : effectiveOutgoingInvite}
         incomingInvites={visibleBoundPartnerId ? [] : effectiveIncomingInvites}
@@ -873,7 +919,15 @@ function PartnerSharingPermsModal({
   if (!visible) return null;
 
   return (
-    <Modal visible transparent={false} animationType="slide" onRequestClose={onClose}>
+    <Modal
+      visible
+      transparent={false}
+      animationType="slide"
+      statusBarTranslucent
+      navigationBarTranslucent
+      supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
+      onRequestClose={onClose}
+    >
       <View style={[styles.container, { backgroundColor: palette.pageBg }]}>
         <View
           style={[

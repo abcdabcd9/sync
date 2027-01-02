@@ -1,6 +1,7 @@
 // --- START OF FILE src/app/browser/index.tsx ---
 import React, { useRef, useState, useMemo, useCallback, useEffect, type ComponentProps, type ComponentRef } from 'react';
-import { View, StyleSheet, Text, Keyboard, Platform, UIManager, Alert, Animated, TextInput, useWindowDimensions } from 'react-native';
+import { View, StyleSheet, Text, Keyboard, Platform, UIManager, Alert, Animated, TextInput, useWindowDimensions, AppState } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { HistoryNavigation } from '../../hooks/browser/watchHistoryLogic';
 import type { PendingResumeTask } from '../../context/BrowserSessionContext';
@@ -230,7 +231,7 @@ export default function BrowserScreen() {
     currentUrl, inputUrl, setInputUrl, canGoBack, canGoForward,
     isDesktopMode, actualLoadedUrl, actualLoadedTitle, recordLoadedPage,
     handleSubmitUrl, handleGoBack, handleGoForward, handleClose,
-    toggleDesktopMode, handleNavigationStateChange, updateNavigationAvailability, injectUrl, goCinema,
+    toggleDesktopMode, handleNavigationStateChange, updateNavigationAvailability, injectUrl, resetToStartPage, goCinema,
   } = useBrowserNavigation({
     startUrl,
     webViewRef,
@@ -328,20 +329,19 @@ export default function BrowserScreen() {
     removeMediaItem, clearSniffedMedia, triggerManualSniff,
   } = useBrowserSniffer({ onMediaFound: handleMediaFound });
 
-  // 切号/重登时彻底复位浏览器页面状态（清空旧账号嗅探片源、关闭浮窗并回到起始页）
+  // 切号/重登时彻底复位浏览器页面状态（清空旧账号嗅探片源、关闭浮窗并真正回到起始页）
   const prevBrowserEpochRef = useRef(authEpoch);
   useEffect(() => {
     if (prevBrowserEpochRef.current === authEpoch) return;
     prevBrowserEpochRef.current = authEpoch;
     clearSniffedMedia();
-    injectUrl('');
-    setInputUrl('');
+    resetToStartPage();
     queueMicrotask(() => {
       setMenuVisible(false);
       setPickerVisible(false);
       setResumeHandoff('idle');
     });
-  }, [authEpoch, clearSniffedMedia, injectUrl, setInputUrl]);
+  }, [authEpoch, clearSniffedMedia, resetToStartPage]);
 
   // 🔗 消费历史 / 书签页交接过来的 URL（同一实例内切换，不新建浏览器）
   //    🎬 视频观看历史（V1）：若同时存在待续播任务，则按 decideResume 分流：
@@ -502,7 +502,8 @@ export default function BrowserScreen() {
     queueMicrotask(() => setRecoveredUri(null));
   }, [currentUrl]);
 
-  const handleWebViewProcessTerminated = useCallback(() => {
+  const pendingWebViewRecoverRef = useRef(false);
+  const executeWebViewRecovery = useCallback(() => {
     const now = Date.now();
     if (now - lastWebViewRecoverAtRef.current < 1500) return;
     lastWebViewRecoverAtRef.current = now;
@@ -521,6 +522,25 @@ export default function BrowserScreen() {
       setWebViewRenderKey((k) => k + 1);
     }
   }, [actualLoadedUrl, currentUrl]);
+
+  const handleWebViewProcessTerminated = useCallback(() => {
+    // 后台被系统回收渲染进程时不立刻重建（避免后台白耗资源或二次被杀），等回到前台瞬间无感恢复
+    if (AppState.currentState !== 'active') {
+      pendingWebViewRecoverRef.current = true;
+      return;
+    }
+    executeWebViewRecovery();
+  }, [executeWebViewRecovery]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active' && pendingWebViewRecoverRef.current) {
+        pendingWebViewRecoverRef.current = false;
+        executeWebViewRecovery();
+      }
+    });
+    return () => sub.remove();
+  }, [executeWebViewRecovery]);
 
   const webSource = useMemo(
     () => ({ uri: recoveredUri || currentUrl }),
@@ -866,6 +886,7 @@ export default function BrowserScreen() {
   // 🚀 性能优化：GlassSurface 不再采样 blurTarget，移除包裹 WebView 的多余原生 BlurTargetView 合成层。
   return (
     <View style={[styles.container, { backgroundColor: palette.canvas }]}>
+      <StatusBar style={isDark ? 'light' : 'dark'} />
       <View style={styles.container}>
         {hasNavigated ? (
           <View style={styles.webContainer}>

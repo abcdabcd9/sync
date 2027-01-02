@@ -15,6 +15,11 @@ import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
 import { cleanupFriendChatPrefs, useChatPrefs } from '../../hooks/chat/useChatPrefs';
 import { getCachedFriendSync, removeCachedFriendSync } from '../../hooks/chat/useChatList';
+import { clearChatMessagesMemory } from '../../hooks/chat/useChatMessages';
+import { clearChatDraft } from '../../components/ChatInputBar';
+import { clearVoiceTranscriptsForConversation } from '../../services/voiceTranscribe';
+import { setHomePartnerCardSync } from '../../services/coldStartHydration';
+import { prunePartnerPageMemory } from '../bind_partner';
 import { useFriendActions } from '../../hooks/chat/useFriendActions';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
 import { chatColors, chatType } from '../../components/chat/chatDesign';
@@ -207,6 +212,11 @@ export default function FriendSettingsScreen() {
                   void deleteAgoraConversation(String(id), user.id);
                   cleanupFriendChatPrefs(user.id, String(id));
                   removeCachedFriendSync(user.id, String(id));
+                  clearChatMessagesMemory(user.id, String(id));
+                  clearVoiceTranscriptsForConversation(user.id, String(id));
+                  clearChatDraft(user.id, String(id));
+                  prunePartnerPageMemory(user.id, String(id));
+                  setHomePartnerCardSync(user.id, null);
                   AsyncStorage.multiRemove([
                     `@chatMessages_${user.id}_${id}`,
                     `@deletedMsgIds_${user.id}_${id}`,

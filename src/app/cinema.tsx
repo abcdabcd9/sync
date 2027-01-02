@@ -4,7 +4,8 @@ import type { PendingResumeTask } from '../context/BrowserSessionContext';
 import type { EpisodeItem } from '../types/cinema';
 import type { CinemaParams } from '../types/navigation';
 import React, { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Pressable, ScrollView, Platform, useWindowDimensions, PanResponder, Animated, TextInput, KeyboardAvoidingView, Keyboard, Dimensions, StatusBar, BackHandler, ActivityIndicator, AppState, Alert, DeviceEventEmitter } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Pressable, ScrollView, Platform, useWindowDimensions, PanResponder, Animated, TextInput, KeyboardAvoidingView, Keyboard, StatusBar, BackHandler, ActivityIndicator, AppState, Alert, DeviceEventEmitter } from 'react-native';
+import { StatusBar as ExpoStatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import * as Crypto from 'expo-crypto';
@@ -47,6 +48,8 @@ import type { ComponentRef } from 'react';
 //    取当前用户昵称/头像 + 真实 presence 派生的搭子昵称，禁止伪造 S/A 头像。
 import { useProfileCache } from '../hooks/profile/useProfileCache';
 import { useRoomMembers } from '../hooks/cinema/useRoomMembers';
+import { useOutboxProfileOverlay } from '../services/offlineOutbox';
+import { getDeviceLayout } from '../components/ui/adaptiveLayout';
 import { startOfflineDownload } from '../services/cinema/offlineDownloadManager';
 import { fetchEpisodeListFast } from '../services/cinema/episodeListFetcher';
 import {
@@ -190,9 +193,9 @@ function deriveMediaTitle(pageUrl: string | null | undefined): string {
   }
 }
 
-const DanmakuItem = React.memo<{ text: string; color: string; screenWidth: number }>(function DanmakuItem({ text, color, screenWidth }) {
+const DanmakuItem = React.memo<{ text: string; color: string; screenWidth: number; screenHeight: number }>(function DanmakuItem({ text, color, screenWidth, screenHeight }) {
   const [translateX] = useState(() => new Animated.Value(screenWidth));
-  const [top] = useState(() => Math.random() * (Dimensions.get('window').height * 0.15) + 10);
+  const [top] = useState(() => Math.random() * (screenHeight * 0.15) + 10);
   // 🔤 §10：弹幕字重同样走平台字体策略（Android 用 sans-serif-medium，避免 900 触发回退）
   const type = useSharedTypography();
 
@@ -287,11 +290,16 @@ export default function CinemaScreen() {
 
   const partnerJoined = safePartnerStatus === '对方已加入房间';
   const { profile: selfProfile } = useProfileCache(user, 'id, nickname, avatar_url');
+  const pendingSelfProfile = useOutboxProfileOverlay(user?.id);
+  const effectiveSelfName =
+    pendingSelfProfile?.nickname?.trim() || selfProfile?.nickname?.trim() || '我';
+  const effectiveSelfAvatarUrl =
+    pendingSelfProfile?.avatarLocalUri || (selfProfile?.avatar_url ?? null);
   const roomMembers = useRoomMembers({
     roomId,
     selfUserId: user?.id ?? null,
-    selfName: selfProfile?.nickname?.trim() || '我',
-    selfAvatarUrl: selfProfile?.avatar_url ?? null,
+    selfName: effectiveSelfName,
+    selfAvatarUrl: effectiveSelfAvatarUrl,
     partnerJoined,
     isOwnerMismatch,
   });
@@ -676,25 +684,19 @@ export default function CinemaScreen() {
     };
   }, []);
 
-  // 接通实时语音/视频通话时自动暂停影院播放，防止电影外放串入麦克风
-  useEffect(() => {
-    const sub = DeviceEventEmitter.addListener('SYNC_CALL_CONNECTED', () => {
-      try {
-        if (safePlayer?.playing) safePlayer.pause();
-      } catch {}
-    });
-    return () => sub.remove();
-  }, [safePlayer]);
-
   const wasImmersiveRef = useRef(false);
+  const screenSizeRef = useRef({ width: SCREEN_WIDTH, height: SCREEN_HEIGHT });
+  useLayoutEffect(() => {
+    screenSizeRef.current = { width: SCREEN_WIDTH, height: SCREEN_HEIGHT };
+  });
   const effectiveScreenLocked = isImmersive && isScreenLocked;
   useFocusEffect(useCallback(() => {
     if (isImmersive) {
       wasImmersiveRef.current = true;
       return claimCinemaOrientation(effectiveScreenLocked ? 'locked' : 'landscape');
     }
-    const { width, height } = Dimensions.get('window');
-    const isTablet = Math.min(width, height) >= 600;
+    const { width, height } = screenSizeRef.current;
+    const isTablet = getDeviceLayout(width, height) !== 'compact';
     if (!isTablet && wasImmersiveRef.current) {
       wasImmersiveRef.current = false;
       // 手机端退出全屏时先顺滑回正竖屏，350ms 后释放为自由横竖屏，既不歪着也不再强制锁死竖屏
@@ -1365,17 +1367,21 @@ export default function CinemaScreen() {
     // 📊 缓存判定：目标点落在缓存区外（且非本地视频）→ 立即弹「正在加载中」
     const isBuffered = isLocalMedia || (bufferedRef.current > 0 && newTime <= bufferedRef.current + 0.5);
     if (!isBuffered) setForceLoadingHint(true);
-    // 全程唯一一次真实 seek
+    // 全程唯一一次真实 seek + 合并为单条原子 FORCE_SYNC（附带 playing 意图，消除二次广播）
+    const willPlay = Boolean(resumePlayback && wasPlayingRef.current);
     setPlayerCurrentTime(player, newTime);
-    if (!isLocalMedia) emitCommand('FORCE_SYNC', newTime);
+    if (!isLocalMedia) {
+      emitCommand('FORCE_SYNC', newTime, currentUrl, {
+        playing: resumePlayback ? willPlay : Boolean(player.playing),
+      });
+    }
 
     // 🐞 松手后恢复播放：大跨度 seek 时 HLS 需重新拉流，紧跟 seek 的 play() 会被原生丢弃。
     //    采用「立即 play + readyToPlay 事件即刻续播 + 800ms 兜底重试」三保险，
     //    避免拉流超过 800ms 时卡在暂停态。
-    if (resumePlayback && wasPlayingRef.current) {
+    if (willPlay) {
       pendingSeekResumeRef.current = !isBuffered;
       player.play(); setIsPlaying(true);
-      if (!isLocalMedia) emitCommand('PLAY', newTime);
       if (resumeRetryTimer.current) clearTimeout(resumeRetryTimer.current);
       resumeRetryTimer.current = setTimeout(() => {
         if (!player) return;
@@ -1385,7 +1391,7 @@ export default function CinemaScreen() {
         }
       }, 800);
     }
-  }, [player, clampSeekTime, emitCommand, isLocalMedia]);
+  }, [player, clampSeekTime, emitCommand, isLocalMedia, currentUrl]);
 
   const commitSeek = useCallback((seconds: number) => {
     if (!player) return;
@@ -2064,12 +2070,15 @@ export default function CinemaScreen() {
           const isBuffered = isLocalMedia || (bufferedRef.current > 0 && targetTime <= bufferedRef.current + 0.5);
           if (!isBuffered) setForceLoadingHint(true);
           setPlayerCurrentTime(player, targetTime);
-          if (!isLocalMedia) emitCommand('FORCE_SYNC', targetTime);
+          if (!isLocalMedia) {
+            emitCommand('FORCE_SYNC', targetTime, currentUrl, {
+              playing: Boolean(wasPlayingRef.current),
+            });
+          }
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           if (wasPlayingRef.current) {
             pendingSeekResumeRef.current = !isBuffered;
             player.play(); setIsPlaying(true);
-            if (!isLocalMedia) emitCommand('PLAY', targetTime);
             // 🐞 大跨度快进同样需要兜底重试（原因见进度条拖动分支）
             if (resumeRetryTimer.current) clearTimeout(resumeRetryTimer.current);
             resumeRetryTimer.current = setTimeout(() => {
@@ -2432,7 +2441,7 @@ export default function CinemaScreen() {
     <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
       <View style={StyleSheet.absoluteFill} pointerEvents="none">
         {danmakuEnabled && safeDanmakuList.map(dm => (
-          <DanmakuItem key={dm.id} text={dm.text} color={dm.color} screenWidth={SCREEN_WIDTH} />
+          <DanmakuItem key={dm.id} text={dm.text} color={dm.color} screenWidth={SCREEN_WIDTH} screenHeight={SCREEN_HEIGHT} />
         ))}
         {/* ⏩ 零重渲染长按 2× 倍速顶部胶囊 */}
         <SpeedBadgeHud ref={speedBadgeRef} topOffset={topHudOffset} />
@@ -2555,6 +2564,7 @@ export default function CinemaScreen() {
         //    露出根容器 palette.background，在深色/浅色下都表现为「黑边/灰边」。
         //    现改为普通 View（flex:1），由播放器自身背景铺满整屏并自行处理安全区。
         <View style={styles.safe}>
+          <ExpoStatusBar style={isDark ? 'light' : 'dark'} />
           <CinemaOrdinaryPlayer
             isDark={isDark}
             player={safePlayer}
@@ -2599,6 +2609,15 @@ export default function CinemaScreen() {
             }
             onlineLabel={`${roomMembers.length} 人在线`}
             connected={partnerJoined}
+            statusTone={
+              isLocalMedia
+                ? 'online'
+                : safePartnerStatus.includes('已断开') || partnerTemporarilyOffline
+                  ? 'reconnecting'
+                  : partnerJoined
+                    ? 'online'
+                    : 'waiting'
+            }
             roomMembers={roomMembers}
             episodes={episodeList.map((ep, index) => ({ id: `${ep.episodeId ?? index}`, label: ep.label }))}
             currentEpisodeIndex={currentEpisodeIndex}

@@ -4,7 +4,7 @@ import type { LocalChatMessage } from '../hooks/chat/useChatMessages';
 import type { ThemeColors } from '../types/settings';
 import type { ChatActionMessage } from './ChatContextMenu';
 import React, { useState, useEffect, useRef } from 'react';
-import { Animated, View, Text, StyleSheet, Pressable, Platform, TouchableOpacity, Linking, ActivityIndicator } from 'react-native';
+import { Animated, DeviceEventEmitter, View, Text, StyleSheet, Pressable, Platform, TouchableOpacity, Linking, ActivityIndicator } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
@@ -138,7 +138,7 @@ export default React.memo(function MessageBubble({
   onResendMessage,
   onRedialCall,
 }: MessageBubbleProps) {
-  const { isDark } = useAppTheme();
+  const { isDark, fontScale = 1 } = useAppTheme();
   const chatTheme = isDark ? chatColors.dark : chatColors.light;
   const isMe = item.isMe;
   let msgType = item.type || 'text';
@@ -279,6 +279,14 @@ export default React.memo(function MessageBubble({
   const thumbBroken = sandboxMediaState.id === item.id && sandboxMediaState.thumbBroken;
   const [invitePosterFailedId, setInvitePosterFailedId] = useState<string | null>(null);
   const invitePosterFailed = invitePosterFailedId === item.id;
+
+  useEffect(() => {
+    if (!invitePosterFailed) return;
+    const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      setInvitePosterFailedId(null);
+    });
+    return () => sub.remove();
+  }, [invitePosterFailed]);
 
   useEffect(() => {
     if (!needsMedia || !item.id) return;
@@ -433,6 +441,7 @@ export default React.memo(function MessageBubble({
     const avatarNode = (
       <ChatAvatar
         seed={isMe ? (selfId || 'self') : (peerId || peerName || 'peer')}
+        cacheEntityId={isMe ? (selfId || null) : (peerId || null)}
         name={isMe ? (selfName || '我') : (peerName || '好友')}
         avatarUrl={isMe ? selfAvatarUrl : peerAvatarUrl}
         size={CHAT_AVATAR_SIZE}
@@ -512,6 +521,7 @@ export default React.memo(function MessageBubble({
         {!isSending && item.isRead && (
           <ChatAvatar
             seed={peerId || peerName || 'peer'}
+            cacheEntityId={peerId || null}
             name={peerName || '好友'}
             avatarUrl={peerAvatarUrl}
             size={14}
@@ -645,7 +655,13 @@ export default React.memo(function MessageBubble({
               }
             }}
           >
-            <Text style={[styles.transcriptBody, { color: chatTheme.primaryText }]}>
+            <Text
+              style={[
+                styles.transcriptBody,
+                fontScale !== 1 && { fontSize: Math.round(15 * fontScale), lineHeight: Math.round(22 * fontScale) },
+                { color: chatTheme.primaryText },
+              ]}
+            >
               {voiceTranscript.text}
             </Text>
           </Pressable>
@@ -772,7 +788,23 @@ export default React.memo(function MessageBubble({
     );
   }
 
-  if (msgType === 'action' || msgType === 'system') return <View style={styles.actionMessageContainer}><Text style={styles.actionMessageText}>{displayText}</Text></View>;
+  if (msgType === 'action' || msgType === 'system') {
+    return (
+      <View style={styles.actionMessageContainer}>
+        <Text
+          style={[
+            styles.actionMessageText,
+            {
+              color: chatTheme.secondaryText,
+              backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(60,60,67,0.08)',
+            },
+          ]}
+        >
+          {displayText}
+        </Text>
+      </View>
+    );
+  }
 
   const nudgeText = msgType === 'text' ? parseNudgeMessage(displayText, isMe, peerName) : null;
   if (nudgeText) {
@@ -919,7 +951,8 @@ export default React.memo(function MessageBubble({
                 {invitePosterUri ? (
                   <>
                     <Image
-                      source={{ uri: invitePosterUri }}
+                      source={{ uri: invitePosterUri, cacheKey: `invite_poster_${item.id}` }}
+                      recyclingKey={`invite_poster_${item.id}`}
                       style={StyleSheet.absoluteFill}
                       contentFit="cover"
                       cachePolicy="memory-disk"
@@ -1043,7 +1076,17 @@ export default React.memo(function MessageBubble({
           onLongPress={triggerLongPressMenu}
           onPress={() => { if (msgType === 'audio') handlePlayAudio(); if (msgType === 'image' || msgType === 'video') onPreviewMedia(item); }}
         >
-          {msgType === 'text' && <Text style={[styles.messageText, { color: isMe ? chatTheme.bubbleOutText : chatTheme.bubbleInText }]}>{displayText}</Text>}
+          {msgType === 'text' && (
+            <Text
+              style={[
+                styles.messageText,
+                fontScale !== 1 && { fontSize: Math.round(16 * fontScale), lineHeight: Math.round(22 * fontScale) },
+                { color: isMe ? chatTheme.bubbleOutText : chatTheme.bubbleInText },
+              ]}
+            >
+              {displayText}
+            </Text>
+          )}
           {msgType === 'audio' && voiceMetrics && (
             <View style={[styles.audioBubble, { width: voiceMetrics.width }]}>
               <View
@@ -1115,9 +1158,14 @@ export default React.memo(function MessageBubble({
             >
               {msgType === 'image' && displayUri && (
                 <Image
-                  source={{ uri: displayUri }}
+                  source={{
+                    uri: displayUri,
+                    cacheKey: isLocalUri(displayUri)
+                      ? displayUri
+                      : `chat_img_${item.mediaUrl || item.id}`,
+                  }}
+                  recyclingKey={`chat_img_${item.id}`}
                   style={styles.bubbleMedia}
-                  resizeMode="cover"
                   contentFit="cover"
                   cachePolicy="memory-disk"
                   transition={0}
@@ -1140,9 +1188,14 @@ export default React.memo(function MessageBubble({
                 <>
                   {videoPosterUri && (
                     <Image
-                      source={{ uri: videoPosterUri }}
+                      source={{
+                        uri: videoPosterUri,
+                        cacheKey: isLocalUri(videoPosterUri)
+                          ? videoPosterUri
+                          : `chat_vid_thumb_${item.thumbnailUrl || item.id}`,
+                      }}
+                      recyclingKey={`chat_vid_thumb_${item.id}`}
                       style={styles.bubbleMedia}
-                      resizeMode="cover"
                       contentFit="cover"
                       cachePolicy="memory-disk"
                       transition={0}

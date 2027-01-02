@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { DeviceEventEmitter } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MOBILE_USER_AGENT } from '../../constants/browser';
 import {
@@ -921,6 +922,15 @@ export function useCinemaRecordMedia(records: readonly (WatchRecord | undefined)
     .map((r) => `${r.id}:${r.title || ''}:${r.posterUrl || ''}:${r.episodePageUrl || r.pageUrl || ''}`)
     .join('|');
 
+  const [reconnectTick, setReconnectTick] = useState(0);
+
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      setReconnectTick((t) => t + 1);
+    });
+    return () => sub.remove();
+  }, []);
+
   useEffect(() => {
     const valid = records.filter((r): r is WatchRecord => Boolean(r));
     if (valid.length === 0) return undefined;
@@ -1026,7 +1036,7 @@ export function useCinemaRecordMedia(records: readonly (WatchRecord | undefined)
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- signature captures all relevant record fields
-  }, [signature]);
+  }, [signature, reconnectTick]);
 
   const retryRecordPoster = useCallback((record: WatchRecord) => {
     const targetPage = record.episodePageUrl || record.pageUrl || '';
@@ -1124,6 +1134,14 @@ export function useWebMediaInfo(
     posterUrl: getCachedWebPoster(pageUrl),
   });
 
+  const [reconnectTick, setReconnectTick] = useState(0);
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      setReconnectTick((t) => t + 1);
+    });
+    return () => sub.remove();
+  }, []);
+
   useEffect(() => {
     if (!pageUrl || !/^https?:\/\//i.test(pageUrl)) return undefined;
 
@@ -1157,7 +1175,7 @@ export function useWebMediaInfo(
     return () => {
       cancelled = true;
     };
-  }, [pageUrl, cleanCustom]);
+  }, [pageUrl, cleanCustom, reconnectTick]);
 
   const retryPoster = useCallback(() => {
     if (!pageUrl || !/^https?:\/\//i.test(pageUrl)) return;

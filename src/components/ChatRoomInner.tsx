@@ -33,7 +33,7 @@ import { useAuth } from '../hooks/useAuth';
 import { useHealthData } from '../hooks/useHealthData';
 import { useAppTheme } from '../context/ThemeContext';
 import { useChatMessages } from '../hooks/chat/useChatMessages';
-import { getCachedFriendSync } from '../hooks/chat/useChatList';
+import { getCachedFriendSync, getCachedFriendsListSync } from '../hooks/chat/useChatList';
 import { useProfileCache } from '../hooks/profile/useProfileCache';
 import { useOutboxProfileOverlay } from '../services/offlineOutbox';
 import { useMediaUpload, uploadMediaFile } from '../hooks/chat/useMediaUpload';
@@ -44,12 +44,15 @@ import { useAppSettings } from '../hooks/useAppSettings';
 import { getSignedUrl, toStoragePath } from '../hooks/chat/useSignedMediaUrl';
 import { downloadToSandbox, isLocalUri, normalizeFileUri, persistMedia, resolveLocalMedia } from '../services/mediaCache';
 import {
+  getCachedVoiceTranscriptsSync,
   loadVoiceTranscriptsCache,
+  migrateVoiceTranscriptCacheKey,
   removeVoiceTranscriptCache,
   setVoiceTranscriptVisibilityCache,
   transcribeExistingVoiceMessage,
   upsertVoiceTranscriptCache,
 } from '../services/voiceTranscribe';
+import ChatAvatar from './chat/ChatAvatar';
 import { parseLocationMessage, type PartialQuoteSelection } from './chat/chatMessageHelpers';
 import { sendPushNotification } from '../services/pushService';
 import MessageBubble from './MessageBubble';
@@ -135,6 +138,7 @@ const isCenteredMessage = (msg: LocalChatMessage | null | undefined): boolean =>
   if (
     msg.subtype === 'SYNC_PARTNER_ACCEPTED' ||
     msg.subtype === 'SYNC_PARTNER_REJECTED' ||
+    msg.subtype === 'SYNC_PARTNER_CANCELLED' ||
     msg.subtype === 'SYNC_PARTNER_UNBOUND' ||
     msg.subtype === 'SYNC_SYSTEM'
   ) {
@@ -165,15 +169,26 @@ interface ChatRoomInnerProps {
   targetId: string;
   targetName?: string | null;
   isTabletMode?: boolean;
+  initialJumpMsgId?: string;
   pendingLocation?: { lat: string; lng: string; label: string; nonce?: string } | null;
   onLocationConsumed?: () => void;
   onBack?: () => void;
 }
 
-export default function ChatRoomInner({ targetId, targetName, isTabletMode = false, pendingLocation = null, onLocationConsumed, onBack }: ChatRoomInnerProps) {
+export default function ChatRoomInner({ targetId, targetName, isTabletMode = false, initialJumpMsgId, pendingLocation = null, onLocationConsumed, onBack }: ChatRoomInnerProps) {
   const { colors: palette, isDark } = useAppTheme();
   const insets = useSafeAreaInsets();
-  const { height: windowHeight } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const [containerSize, setContainerSize] = useState<{ width: number; height: number } | null>(null);
+  const containerSizeRef = useRef<{ width: number; height: number }>({
+    width: windowWidth,
+    height: windowHeight,
+  });
+  useEffect(() => {
+    if (!containerSize) {
+      containerSizeRef.current = { width: windowWidth, height: windowHeight };
+    }
+  }, [containerSize, windowWidth, windowHeight]);
   const router = useRouter();
   const { user, isConvexAuthenticated } = useAuth()!; // The chat room mounts inside AuthProvider.
   const { refreshPartner } = useHealthData()!; // The chat room mounts inside HealthProvider.
@@ -351,14 +366,31 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     kind: 'audio',
   });
   const [replyTarget, setReplyTarget] = useState<ChatReplyQuote | null>(null);
+  const [forwardState, setForwardState] = useState<{
+    msg: ChatActionMessage;
+    selectedText?: string;
+  } | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [voiceTranscripts, setVoiceTranscripts] = useState<Record<string, VoiceTranscriptDisplay>>({});
-  const voiceTranscriptsRef = useRef<Record<string, VoiceTranscriptDisplay>>({});
+  const [voiceTranscripts, setVoiceTranscripts] = useState<Record<string, VoiceTranscriptDisplay>>(() => {
+    const syncCached = getCachedVoiceTranscriptsSync(user?.id, targetId);
+    if (!syncCached) return {};
+    const out: Record<string, VoiceTranscriptDisplay> = {};
+    for (const [id, entry] of Object.entries(syncCached)) {
+      out[id] = { status: 'done', text: entry.text, visible: entry.visible };
+    }
+    return out;
+  });
+  const voiceTranscriptsRef = useRef<Record<string, VoiceTranscriptDisplay>>(voiceTranscripts);
   useEffect(() => {
     voiceTranscriptsRef.current = voiceTranscripts;
   }, [voiceTranscripts]);
   const [bottomInputInset, setBottomInputInset] = useState(() => (insets.bottom > 0 ? insets.bottom + 70 : 78));
+  const menuAnchorRef = useRef<{ scrollY: number; localTop: number; height: number } | null>(null);
+  const isDraggingListRef = useRef(false);
+  const scrollIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const measureTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const initialJumpDoneRef = useRef<string | null>(null);
 
   const globalAudioPlayer = useAudioPlayer(null);
   const chatInputRef = useRef<ChatInputHandle | null>(null);
@@ -416,7 +448,18 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     });
   }, [currentOwnerKey, targetId, globalAudioPlayer]);
 
-  // 跳转到聊天设置、联系人详情、搜索、收藏或影院时自动停播正在播放的语音条
+  const resetEarpieceRouting = useCallback(() => {
+    if (typeof setAudioModeAsync !== 'function') return;
+    setAudioModeAsync({
+      allowsRecording: false,
+      playsInSilentMode: true,
+      shouldPlayInBackground: true,
+      interruptionMode: 'mixWithOthers',
+      shouldRouteThroughEarpiece: false,
+    }).catch(() => {});
+  }, []);
+
+  // 跳转到聊天设置、联系人详情、搜索、收藏或影院时自动停播正在播放的语音条并复位听筒路由
   useFocusEffect(
     useCallback(() => {
       return () => {
@@ -426,8 +469,9 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         } catch {}
         setPlayingAudioId(null);
         setAudioPlayback(null);
+        resetEarpieceRouting();
       };
-    }, [globalAudioPlayer]),
+    }, [globalAudioPlayer, resetEarpieceRouting]),
   );
 
   // ===== 文本发送 / 搭子邀请 / 引用回复 =====
@@ -736,13 +780,14 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     void handleSendText('[拍一拍] 自己');
   }, [handleSendText]);
 
-  // ===== 语音播放（带并发代际锁 + 原生 playbackStatusUpdate 事件，消除重播/切条 60ms 误杀） =====
+  // ===== 语音播放（带并发代际锁 + 原生 playbackStatusUpdate 事件，消除重播/切条 60ms 误杀 + 停播自动复位听筒） =====
   const handleToggleAudio = useCallback(async (id: string, url: string, options: { isLocal?: boolean } = {}) => {
     if (playingAudioId === id) {
       audioPlaySeqRef.current += 1;
       globalAudioPlayer.pause();
       setPlayingAudioId(null);
       setAudioPlayback(null);
+      resetEarpieceRouting();
       return;
     }
     if (!url) return;
@@ -796,7 +841,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         if (cinemaPlayer && !cinemaPlayer.playing) cinemaPlayer.play();
       }, 250);
     }
-  }, [globalAudioPlayer, playingAudioId, cinemaPlayer, appSettings.earpieceMode]);
+  }, [globalAudioPlayer, playingAudioId, cinemaPlayer, appSettings.earpieceMode, resetEarpieceRouting]);
 
   // 动态响应听筒模式切换，正在播放的语音实时切换扬声器/听筒
   useEffect(() => {
@@ -821,6 +866,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       try { globalAudioPlayer.pause(); } catch {}
       setPlayingAudioId(null);
       setAudioPlayback(null);
+      resetEarpieceRouting();
       if (wasCinemaPlayingRef.current && cinemaPlayer && !cinemaPlayer.playing) {
         cinemaPlayer.play();
       }
@@ -858,12 +904,13 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       clearTimeout(stallGuard);
       try { sub.remove(); } catch {}
     };
-  }, [globalAudioPlayer, playingAudioId, cinemaPlayer]);
+  }, [globalAudioPlayer, playingAudioId, cinemaPlayer, resetEarpieceRouting]);
 
   const handleAudioFinish = useCallback(() => {
     setPlayingAudioId(null);
     setAudioPlayback(null);
-  }, []);
+    resetEarpieceRouting();
+  }, [resetEarpieceRouting]);
   const dismissAllPanels = () => {
     Keyboard.dismiss();
     chatInputRef.current?.closePanels();
@@ -878,6 +925,14 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       clearTimeout(momentumGuardTimerRef.current);
       momentumGuardTimerRef.current = null;
     }
+    if (scrollIdleTimerRef.current) {
+      clearTimeout(scrollIdleTimerRef.current);
+      scrollIdleTimerRef.current = null;
+    }
+    if (measureTimeoutRef.current) {
+      clearTimeout(measureTimeoutRef.current);
+      measureTimeoutRef.current = null;
+    }
   }, []);
 
   useEffect(() => () => {
@@ -891,8 +946,11 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
   const closeActionMenu = useCallback(() => {
     menuOpenSeqRef.current += 1;
     clearScrollSettleTimer();
+    menuAnchorRef.current = null;
     activeBubbleMeasureRef.current = null;
     actionMessageRef.current = null;
+    isDraggingListRef.current = false;
+    isMomentumScrollingRef.current = false;
     setMenuScrollHidden(false);
     setActionMessage(null);
   }, [clearScrollSettleTimer]);
@@ -915,40 +973,88 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     return () => sub.remove();
   }, [closeActionMenu]);
 
-  // 微信式列表滚动联动：拖动时暂隐，超过 220px 彻底收起；未超距且气泡仍在屏内时，停稳后按新坐标重新弹出
-  const MENU_SCROLL_DISMISS_DISTANCE = 220;
+  // 动态计算当前设备聊天可视视口 [viewportTop, viewportBottom]（完全按各设备屏幕、iPad 分栏、输入栏高度自适应，无任何硬编码像素阈值）
+  const headerTopOffset = isTabletMode ? Math.max(insets.top + 54, 68) : insets.top + 8;
+  const activeContainerHeight = containerSize?.height || windowHeight;
+  const chatViewportTop = headerTopOffset + 44;
+  const chatViewportBottom = Math.max(
+    chatViewportTop + 40,
+    activeContainerHeight - Math.max(bottomInputInset, insets.bottom + 68),
+  );
+  const chatViewportRef = useRef({ top: chatViewportTop, bottom: chatViewportBottom });
+  useEffect(() => {
+    chatViewportRef.current = { top: chatViewportTop, bottom: chatViewportBottom };
+  }, [chatViewportTop, chatViewportBottom]);
+
+  const isBubbleOutOfViewport = useCallback((topY: number, bubbleHeight: number): boolean => {
+    const { top: vpTop, bottom: vpBottom } = chatViewportRef.current;
+    const bottomY = topY + Math.max(1, bubbleHeight);
+    // 气泡与当前设备聊天可见屏幕区域无交集（完全离开可视范围）即判定离开屏幕
+    return Math.min(bottomY, vpBottom) - Math.max(topY, vpTop) <= 0;
+  }, []);
 
   const settleMenuAfterScroll = useCallback(() => {
     clearScrollSettleTimer();
     const cur = actionMessageRef.current;
     if (!cur) return;
-    if (Math.abs(scrollOffsetRef.current - menuOpenScrollYRef.current) > MENU_SCROLL_DISMISS_DISTANCE) {
-      closeActionMenu();
-      return;
+    const anchor = menuAnchorRef.current;
+    if (anchor) {
+      const liveTop = anchor.localTop + (scrollOffsetRef.current - anchor.scrollY);
+      if (isBubbleOutOfViewport(liveTop, anchor.height)) {
+        closeActionMenu();
+        return;
+      }
     }
     const measureBubble = activeBubbleMeasureRef.current;
     if (!measureBubble || !containerRef.current?.measureInWindow) {
       closeActionMenu();
       return;
     }
+    // 250ms 测量超时守卫：高速甩动若 FlatList 已回收原气泡导致 measureInWindow 不回调，自动关闭释放状态与悬浮窗
+    let settled = false;
+    const tokenSnap = cur.id;
+    const openSeqSnap = menuOpenSeqRef.current;
+    measureTimeoutRef.current = setTimeout(() => {
+      measureTimeoutRef.current = null;
+      if (!settled && actionMessageRef.current?.id === tokenSnap && menuOpenSeqRef.current === openSeqSnap) {
+        settled = true;
+        closeActionMenu();
+      }
+    }, 250);
+
     measureBubble((rect) => {
-      if (!rect || actionMessageRef.current?.id !== cur.id) {
-        if (actionMessageRef.current?.id === cur.id) closeActionMenu();
+      if (settled) return;
+      if (!rect || actionMessageRef.current?.id !== tokenSnap || menuOpenSeqRef.current !== openSeqSnap) {
+        settled = true;
+        if (measureTimeoutRef.current) {
+          clearTimeout(measureTimeoutRef.current);
+          measureTimeoutRef.current = null;
+        }
+        if (actionMessageRef.current?.id === tokenSnap) closeActionMenu();
         return;
       }
       containerRef.current?.measureInWindow((cx, cy) => {
-        if (actionMessageRef.current?.id !== cur.id) return;
+        if (settled) return;
+        settled = true;
+        if (measureTimeoutRef.current) {
+          clearTimeout(measureTimeoutRef.current);
+          measureTimeoutRef.current = null;
+        }
+        if (actionMessageRef.current?.id !== tokenSnap || menuOpenSeqRef.current !== openSeqSnap) return;
         const localX = rect.pageX - cx;
         const localY = rect.pageY - cy;
-        const minVisibleY = insets.top + 48;
-        const maxVisibleY = windowHeight - Math.max(bottomInputInset, insets.bottom + 72);
-        // 气泡已滚出可视区域（或大部分被顶栏/输入栏遮挡）则不再出现
-        if (localY + rect.height < minVisibleY + 12 || localY > maxVisibleY - 12) {
+        if (isBubbleOutOfViewport(localY, rect.height)) {
           closeActionMenu();
           return;
         }
+        // 刷新实测基准点，消除滚动期间新消息插入或转文字卡片展开带来的坐标漂移
+        menuAnchorRef.current = {
+          scrollY: scrollOffsetRef.current,
+          localTop: localY,
+          height: rect.height,
+        };
         setActionMessage((prev) =>
-          prev && prev.id === cur.id
+          prev && prev.id === tokenSnap
             ? {
                 ...prev,
                 layout: {
@@ -963,10 +1069,23 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         setMenuScrollHidden(false);
       });
     });
-  }, [clearScrollSettleTimer, closeActionMenu, insets.top, insets.bottom, windowHeight, bottomInputInset]);
+  }, [clearScrollSettleTimer, closeActionMenu, isBubbleOutOfViewport]);
+
+  // 屏幕旋转、分屏缩放或输入栏高度变化时重新测量选中气泡；若已超出新视口自动关闭
+  useEffect(() => {
+    if (!actionMessageRef.current) return;
+    if (isDraggingListRef.current || isMomentumScrollingRef.current) return;
+    const t = setTimeout(() => {
+      if (actionMessageRef.current && !isDraggingListRef.current) {
+        settleMenuAfterScroll();
+      }
+    }, 60);
+    return () => clearTimeout(t);
+  }, [activeContainerHeight, containerSize?.width, bottomInputInset, settleMenuAfterScroll]);
 
   const handleListScrollBeginDrag = useCallback(() => {
     dismissAllPanels();
+    isDraggingListRef.current = true;
     if (!actionMessageRef.current) return;
     clearScrollSettleTimer();
     isMomentumScrollingRef.current = false;
@@ -977,42 +1096,52 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
       const y = e.nativeEvent.contentOffset.y;
       scrollOffsetRef.current = y;
-      if (
-        actionMessageRef.current &&
-        Math.abs(y - menuOpenScrollYRef.current) > MENU_SCROLL_DISMISS_DISTANCE
-      ) {
-        closeActionMenu();
+      const cur = actionMessageRef.current;
+      if (!cur) return;
+      const anchor = menuAnchorRef.current;
+      if (anchor) {
+        // 倒序 FlatList 中，contentOffset.y 增大对应气泡沿屏幕向下移动（localTop 增大）
+        const liveTop = anchor.localTop + (y - anchor.scrollY);
+        if (isBubbleOutOfViewport(liveTop, anchor.height)) {
+          closeActionMenu();
+          return;
+        }
+      }
+      // 惯性滑动期间使用「末次滚动空闲 180ms」检测代替固定 650ms 死等，长列表高速甩动绝不会半途弹出
+      if (!isDraggingListRef.current) {
+        if (scrollIdleTimerRef.current) clearTimeout(scrollIdleTimerRef.current);
+        scrollIdleTimerRef.current = setTimeout(() => {
+          scrollIdleTimerRef.current = null;
+          if (!isDraggingListRef.current && actionMessageRef.current) {
+            isMomentumScrollingRef.current = false;
+            settleMenuAfterScroll();
+          }
+        }, 180);
       }
     },
-    [closeActionMenu],
+    [closeActionMenu, isBubbleOutOfViewport, settleMenuAfterScroll],
   );
 
   const handleListMomentumScrollBegin = useCallback(() => {
     isMomentumScrollingRef.current = true;
     clearScrollSettleTimer();
-    // 兜底：部分设备轻滑边界不派发 onMomentumScrollEnd，650ms 后自动归位避免永久隐藏
-    momentumGuardTimerRef.current = setTimeout(() => {
-      momentumGuardTimerRef.current = null;
-      if (isMomentumScrollingRef.current && actionMessageRef.current) {
-        isMomentumScrollingRef.current = false;
-        settleMenuAfterScroll();
-      }
-    }, 650);
-  }, [clearScrollSettleTimer, settleMenuAfterScroll]);
+  }, [clearScrollSettleTimer]);
 
   const handleListScrollEndDrag = useCallback(() => {
+    isDraggingListRef.current = false;
     if (!actionMessageRef.current) return;
     clearScrollSettleTimer();
-    // 若用户松手未触发惯性滑动，110ms 后按气泡最新位置重新显示菜单
+    // 若用户松手未触发惯性滑动，120ms 后按气泡最新位置重新测量并复现
     scrollSettleTimerRef.current = setTimeout(() => {
       scrollSettleTimerRef.current = null;
-      if (!isMomentumScrollingRef.current) {
+      if (!isMomentumScrollingRef.current && !isDraggingListRef.current) {
         settleMenuAfterScroll();
       }
-    }, 110);
+    }, 120);
   }, [clearScrollSettleTimer, settleMenuAfterScroll]);
 
   const handleListMomentumScrollEnd = useCallback(() => {
+    isDraggingListRef.current = false;
     isMomentumScrollingRef.current = false;
     if (!actionMessageRef.current) return;
     settleMenuAfterScroll();
@@ -1075,15 +1204,21 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     if (containerRef.current?.measureInWindow) {
       containerRef.current.measureInWindow((cx, cy) => {
         if (menuOpenSeqRef.current !== seq) return;
+        const localY = msg.layout.pageY - cy;
         const nextAction: ChatActionMessage = {
           ...msg,
           layout: {
             pageX: msg.layout.pageX - cx,
-            pageY: msg.layout.pageY - cy,
+            pageY: localY,
             width: msg.layout.width,
             height: msg.layout.height,
           },
           openedAt,
+        };
+        menuAnchorRef.current = {
+          scrollY: scrollOffsetRef.current,
+          localTop: localY,
+          height: msg.layout.height,
         };
         actionMessageRef.current = nextAction;
         setMenuScrollHidden(false);
@@ -1091,6 +1226,11 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       });
     } else {
       const nextAction: ChatActionMessage = { ...msg, openedAt };
+      menuAnchorRef.current = {
+        scrollY: scrollOffsetRef.current,
+        localTop: msg.layout.pageY,
+        height: msg.layout.height,
+      };
       actionMessageRef.current = nextAction;
       setMenuScrollHidden(false);
       setActionMessage(nextAction);
@@ -1159,10 +1299,14 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     }
   };
 
-  const handleFavorite = useCallback(() => {
+  const handleFavorite = useCallback((selectedText?: string) => {
     const msg = actionMessageRef.current ?? actionMessage;
     if (!msg) return;
-    const added = favorites.addFavorite(msg, { peerId: targetId, peerName: targetName || '' });
+    const targetMsg =
+      selectedText && selectedText.trim()
+        ? { ...msg, type: 'text' as const, text: selectedText.trim() }
+        : msg;
+    const added = favorites.addFavorite(targetMsg, { peerId: targetId, peerName: targetName || '' });
     if (added) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       showChatToast('已收藏');
@@ -1171,6 +1315,49 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       showChatToast('已在收藏中', { kind: 'warning' });
     }
   }, [actionMessage, favorites, targetId, targetName, showChatToast]);
+
+  const handleOpenForwardPicker = useCallback((msg: ChatActionMessage, selectedText?: string) => {
+    setForwardState({ msg, selectedText });
+  }, []);
+
+  const handleConfirmForwardToPeer = useCallback(
+    async (friendId: string, friendName: string) => {
+      if (!user?.id || !forwardState) return;
+      const { msg, selectedText } = forwardState;
+      setForwardState(null);
+      const clientMsgId = Crypto.randomUUID();
+      const forwardType = selectedText ? 'text' : (msg.type || 'text');
+      const forwardText = selectedText ? selectedText : (msg.text ?? undefined);
+      const mediaPath = !selectedText ? (msg.remotePath || msg.mediaUrl || undefined) : undefined;
+      const thumbPath = !selectedText ? (msg.thumbnailUrl || undefined) : undefined;
+
+      const sent = await sendAgoraChatMessage(user.id, friendId, {
+        clientMsgId,
+        type: forwardType,
+        text: forwardText,
+        mediaUrl: mediaPath,
+        thumbnailUrl: thumbPath,
+        duration: !selectedText ? msg.duration : undefined,
+      });
+      if (sent.ok) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        showChatToast(`已转发给 ${friendName}`);
+        const pushPreview =
+          forwardType === 'image'
+            ? '[图片]'
+            : forwardType === 'video'
+              ? '[视频]'
+              : forwardType === 'audio'
+                ? '[语音消息]'
+                : forwardText || '[转发消息]';
+        void sendPushNotification(friendId, '', pushPreview, { type: 'chat', targetId: user.id });
+      } else {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        showChatToast(sent.error || '转发失败，请检查网络', { kind: 'warning' });
+      }
+    },
+    [user, forwardState, showChatToast],
+  );
   const handleDelete = useCallback((id: string) => {
     setConfirmDialog({ kind: 'delete', id });
   }, []);
@@ -1269,6 +1456,15 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         localUri: sandboxUri || stableUploadUri,
         status: 'sent',
       });
+      if (finalId !== msgId) {
+        void migrateVoiceTranscriptCacheKey(user.id, targetId, msgId, finalId);
+        setVoiceTranscripts((prev) => {
+          if (!prev[msgId]) return prev;
+          const next = { ...prev, [finalId]: prev[msgId]! };
+          delete next[msgId];
+          return next;
+        });
+      }
       void sendPushNotification(targetId, '', '[语音消息]', {
         type: 'chat',
         targetId: user.id,
@@ -1394,6 +1590,21 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       [msgId]: { status: 'loading', visible: true },
     }));
     const res = await transcribeExistingVoiceMessage(msg);
+    // 若在途期间该语音消息已被撤回或删除，放弃写回磁盘与内存态防止残留僵尸卡片
+    const stillExists = messagesRef.current.some(
+      (m) => (m.id === msgId || m.clientKey === msgId) && m.type !== 'action',
+    );
+    if (!stillExists) {
+      if (prevRoomSessionRef.current === sessionSnap) {
+        setVoiceTranscripts((prev) => {
+          if (!prev[msgId]) return prev;
+          const next = { ...prev };
+          delete next[msgId];
+          return next;
+        });
+      }
+      return;
+    }
     if (res.ok) {
       void upsertVoiceTranscriptCache(uid, peer, msgId, res.text, true);
     }
@@ -1410,7 +1621,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         [msgId]: { status: 'error', error: res.message, visible: true },
       };
     });
-  }, [user, targetId]);
+  }, [user, targetId, messagesRef]);
 
   const handleTranscribeVoiceMessage = useCallback((msg: ChatActionMessage) => {
     if (!msg?.id) return;
@@ -1461,7 +1672,41 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
     showChatToast('已复制文字');
   }, [showChatToast]);
 
-  const headerTopOffset = isTabletMode ? Math.max(insets.top + 54, 68) : insets.top + 8;
+  // 搜索/收藏页跳转进入聊天室时，首帧加载完即精准滚动到目标消息并高亮 1.5s
+  useEffect(() => {
+    if (!initialJumpMsgId || loading || messages.length === 0) return;
+    const jumpKey = `${targetId}::${initialJumpMsgId}`;
+    if (initialJumpDoneRef.current === jumpKey) return;
+    initialJumpDoneRef.current = jumpKey;
+    const t = setTimeout(() => {
+      handleJumpToMessage(initialJumpMsgId);
+    }, 120);
+    return () => clearTimeout(t);
+  }, [initialJumpMsgId, loading, messages.length, targetId, handleJumpToMessage]);
+
+  // 仅在最后一条己方真实消息（非系统/拍一拍/失败态）展示圆形小头像「已读」回执
+  const lastOwnMessageId = useMemo(() => {
+    const hit = messages.find(
+      (m) => m.isMe && !isCenteredMessage(m) && m.status !== 'failed' && m.status !== 'error',
+    );
+    return hit?.id ?? null;
+  }, [messages]);
+
+  const forwardFriendsList = useMemo(() => {
+    if (Array.isArray(liveFriends) && liveFriends.length > 0) {
+      return liveFriends.map((f) => ({
+        id: f.id,
+        name: f.remark?.trim() || f.nickname?.trim() || f.username?.trim() || 'Sync 好友',
+        avatarUrl: f.avatarUrl ?? null,
+      }));
+    }
+    return (getCachedFriendsListSync(user?.id) ?? []).map((f) => ({
+      id: f.id,
+      name: f.remark?.trim() || f.nickname?.trim() || f.username?.trim() || 'Sync 好友',
+      avatarUrl: f.avatar_url ?? null,
+    }));
+  }, [liveFriends, user?.id]);
+
   const activeMenuTargetId = !menuScrollHidden ? (actionMessage?.id ?? null) : null;
   const flatListExtraData = useMemo(
     () => ({
@@ -1470,16 +1715,38 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
       audioPlayback,
       highlightedMsgId,
       voiceTranscripts,
+      lastOwnMessageId,
       menuTargetId: activeMenuTargetId,
     }),
-    [isDark, playingAudioId, audioPlayback, highlightedMsgId, voiceTranscripts, activeMenuTargetId],
+    [isDark, playingAudioId, audioPlayback, highlightedMsgId, voiceTranscripts, lastOwnMessageId, activeMenuTargetId],
   );
 
   return (
-    <View ref={containerRef} collapsable={false} style={[styles.container, { backgroundColor: effectiveBg }]}>
+    <View
+      ref={containerRef}
+      collapsable={false}
+      onLayout={(e) => {
+        const { width: w, height: h } = e.nativeEvent.layout;
+        if (w > 0 && h > 0) {
+          containerSizeRef.current = { width: w, height: h };
+          setContainerSize((prev) =>
+            prev && Math.abs(prev.width - w) < 1 && Math.abs(prev.height - h) < 1
+              ? prev
+              : { width: w, height: h },
+          );
+        }
+      }}
+      style={[styles.container, { backgroundColor: effectiveBg }]}
+    >
       {customPhotoBg ? (
         <>
-          <Image source={{ uri: customPhotoBg.uri }} contentFit="cover" style={StyleSheet.absoluteFill} />
+          <Image
+            source={{ uri: customPhotoBg.uri }}
+            contentFit="cover"
+            cachePolicy="memory-disk"
+            transition={0}
+            style={StyleSheet.absoluteFill}
+          />
           <View
             pointerEvents="none"
             style={[
@@ -1562,7 +1829,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
                     onPressPeerAvatar={handleOpenPeerProfile}
                     onDoubleTapPeerAvatar={handlePatPeer}
                     onDoubleTapSelfAvatar={handlePatSelf}
-                    showReceipt={index === 0}
+                    showReceipt={item.id === lastOwnMessageId}
                     isHighlighted={highlightedMsgId === item.id}
                     isMenuTarget={!menuScrollHidden && actionMessage?.id === item.id}
                     voiceTranscript={voiceTranscripts[item.id] ?? null}
@@ -1759,7 +2026,15 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         onFallbackSystemPicker={pickAndSendMedia}
       />
 
-      <Modal visible={previewState.visible} transparent={true} animationType="none" onRequestClose={() => setPreviewState((p) => ({ ...p, visible: false }))}>
+      <Modal
+        visible={previewState.visible}
+        transparent={true}
+        statusBarTranslucent
+        navigationBarTranslucent
+        supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
+        animationType="none"
+        onRequestClose={() => setPreviewState((p) => ({ ...p, visible: false }))}
+      >
         {previewState.visible && (
           <InteractiveMediaViewer
             mediaList={previewState.mediaList}
@@ -1768,14 +2043,78 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
           />
         )}
       </Modal>
+      <AppleSpringModal
+        visible={forwardState !== null}
+        variant="dialog"
+        onClose={() => setForwardState(null)}
+        contentStyle={styles.confirmBoxWrap}
+      >
+        <GlassSurface dark={isDark} radius={24} style={[styles.confirmCard, { paddingBottom: 12 }]}>
+          <Text style={[styles.confirmTitle, { color: chatTheme.primaryText, marginBottom: 12 }]}>
+            转发给好友
+          </Text>
+          <FlatList
+            data={forwardFriendsList}
+            keyExtractor={(f) => f.id}
+            style={{ maxHeight: 280, width: '100%' }}
+            ListEmptyComponent={
+              <Text style={{ textAlign: 'center', color: chatTheme.secondaryText, paddingVertical: 18 }}>
+                暂无可转发的好友
+              </Text>
+            }
+            renderItem={({ item: friend }) => (
+              <Pressable
+                onPress={() => { void handleConfirmForwardToPeer(friend.id, friend.name); }}
+                style={({ pressed }) => [
+                  {
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 12,
+                    paddingVertical: 10,
+                    paddingHorizontal: 14,
+                    borderTopWidth: StyleSheet.hairlineWidth,
+                    borderTopColor: chatTheme.divider,
+                    opacity: pressed ? 0.65 : 1,
+                  },
+                ]}
+              >
+                <ChatAvatar
+                  seed={friend.id}
+                  name={friend.name}
+                  avatarUrl={friend.avatarUrl}
+                  size={36}
+                  radius={10}
+                  dark={isDark}
+                />
+                <Text
+                  numberOfLines={1}
+                  style={{ flex: 1, fontSize: 15, fontWeight: '500', color: chatTheme.primaryText }}
+                >
+                  {friend.name}
+                </Text>
+              </Pressable>
+            )}
+          />
+          <View style={[styles.confirmDivider, { backgroundColor: chatTheme.divider, marginTop: 6 }]} />
+          <Pressable
+            onPress={() => setForwardState(null)}
+            style={({ pressed }) => [styles.confirmBtn, { width: '100%', opacity: pressed ? 0.6 : 1 }]}
+          >
+            <Text style={[styles.confirmCancelText, { color: chatTheme.secondaryText }]}>取消</Text>
+          </Pressable>
+        </GlassSurface>
+      </AppleSpringModal>
       <ChatContextMenu
         actionMessage={actionMessage}
         temporarilyHidden={menuScrollHidden}
         bottomInset={bottomInputInset}
+        viewportTop={chatViewportTop}
+        viewportBottom={chatViewportBottom}
         onClose={closeActionMenu}
         onCopy={handleCopy}
         onSave={handleSaveToAlbum}
         onQuote={handleQuoteMessage}
+        onForward={handleOpenForwardPicker}
         onTranscribeVoice={handleTranscribeVoiceMessage}
         isVoiceTranscriptVisible={Boolean(
           actionMessage &&
@@ -1791,6 +2130,7 @@ export default function ChatRoomInner({ targetId, targetName, isTabletMode = fal
         initialKind={callState.kind}
         peerId={targetId}
         peerName={targetName || '好友'}
+        peerAvatarUrl={peerAvatarUrl}
         onHangup={({ kind, durationSec, outcome }) => {
           setCallState((prev) => ({ ...prev, visible: false }));
           const label = kind === 'video' ? '视频通话' : '语音通话';

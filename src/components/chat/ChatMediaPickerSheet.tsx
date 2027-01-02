@@ -1975,6 +1975,7 @@ export default function ChatMediaPickerSheet({
       supportedOrientations={ALL_MODAL_ORIENTATIONS}
       animationType="none"
       statusBarTranslucent
+      navigationBarTranslucent
       onRequestClose={() => {
         if (previewIndex !== null) {
           closePreview();

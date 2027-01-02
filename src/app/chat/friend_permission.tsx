@@ -7,6 +7,7 @@ import { useQuery } from 'convex/react';
 
 import { api } from '../../../convex/_generated/api';
 import { enqueueOutboxOp, useOutboxFriendMetaOverlay } from '../../services/offlineOutbox';
+import { getCachedFriendSync } from '../../hooks/chat/useChatList';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
@@ -34,15 +35,24 @@ export default function FriendPermissionScreen() {
   const { isDark } = useAppTheme();
   const palette = isDark ? chatColors.dark : chatColors.light;
   const font = useSharedTypography();
-  const { user } = useAuth()!;
+  const { user, isConvexAuthenticated } = useAuth()!;
   const { id, nickname } = useLocalSearchParams<Partial<FriendPermissionParams> & { id?: string }>();
 
   const storageKey = `@friend_permission_${user?.id || 'guest'}_${id || 'default'}`;
-  const liveFriends = useQuery(api.friends.listFriends, user && id ? {} : 'skip');
+  const liveFriends = useQuery(api.friends.listFriends, user && isConvexAuthenticated && id ? {} : 'skip');
   const liveFriend = liveFriends?.find((f) => f.id === id) ?? null;
+  const cachedMemFriend = getCachedFriendSync(user?.id, id);
   const metaOverlay = useOutboxFriendMetaOverlay(user?.id, id);
   const [localOverride, setLocalOverride] = useState<{ key: string; value: string } | null>(null);
-  const [diskVal, setDiskVal] = useState<{ key: string; value: string } | null>(null);
+  const [diskVal, setDiskVal] = useState<{ key: string; value: string } | null>(() => {
+    if (cachedMemFriend && (cachedMemFriend.hideMyMoments !== undefined || cachedMemFriend.hideTheirMoments !== undefined)) {
+      return {
+        key: storageKey,
+        value: cachedMemFriend.hideMyMoments || cachedMemFriend.hideTheirMoments ? 'chat' : 'all',
+      };
+    }
+    return null;
+  });
 
   useEffect(() => {
     let cancelled = false;

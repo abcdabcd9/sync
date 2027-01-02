@@ -12,6 +12,7 @@ import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
 import { LocationCardSkeleton } from '../../components/ui/SkeletonPresets';
+import { profileColors } from '../../components/profile/profileDesign';
 
 // params: targetId, targetName
 // 发送位置（L3 独立页）：定位 → 确认 → 回传坐标给聊天室发送
@@ -23,7 +24,8 @@ import { LocationCardSkeleton } from '../../components/ui/SkeletonPresets';
 const LOCATE_TIMEOUT_MS = 12000;
 
 export default function ChatLocationScreen() {
-  const { colors: palette } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? profileColors.dark : profileColors.light;
   const { user } = useAuth()!;
   const router = useRouter();
   const { targetId, targetName } = useLocalSearchParams<Partial<ChatLocationParams>>();
@@ -199,29 +201,29 @@ export default function ChatLocationScreen() {
 
           {status === 'ready' && coords && (
             <>
-              <View style={[styles.pinBox, { backgroundColor: palette.iconBackground }]}>
-                <Ionicons name="location" size={26} color={palette.primary} />
+              <View style={[styles.pinBox, { backgroundColor: palette.accentSoft }]}>
+                <Ionicons name="location" size={26} color={palette.accent} />
               </View>
-              <Text style={[styles.address, { color: palette.textPrimary }]} numberOfLines={3}>
+              <Text style={[styles.address, { color: palette.primaryText }]} numberOfLines={3}>
                 {address || '已获取坐标'}
               </Text>
-              <Text style={[styles.coord, { color: palette.textSecondary }]}>
+              <Text style={[styles.coord, { color: palette.secondaryText }]}>
                 {coords.lat.toFixed(6)}, {coords.lng.toFixed(6)}
               </Text>
               {!!hint && (
-                <Text style={[styles.hint, { color: palette.textSecondary }]}>{hint}</Text>
+                <Text style={[styles.hint, { color: palette.secondaryText }]}>{hint}</Text>
               )}
             </>
           )}
 
           {status === 'denied' && (
             <View style={styles.center}>
-              <Ionicons name="location-outline" size={36} color={palette.separator} />
-              <Text style={[styles.hint, { color: palette.textSecondary }]}>
+              <Ionicons name="location-outline" size={36} color={palette.mutedText} />
+              <Text style={[styles.hint, { color: palette.secondaryText }]}>
                 未获得定位权限，请在系统设置中允许 Sync 访问位置。
               </Text>
               <TouchableOpacity
-                style={[styles.settingsBtn, { backgroundColor: palette.iconBackground }]}
+                style={[styles.settingsBtn, { backgroundColor: palette.accentSoft }]}
                 onPress={() => {
                   haptic.light();
                   void Linking.openSettings();
@@ -230,15 +232,15 @@ export default function ChatLocationScreen() {
                 accessibilityRole="button"
                 accessibilityLabel="前往系统设置"
               >
-                <Text style={[styles.settingsBtnText, { color: palette.primary }]}>前往系统设置</Text>
+                <Text style={[styles.settingsBtnText, { color: palette.accent }]}>前往系统设置</Text>
               </TouchableOpacity>
             </View>
           )}
 
           {status === 'error' && (
             <View style={styles.center}>
-              <Ionicons name="alert-circle-outline" size={36} color={palette.separator} />
-              <Text style={[styles.hint, { color: palette.textSecondary }]}>
+              <Ionicons name="alert-circle-outline" size={36} color={palette.mutedText} />
+              <Text style={[styles.hint, { color: palette.secondaryText }]}>
                 {hint || '定位失败，请检查网络或稍后重试。'}
               </Text>
             </View>
@@ -248,7 +250,7 @@ export default function ChatLocationScreen() {
 
       <View style={styles.actions}>
         <TouchableOpacity
-          style={[styles.btn, styles.btnGhost, { borderColor: palette.cardBorder, opacity: isRelocating ? 0.5 : 1 }]}
+          style={[styles.btn, styles.btnGhost, { borderColor: palette.separator, opacity: isRelocating ? 0.5 : 1 }]}
           onPress={handleRelocate}
           disabled={isRelocating}
           activeOpacity={Platform.OS === 'android' ? 1 : 0.7}
@@ -256,17 +258,17 @@ export default function ChatLocationScreen() {
           accessibilityLabel="重新定位"
         >
           {isRelocating ? (
-            <ActivityIndicator size="small" color={palette.textPrimary} />
+            <ActivityIndicator size="small" color={palette.primaryText} />
           ) : (
-            <Ionicons name="refresh" size={18} color={palette.textPrimary} />
+            <Ionicons name="refresh" size={18} color={palette.primaryText} />
           )}
-          <Text style={[styles.btnText, { color: palette.textPrimary }]}>重新定位</Text>
+          <Text style={[styles.btnText, { color: palette.primaryText }]}>重新定位</Text>
         </TouchableOpacity>
 
         <TouchableOpacity
           style={[
             styles.btn,
-            { backgroundColor: palette.primary, opacity: status === 'ready' ? 1 : 0.4 },
+            { backgroundColor: palette.accent, opacity: status === 'ready' ? 1 : 0.4 },
           ]}
           onPress={handleSend}
           disabled={status !== 'ready'}
@@ -281,7 +283,7 @@ export default function ChatLocationScreen() {
 
       <View style={styles.footer}>
         <TouchableOpacity onPress={handleBack} activeOpacity={Platform.OS === 'android' ? 1 : 0.6} accessibilityRole="button" accessibilityLabel="取消">
-          <Text style={[styles.cancelText, { color: palette.textSecondary }]}>取消</Text>
+          <Text style={[styles.cancelText, { color: palette.secondaryText }]}>取消</Text>
         </TouchableOpacity>
       </View>
     </SettingsPage>

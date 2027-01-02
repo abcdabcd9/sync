@@ -26,15 +26,161 @@ interface AvatarCacheEntry {
 
 const AVATAR_DIR = `${FileSystem.documentDirectory ?? ''}avatar_cache/`;
 const INDEX_STORAGE_KEY = '@sync_avatar_disk_cache_v1';
+const MAX_AVATAR_CACHE_ENTRIES = 300;
+const DOWNLOAD_TIMEOUT_MS = 15_000;
+
+interface FailureBackoffEntry {
+  failures: number;
+  retryAfter: number;
+}
 
 const diskCacheMap = new Map<string, AvatarCacheEntry>();
 const inflightDownloads = new Map<string, Promise<string | null>>();
+const failureBackoffMap = new Map<string, FailureBackoffEntry>();
 const keySubscribers = new Map<string, Set<() => void>>();
+
+// 本地显式选图路径镜像（供 profile / account_info / moments 第 0 帧同步初始化）
+const localProfileMediaMemory = new Map<string, string | null>();
+const LOCAL_PROFILE_AVATAR_PREFIX = '@profile_avatar_';
+const LOCAL_PROFILE_COVER_PREFIX = '@profile_cover_';
 
 let preloaded = false;
 let preloadPromise: Promise<void> | null = null;
 let dirEnsured = false;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectListenerBound = false;
+
+function ensureReconnectBackoffReset(): void {
+  if (reconnectListenerBound) return;
+  reconnectListenerBound = true;
+  DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+    failureBackoffMap.clear();
+  });
+}
+
+function buildLocalProfileMemKey(userId: string, kind: AvatarCacheKind): string {
+  return `${kind}:${userId}`;
+}
+
+export function getLocalProfileMediaSync(
+  userId: string | null | undefined,
+  kind: AvatarCacheKind,
+): string | null {
+  if (!userId) return null;
+  const key = buildLocalProfileMemKey(userId, kind);
+  if (localProfileMediaMemory.has(key)) {
+    return localProfileMediaMemory.get(key) ?? null;
+  }
+  return null;
+}
+
+export function setLocalProfileMediaSync(
+  userId: string | null | undefined,
+  kind: AvatarCacheKind,
+  uri: string | null,
+): void {
+  if (!userId) return;
+  const key = buildLocalProfileMemKey(userId, kind);
+  localProfileMediaMemory.set(key, uri);
+  const storageKey = `${kind === 'avatar' ? LOCAL_PROFILE_AVATAR_PREFIX : LOCAL_PROFILE_COVER_PREFIX}${userId}`;
+  if (uri) {
+    void AsyncStorage.setItem(storageKey, uri).catch(() => {});
+  } else {
+    void AsyncStorage.removeItem(storageKey).catch(() => {});
+  }
+}
+
+export async function preloadLocalProfileMedia(userId: string | null | undefined): Promise<void> {
+  if (!userId) return;
+  try {
+    const [avatarUri, coverUri] = await Promise.all([
+      AsyncStorage.getItem(`${LOCAL_PROFILE_AVATAR_PREFIX}${userId}`),
+      AsyncStorage.getItem(`${LOCAL_PROFILE_COVER_PREFIX}${userId}`),
+    ]);
+    localProfileMediaMemory.set(buildLocalProfileMemKey(userId, 'avatar'), avatarUri || null);
+    localProfileMediaMemory.set(buildLocalProfileMemKey(userId, 'cover'), coverUri || null);
+  } catch {}
+}
+
+export function clearLocalProfileMediaMemory(userId: string | null | undefined): void {
+  if (!userId) return;
+  localProfileMediaMemory.delete(buildLocalProfileMemKey(userId, 'avatar'));
+  localProfileMediaMemory.delete(buildLocalProfileMemKey(userId, 'cover'));
+}
+
+function evictExcessEntries(): void {
+  if (diskCacheMap.size <= MAX_AVATAR_CACHE_ENTRIES) return;
+  const sorted = [...diskCacheMap.entries()].sort((a, b) => a[1].updatedAt - b[1].updatedAt);
+  const overflow = diskCacheMap.size - MAX_AVATAR_CACHE_ENTRIES;
+  for (let i = 0; i < overflow; i += 1) {
+    const item = sorted[i];
+    if (!item) break;
+    const [k, entry] = item;
+    diskCacheMap.delete(k);
+    if (entry.localUri.startsWith(AVATAR_DIR)) {
+      void FileSystem.deleteAsync(entry.localUri, { idempotent: true }).catch(() => {});
+    }
+  }
+}
+
+/** 仅更新已有本地缓存条目的远端资源指纹（上传成功后调用，杜绝回包再次下载与闪烁） */
+export function bindAvatarRemoteFingerprint(
+  entityId: string | null | undefined,
+  kind: AvatarCacheKind,
+  remoteUrl: string | null | undefined,
+): void {
+  if (!entityId || !remoteUrl) return;
+  const sourceKey = extractAvatarSourceKey(remoteUrl);
+  if (!sourceKey) return;
+  const key = buildKey(entityId, kind);
+  const existing = diskCacheMap.get(key);
+  if (!existing) return;
+  if (existing.sourceKey === sourceKey) return;
+  diskCacheMap.set(key, {
+    ...existing,
+    sourceKey,
+    updatedAt: Date.now(),
+  });
+  schedulePersistIndex();
+}
+
+/** 计算 `avatar_cache/` 持久化头像与封面磁盘占用字节数（供存储空间页精准展示） */
+export async function getAvatarCacheSize(): Promise<number> {
+  if (!FileSystem.documentDirectory) return 0;
+  try {
+    const dirInfo = await FileSystem.getInfoAsync(AVATAR_DIR);
+    if (!dirInfo.exists) return 0;
+    const names = await FileSystem.readDirectoryAsync(AVATAR_DIR);
+    let total = 0;
+    for (const name of names) {
+      try {
+        const info = await FileSystem.getInfoAsync(`${AVATAR_DIR}${name}`);
+        if (info.exists && 'size' in info && typeof info.size === 'number') {
+          total += info.size;
+        }
+      } catch {}
+    }
+    return total;
+  } catch {
+    return 0;
+  }
+}
+
+/** 清空头像/封面持久化缓存目录并重置内存索引 */
+export async function clearAvatarCache(): Promise<void> {
+  const keys = [...diskCacheMap.keys()];
+  diskCacheMap.clear();
+  failureBackoffMap.clear();
+  inflightDownloads.clear();
+  dirEnsured = false;
+  try {
+    if (FileSystem.documentDirectory) {
+      await FileSystem.deleteAsync(AVATAR_DIR, { idempotent: true });
+    }
+    await AsyncStorage.removeItem(INDEX_STORAGE_KEY);
+  } catch {}
+  for (const k of keys) notifyKey(k);
+}
 
 function sanitizeSegment(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'unknown';
@@ -238,6 +384,10 @@ export async function setLocalAvatarImmediate(
       // 拷贝失败则保留原路径
     }
   }
+  const cur = diskCacheMap.get(key);
+  if (cur) {
+    evictExcessEntries();
+  }
   schedulePersistIndex();
   return diskCacheMap.get(key)?.localUri ?? trimmed;
 }
@@ -245,7 +395,8 @@ export async function setLocalAvatarImmediate(
 /**
  * 静默确保远端头像/背景已持久化落盘：
  * - 若本地已有且 `sourceKey` 未变 → 零网络请求，直接返回本地 `file://`；
- * - 若本地缺失或远端换了新图 → 静默下载到新文件名，下载成功后原子替换并静默清理旧文件。
+ * - 若本地缺失或远端换了新图 → 静默下载到新文件名（带 15s 超时与指数失败冷却），
+ *   下载成功后原子替换并静默清理旧文件。
  */
 export async function ensureAvatarCached(
   entityId: string | null | undefined,
@@ -261,6 +412,7 @@ export async function ensureAvatarCached(
   }
   if (!isRemoteHttpUri(trimmed)) return null;
 
+  ensureReconnectBackoffReset();
   await preloadAvatarDiskCache();
 
   const key = buildKey(entityId, kind);
@@ -268,30 +420,59 @@ export async function ensureAvatarCached(
   const existing = diskCacheMap.get(key);
 
   if (!force && existing && existing.localUri && existing.sourceKey === sourceKey) {
+    // 刷新最近访问时间戳供 LRU 淘汰使用
+    existing.updatedAt = Date.now();
     return existing.localUri;
   }
 
   const dedupKey = `${key}::${sourceKey}`;
+  if (!force) {
+    const backoff = failureBackoffMap.get(dedupKey);
+    if (backoff && Date.now() < backoff.retryAfter) {
+      return existing?.localUri ?? null;
+    }
+  } else {
+    failureBackoffMap.delete(dedupKey);
+  }
+
   const running = inflightDownloads.get(dedupKey);
   if (running) return running;
 
   let task: Promise<string | null> | null = null;
   task = (async (): Promise<string | null> => {
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    let resumable: FileSystem.DownloadResumable | null = null;
+    let destPath = '';
     try {
       if (!(await ensureAvatarDir())) return existing?.localUri ?? null;
       const safeId = sanitizeSegment(entityId);
-      const dest = `${AVATAR_DIR}${safeId}_${kind}_${Date.now()}.jpg`;
-      const res = await FileSystem.downloadAsync(trimmed, dest);
-      if (res.status < 200 || res.status >= 300) {
-        void FileSystem.deleteAsync(dest, { idempotent: true }).catch(() => {});
+      destPath = `${AVATAR_DIR}${safeId}_${kind}_${Date.now()}.jpg`;
+      resumable = FileSystem.createDownloadResumable(trimmed, destPath);
+      const res = await Promise.race([
+        resumable.downloadAsync(),
+        new Promise<null>((resolve) => {
+          timeoutHandle = setTimeout(() => {
+            void resumable?.cancelAsync().catch(() => {});
+            resolve(null);
+          }, DOWNLOAD_TIMEOUT_MS);
+        }),
+      ]);
+      if (!res || res.status < 200 || res.status >= 300) {
+        if (destPath) void FileSystem.deleteAsync(destPath, { idempotent: true }).catch(() => {});
+        const prevFail = failureBackoffMap.get(dedupKey)?.failures ?? 0;
+        const nextFail = prevFail + 1;
+        const waitMs = Math.min(300_000, 15_000 * Math.pow(2, Math.min(nextFail - 1, 4)));
+        failureBackoffMap.set(dedupKey, { failures: nextFail, retryAfter: Date.now() + waitMs });
         return existing?.localUri ?? null;
       }
+      failureBackoffMap.delete(dedupKey);
       const prevUri = diskCacheMap.get(key)?.localUri;
       diskCacheMap.set(key, {
         localUri: res.uri,
         sourceKey,
         updatedAt: Date.now(),
       });
+      evictExcessEntries();
       schedulePersistIndex();
       notifyKey(key);
       if (prevUri && prevUri !== res.uri && prevUri.startsWith(AVATAR_DIR)) {
@@ -299,8 +480,14 @@ export async function ensureAvatarCached(
       }
       return res.uri;
     } catch {
+      if (destPath) void FileSystem.deleteAsync(destPath, { idempotent: true }).catch(() => {});
+      const prevFail = failureBackoffMap.get(dedupKey)?.failures ?? 0;
+      const nextFail = prevFail + 1;
+      const waitMs = Math.min(300_000, 15_000 * Math.pow(2, Math.min(nextFail - 1, 4)));
+      failureBackoffMap.set(dedupKey, { failures: nextFail, retryAfter: Date.now() + waitMs });
       return existing?.localUri ?? null;
     } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
       if (inflightDownloads.get(dedupKey) === task) {
         inflightDownloads.delete(dedupKey);
       }
@@ -337,6 +524,7 @@ export function useLocalAvatarUri(
   entityId: string | null | undefined,
   remoteUrl: string | null | undefined,
   kind: AvatarCacheKind = 'avatar',
+  opts?: { allowFallbackWhenNull?: boolean },
 ): {
   uri: string | null;
   isLocal: boolean;
@@ -344,6 +532,7 @@ export function useLocalAvatarUri(
 } {
   const [, setTick] = useState(0);
   const key = entityId ? buildKey(entityId, kind) : '';
+  const allowFallbackWhenNull = opts?.allowFallbackWhenNull ?? true;
 
   useEffect(() => {
     if (!key) return;
@@ -353,7 +542,16 @@ export function useLocalAvatarUri(
   }, [key]);
 
   useEffect(() => {
-    if (!entityId || !remoteUrl || !isRemoteHttpUri(remoteUrl)) return;
+    if (!entityId) return;
+    if (remoteUrl === null && !allowFallbackWhenNull) {
+      // 云端权威确认已清空封面/头像时同步清除持久化落盘文件，防止旧图永久复活
+      const existing = diskCacheMap.get(buildKey(entityId, kind));
+      if (existing && !isLocalFileUri(existing.sourceKey)) {
+        void setLocalAvatarImmediate(entityId, kind, null);
+      }
+      return;
+    }
+    if (!remoteUrl || !isRemoteHttpUri(remoteUrl)) return;
     void ensureAvatarCached(entityId, kind, remoteUrl);
     const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
       void ensureAvatarCached(entityId, kind, remoteUrl);
@@ -361,7 +559,7 @@ export function useLocalAvatarUri(
     return () => {
       sub.remove();
     };
-  }, [entityId, remoteUrl, kind]);
+  }, [entityId, remoteUrl, kind, allowFallbackWhenNull]);
 
   const markBroken = useCallback(
     (brokenUri: string | null | undefined) => {
@@ -380,9 +578,11 @@ export function useLocalAvatarUri(
   const localCached = entityId ? getCachedAvatarUriSync(entityId, kind) : null;
 
   const resolved: string | null =
-    trimmedRemote && isLocalFileUri(trimmedRemote)
-      ? trimmedRemote
-      : localCached || trimmedRemote || null;
+    remoteUrl === null && !allowFallbackWhenNull
+      ? null
+      : trimmedRemote && isLocalFileUri(trimmedRemote)
+        ? trimmedRemote
+        : localCached || trimmedRemote || null;
 
   return {
     uri: resolved,

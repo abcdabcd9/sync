@@ -24,7 +24,8 @@ import * as Haptics from 'expo-haptics';
 import { useAppTheme } from '../context/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import { useAccountSwitcher } from '../hooks/useAccountSwitcher';
-import { readProfileCache } from '../hooks/profile/useProfileCache';
+import { getCachedProfileSync, readProfileCache } from '../hooks/profile/useProfileCache';
+import { useLocalAvatarUri } from '../services/avatarDiskCache';
 import GlassSurface from '../components/ui/GlassSurface';
 import SemanticIcon from '../components/ui/SemanticIcon';
 import ActionSheetModal from '../components/ui/ActionSheetModal';
@@ -94,7 +95,15 @@ export default function AuthScreen() {
     presetEmail ? 'login' : null
   );
   const step: AuthStep = stepOverride ?? (lastAccount ? 'relogin' : 'welcome');
-  const [cachedAvatarUrl, setCachedAvatarUrl] = useState<string | null>(null);
+  const [cachedAvatarUrl, setCachedAvatarUrl] = useState<string | null>(() =>
+    lastAccount?.avatarUrl || getCachedProfileSync(lastAccount?.id)?.avatar_url || null,
+  );
+  const { uri: resolvedReloginAvatarUri, markBroken: markReloginAvatarBroken } = useLocalAvatarUri(
+    lastAccount?.id ?? null,
+    cachedAvatarUrl || lastAccount?.avatarUrl || null,
+    'avatar',
+  );
+  const [failedReloginAvatarUri, setFailedReloginAvatarUri] = useState<string | null>(null);
 
   const [email, setEmail] = useState(presetEmail);
   const [password, setPassword] = useState('');
@@ -350,7 +359,7 @@ export default function AuthScreen() {
       <StatusBar style={isDark ? 'light' : 'dark'} />
 
       {canShowClose ? (
-        <View style={[styles.topBar, { top: headerTop }]}>
+        <View style={[styles.topBar, { top: headerTop, left: Math.max(18, insets.left + 12) }]}>
           <Pressable
             onPress={handleClose}
             accessibilityRole="button"
@@ -388,23 +397,29 @@ export default function AuthScreen() {
             {step === 'relogin' ? (
               <View style={styles.reloginHeader}>
                 <View style={[styles.reloginAvatar, { backgroundColor: avatarTone.bg }]}>
-                  {cachedAvatarUrl ? (
+                  <Text
+                    style={[
+                      styles.reloginAvatarText,
+                      font('600'),
+                      { color: avatarTone.text },
+                    ]}
+                  >
+                    {reloginName.slice(0, 1).toUpperCase()}
+                  </Text>
+                  {resolvedReloginAvatarUri && failedReloginAvatarUri !== resolvedReloginAvatarUri ? (
                     <Image
-                      source={{ uri: cachedAvatarUrl }}
+                      source={{ uri: resolvedReloginAvatarUri }}
                       contentFit="cover"
+                      cachePolicy="memory-disk"
+                      transition={0}
+                      recyclingKey={lastAccount?.id || 'relogin-avatar'}
                       style={StyleSheet.absoluteFill}
+                      onError={() => {
+                        markReloginAvatarBroken(resolvedReloginAvatarUri);
+                        setFailedReloginAvatarUri(resolvedReloginAvatarUri);
+                      }}
                     />
-                  ) : (
-                    <Text
-                      style={[
-                        styles.reloginAvatarText,
-                        font('600'),
-                        { color: avatarTone.text },
-                      ]}
-                    >
-                      {reloginName.slice(0, 1).toUpperCase()}
-                    </Text>
-                  )}
+                  ) : null}
                 </View>
                 <Text style={[styles.reloginTitle, font('600'), { color: primaryText }]}>
                   {reloginDisplay}
@@ -530,7 +545,7 @@ export default function AuthScreen() {
               style={({ pressed }) => [
                 styles.primaryPillBtn,
                 {
-                  backgroundColor: '#007AFF',
+                  backgroundColor: isDark ? '#0A84FF' : '#007AFF',
                   opacity: loading ? 0.65 : pressed && Platform.OS === 'ios' ? 0.85 : 1,
                 },
               ]}

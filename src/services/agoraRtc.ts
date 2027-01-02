@@ -342,6 +342,8 @@ async function releaseCurrentEngine(): Promise<void> {
     shouldRouteThroughEarpiece: false,
     allowsRecording: false,
   }).catch(() => {});
+  // 通知影院全局播放器通话已结束，按需恢复被通话暂停的观影
+  DeviceEventEmitter.emit('SYNC_CALL_ENDED');
 }
 
 export async function leaveAgoraRtcCall(): Promise<void> {

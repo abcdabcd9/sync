@@ -156,7 +156,13 @@ export default function ChatBackgroundScreen() {
       {/* 实时聊天背景预览窗 */}
       <View style={[styles.previewBox, { backgroundColor: previewSolidBg }]}>
         {mode === 'photo' && photoUri ? (
-          <Image source={{ uri: photoUri }} contentFit="cover" style={StyleSheet.absoluteFill} />
+          <Image
+            source={{ uri: photoUri }}
+            contentFit="cover"
+            cachePolicy="memory-disk"
+            transition={0}
+            style={StyleSheet.absoluteFill}
+          />
         ) : null}
         {mode === 'photo' ? (
           <View
@@ -317,7 +323,7 @@ export default function ChatBackgroundScreen() {
         accessibilityLabel="应用到当前会话"
         style={({ pressed }) => [
           styles.applyBtn,
-          { backgroundColor: '#007AFF' },
+          { backgroundColor: palette.accent },
           pressed && styles.pressed,
         ]}
       >

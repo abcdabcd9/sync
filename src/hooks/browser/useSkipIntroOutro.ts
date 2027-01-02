@@ -99,6 +99,18 @@ async function persist(ownerKey: string, store: SkipSettingsStore, versionAtWrit
   }
 }
 
+/** 供冷启动水合预热跳过片头片尾配置 */
+export async function preloadSkipIntroOutro(userId: string | null | undefined): Promise<void> {
+  const ownerKey = buildSkipSettingsKey(userId ?? null);
+  if (!ownerKey) return;
+  await loadFromDisk(ownerKey, getStore(ownerKey));
+}
+
+export function clearSkipIntroOutroMemory(userId: string | null | undefined): void {
+  const ownerKey = buildSkipSettingsKey(userId ?? null);
+  if (ownerKey) sharedStores.delete(ownerKey);
+}
+
 // ---------------------------------------------------------------------------
 // Hook
 // ---------------------------------------------------------------------------

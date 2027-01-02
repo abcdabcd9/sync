@@ -45,6 +45,41 @@ function setChatMessagesMemory(key: string | null, list: LocalChatMessage[]): vo
   }
 }
 
+export function getChatMessagesMemory(
+  userId: string | null | undefined,
+  targetId: string | null | undefined,
+): LocalChatMessage[] | null {
+  const key = chatConvMemKey(userId, targetId);
+  if (!key) return null;
+  return chatMessagesMemoryLRU.get(key) ?? null;
+}
+
+export function upsertChatMessagesMemory(
+  userId: string | null | undefined,
+  targetId: string | null | undefined,
+  list: LocalChatMessage[],
+): void {
+  setChatMessagesMemory(chatConvMemKey(userId, targetId), list);
+}
+
+/** 删除/清空指定会话或删除好友时同步移除 LRU 内存缓存，彻底消除重进聊天室幽灵消息闪回 */
+export function clearChatMessagesMemory(
+  userId: string | null | undefined,
+  targetId: string | null | undefined,
+): void {
+  const key = chatConvMemKey(userId, targetId);
+  if (key) chatMessagesMemoryLRU.delete(key);
+}
+
+/** 注销账号 / 清除缓存时清空该账号全部会话 LRU 内存 */
+export function clearAllChatMessagesMemoryForUser(userId: string | null | undefined): void {
+  if (!userId) return;
+  const prefix = `${userId}::`;
+  for (const k of [...chatMessagesMemoryLRU.keys()]) {
+    if (k.startsWith(prefix)) chatMessagesMemoryLRU.delete(k);
+  }
+}
+
 export async function preheatTopChatConversations(
   userId: string | null | undefined,
   peerIds: readonly string[],
@@ -397,6 +432,7 @@ export function useChatMessages(
                 }
               : m,
           );
+          setChatMessagesMemory(activeConvKey, next);
           AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(next.slice(0, CACHE_LIMIT))).catch(
             () => {},
           );
@@ -423,6 +459,7 @@ export function useChatMessages(
             return m;
           });
           if (!changed) return prev;
+          setChatMessagesMemory(activeConvKey, next);
           AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(next.slice(0, CACHE_LIMIT))).catch(
             () => {},
           );
@@ -442,6 +479,7 @@ export function useChatMessages(
             return m;
           });
           if (!changed) return prev;
+          setChatMessagesMemory(activeConvKey, next);
           AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(next.slice(0, CACHE_LIMIT))).catch(
             () => {},
           );
@@ -522,6 +560,7 @@ export function useChatMessages(
               }
             : m,
         );
+        setChatMessagesMemory(convKey, next);
         AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(next.slice(0, CACHE_LIMIT))).catch(
           () => {},
         );
@@ -535,6 +574,7 @@ export function useChatMessages(
           setMessages((prev) => {
             if (!isOwnerKeyCurrent(ownerKeySnapshot)) return prev;
             const rolled = prev.map((m) => (m.id === id ? snap : m));
+            setChatMessagesMemory(convKey, rolled);
             AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(rolled.slice(0, CACHE_LIMIT))).catch(
               () => {},
             );
@@ -545,7 +585,7 @@ export function useChatMessages(
       }
       return { ok: true };
     },
-    [user?.id, targetId, CACHE_MSG_KEY, ownerKey, isOwnerKeyCurrent],
+    [user?.id, targetId, CACHE_MSG_KEY, convKey, ownerKey, isOwnerKeyCurrent],
   );
 
   const deleteMessage = useCallback(
@@ -555,6 +595,7 @@ export function useChatMessages(
       setMessages((prev) => {
         if (!isOwnerKeyCurrent(ownerKeySnapshot)) return prev;
         const next = prev.filter((m) => m.id !== id);
+        setChatMessagesMemory(convKey, next);
         AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(next.slice(0, CACHE_LIMIT))).catch(
           () => {},
         );
@@ -575,7 +616,7 @@ export function useChatMessages(
         await deleteAgoraSingleMessage(targetId, id, user?.id);
       }
     },
-    [CACHE_MSG_KEY, CACHE_DEL_KEY, targetId, user?.id, ownerKey, isOwnerKeyCurrent],
+    [CACHE_MSG_KEY, CACHE_DEL_KEY, convKey, targetId, user?.id, ownerKey, isOwnerKeyCurrent],
   );
 
   const loadMoreMessages = useCallback(async (): Promise<void> => {
@@ -614,7 +655,9 @@ export function useChatMessages(
           .filter((m) => !existingIds.has(m.id))
           .map((m) => ({ ...m, clientKey: m.clientKey || m.id }));
         if (toAdd.length === 0) return prev;
-        return [...prev, ...toAdd].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        const next = [...prev, ...toAdd].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        setChatMessagesMemory(convKey, next);
+        return next;
       });
     } catch {
       // 离线静默保留现有消息
@@ -622,7 +665,7 @@ export function useChatMessages(
       loadingMoreRef.current = false;
       setLoadingMore(false);
     }
-  }, [user, targetId, hasMore, ownerKey, isOwnerKeyCurrent, CACHE_DEL_KEY]);
+  }, [user, targetId, hasMore, ownerKey, isOwnerKeyCurrent, CACHE_DEL_KEY, convKey]);
 
   return {
     messages,

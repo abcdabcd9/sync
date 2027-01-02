@@ -11,14 +11,18 @@ import { useOwnerKey } from '../../hooks/useOwnerKey';
 import { useProfileCache } from '../../hooks/profile/useProfileCache';
 import { useHealthData } from '../../hooks/useHealthData';
 import { useChatFavorites } from '../../hooks/chat/useChatFavorites';
+import { getCachedFriendsListSync } from '../../hooks/chat/useChatList';
 import { useWatchHistory } from '../../hooks/browser/useWatchHistory';
 import { haptic } from '../../constants/haptics';
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
-import { convexClient } from '../../services/convex';
 import { enqueueOutboxOp, useOutboxProfileOverlay } from '../../services/offlineOutbox';
 import { getHomePartnerCardSync } from '../../services/coldStartHydration';
-import { setLocalAvatarImmediate } from '../../services/avatarDiskCache';
+import {
+  getLocalProfileMediaSync,
+  setLocalAvatarImmediate,
+  setLocalProfileMediaSync,
+} from '../../services/avatarDiskCache';
 import ProfileMainView from '../../components/profile/ProfileMainView';
 import ChatMediaPickerSheet, { type PickedMediaAsset } from '../../components/chat/ChatMediaPickerSheet';
 import ActionSheetModal from '../../components/ui/ActionSheetModal';
@@ -34,7 +38,7 @@ const profileFriendsCountMemory = new Map<string, number>();
 export default function ProfileScreen() {
   const { isDark } = useAppTheme();
   const router = useRouter();
-  const { user, isConvexAuthenticated } = useAuth()!;
+  const { user, isConvexAuthenticated, authEpoch } = useAuth()!;
   const { ownerKey } = useOwnerKey();
 
   const { profile, loading: loadingProfile, refresh, updateLocalProfile } = useProfileCache(user);
@@ -43,7 +47,7 @@ export default function ProfileScreen() {
   const profileOverlay = useOutboxProfileOverlay(user?.id);
   const health = useHealthData();
   const { count: favoritesCount } = useChatFavorites(user);
-  const { watchList } = useWatchHistory(user?.id);
+  const { watchList } = useWatchHistory(user?.id, authEpoch);
 
   const userId = user?.id ?? null;
   const activeUserIdRef = useRef<string | null>(userId);
@@ -56,25 +60,28 @@ export default function ProfileScreen() {
     owner: string | null;
     avatarUri: string | null;
     coverUri: string | null;
-  }>({ owner: userId, avatarUri: null, coverUri: null });
-  const localAvatarUri = localMediaState.owner === userId ? localMediaState.avatarUri : null;
-  const localCoverUri = localMediaState.owner === userId ? localMediaState.coverUri : null;
-  const setLocalAvatarUri = useCallback(
-    (uri: string | null) =>
-      setLocalMediaState((prev) => ({
-        owner: userId,
-        avatarUri: uri,
-        coverUri: prev.owner === userId ? prev.coverUri : null,
-      })),
-    [userId],
-  );
+  }>(() => ({
+    owner: userId,
+    avatarUri: getLocalProfileMediaSync(userId, 'avatar'),
+    coverUri: getLocalProfileMediaSync(userId, 'cover'),
+  }));
+  const localAvatarUri =
+    localMediaState.owner === userId
+      ? localMediaState.avatarUri
+      : getLocalProfileMediaSync(userId, 'avatar');
+  const localCoverUri =
+    localMediaState.owner === userId
+      ? localMediaState.coverUri
+      : getLocalProfileMediaSync(userId, 'cover');
   const setLocalCoverUri = useCallback(
-    (uri: string | null) =>
+    (uri: string | null) => {
+      setLocalProfileMediaSync(userId, 'cover', uri);
       setLocalMediaState((prev) => ({
         owner: userId,
-        avatarUri: prev.owner === userId ? prev.avatarUri : null,
+        avatarUri: prev.owner === userId ? prev.avatarUri : getLocalProfileMediaSync(userId, 'avatar'),
         coverUri: uri,
-      })),
+      }));
+    },
     [userId],
   );
 
@@ -85,7 +92,9 @@ export default function ProfileScreen() {
     count: number;
   }>(() => ({
     ownerKey,
-    count: userId ? (profileFriendsCountMemory.get(userId) ?? 0) : 0,
+    count: userId
+      ? (profileFriendsCountMemory.get(userId) ?? getCachedFriendsListSync(userId)?.length ?? 0)
+      : 0,
   }));
 
   const preloadedPartnerCard = getHomePartnerCardSync(userId);
@@ -99,71 +108,36 @@ export default function ProfileScreen() {
   );
   const livePartner = partnerProfiles?.[0] ?? null;
 
-  const refreshFriendsCount = useCallback(async () => {
-    const uid = user?.id;
-    const ownerSnapshot = ownerKey;
-    if (!uid) return;
-    try {
-      const raw = await AsyncStorage.getItem(`@friends_list_${uid}`);
-      if (activeUserIdRef.current !== uid) return;
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          profileFriendsCountMemory.set(uid, parsed.length);
-          setFriendsCountState({ ownerKey: ownerSnapshot, count: parsed.length });
-        }
-      }
-    } catch {
-      // 本地缓存缺失时继续走轻量云端 count
-    }
-    try {
-      if (convexClient && convexClient.connectionState().isWebSocketConnected) {
-        let timer: ReturnType<typeof setTimeout> | null = null;
-        try {
-          const list = await Promise.race([
-            convexClient.query(api.friends.listFriends, {}),
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new Error('FRIENDS_COUNT_TIMEOUT')), 6000);
-            }),
-          ]);
-          if (activeUserIdRef.current !== uid) return;
-          profileFriendsCountMemory.set(uid, list.length);
-          setFriendsCountState({ ownerKey: ownerSnapshot, count: list.length });
-          AsyncStorage.setItem(
-            `@friends_list_${uid}`,
-            JSON.stringify(
-              list.map((f) => ({
-                id: f.id,
-                sync_id: f.syncId,
-                nickname: f.nickname,
-                username: f.username,
-                bio: f.bio ?? null,
-                avatar_url: f.avatarUrl,
-                cover_url: f.coverUrl ?? null,
-                remark: f.remark,
-                is_starred: Boolean(f.isStarred),
-                isMuted: Boolean(f.isMuted),
-                isBlocked: Boolean(f.isBlocked),
-                hideMyMoments: Boolean(f.hideMyMoments),
-                hideTheirMoments: Boolean(f.hideTheirMoments),
-              })),
-            ),
-          ).catch(() => {});
-        } finally {
-          if (timer) clearTimeout(timer);
-        }
-      }
-    } catch {
-      // 离线保留缓存计数
-    }
-  }, [user?.id, ownerKey]);
+  // 响应式 liveFriends 变更时直接同步好友数与本地缓存，彻底淘汰一次性 convexClient.query 轮询
+  useEffect(() => {
+    if (!userId || !Array.isArray(liveFriends)) return;
+    profileFriendsCountMemory.set(userId, liveFriends.length);
+    AsyncStorage.setItem(
+      `@friends_list_${userId}`,
+      JSON.stringify(
+        liveFriends.map((f) => ({
+          id: f.id,
+          sync_id: f.syncId,
+          nickname: f.nickname,
+          username: f.username,
+          bio: f.bio ?? null,
+          avatar_url: f.avatarUrl,
+          cover_url: f.coverUrl ?? null,
+          remark: f.remark,
+          is_starred: Boolean(f.isStarred),
+          isMuted: Boolean(f.isMuted),
+          isBlocked: Boolean(f.isBlocked),
+          hideMyMoments: Boolean(f.hideMyMoments),
+          hideTheirMoments: Boolean(f.hideTheirMoments),
+        })),
+      ),
+    ).catch(() => {});
+  }, [userId, ownerKey, liveFriends]);
 
   const lastCloudRefreshAtRef = useRef(0);
 
   useFocusEffect(
     useCallback(() => {
-      // 将聚焦后的本地读取与云端计数延后一帧执行，并对云端拉取做 15s 节流，
-      // 保证切入「我的」Tab 首帧 0ms 瞬时响应，不再被网络/存储并发重渲染拖慢一拍。
       let cancelled = false;
       const frame = requestAnimationFrame(() => {
         if (cancelled) return;
@@ -171,29 +145,25 @@ export default function ProfileScreen() {
         if (now - lastCloudRefreshAtRef.current > 15000) {
           lastCloudRefreshAtRef.current = now;
           refresh();
-          refreshFriendsCount();
         }
         if (userId) {
-          AsyncStorage.getItem(`@profile_avatar_${userId}`)
-            .then((uri) => {
-              if (!cancelled && activeUserIdRef.current === userId) setLocalAvatarUri(uri || null);
-            })
-            .catch(() => {});
-          AsyncStorage.getItem(`@profile_cover_${userId}`)
-            .then((uri) => {
-              if (!cancelled && activeUserIdRef.current === userId) setLocalCoverUri(uri || null);
-            })
-            .catch(() => {});
-        } else {
-          setLocalAvatarUri(null);
-          setLocalCoverUri(null);
+          const cachedFriends = getCachedFriendsListSync(userId);
+          if (cachedFriends) {
+            profileFriendsCountMemory.set(userId, cachedFriends.length);
+            setFriendsCountState({ ownerKey, count: cachedFriends.length });
+          }
+          setLocalMediaState({
+            owner: userId,
+            avatarUri: getLocalProfileMediaSync(userId, 'avatar'),
+            coverUri: getLocalProfileMediaSync(userId, 'cover'),
+          });
         }
       });
       return () => {
         cancelled = true;
         cancelAnimationFrame(frame);
       };
-    }, [refresh, refreshFriendsCount, userId, setLocalAvatarUri, setLocalCoverUri]),
+    }, [refresh, userId, ownerKey]),
   );
 
   const matchedPartnerCard =
@@ -376,7 +346,7 @@ export default function ProfileScreen() {
                     setCoverSheetOpen(false);
                     if (userId) {
                       setLocalCoverUri(null);
-                      AsyncStorage.removeItem(`@profile_cover_${userId}`).catch(() => {});
+                      void setLocalAvatarImmediate(userId, 'cover', null);
                       updateLocalProfile({ id: userId, cover_url: null });
                       enqueueOutboxOp(userId, {
                         kind: 'profile.update',

@@ -17,8 +17,10 @@ import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
+import { getAppSettingsSnapshot } from '../../hooks/useAppSettings';
 import { haptic } from '../../constants/haptics';
 import {
+  setPendingNotificationNav,
   subscribeInAppNotifications,
   type InAppNotificationPayload,
 } from '../../services/inAppNotificationBus';
@@ -80,10 +82,12 @@ export default function InAppNotificationBanner() {
   const font = useSharedTypography();
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { user, switchAccount } = useAuth()!;
+  const { user, isConvexAuthenticated, switchAccount } = useAuth()!;
 
-  const [current, setCurrent] = useState<InAppNotificationPayload | null>(null);
-  const currentRef = useRef<InAppNotificationPayload | null>(null);
+  const [current, setCurrent] = useState<(InAppNotificationPayload & { mergedCount?: number }) | null>(null);
+  const currentRef = useRef<(InAppNotificationPayload & { mergedCount?: number }) | null>(null);
+  const queueRef = useRef<(InAppNotificationPayload & { mergedCount?: number })[]>([]);
+  const bannerSeqRef = useRef(0);
   const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [translateY] = useState(() => new Animated.Value(-140));
   const [opacity] = useState(() => new Animated.Value(0));
@@ -95,8 +99,11 @@ export default function InAppNotificationBanner() {
     }
   }, []);
 
+  const presentItemRef = useRef<(item: InAppNotificationPayload & { mergedCount?: number }) => void>(() => {});
+
   const hideBanner = useCallback(() => {
     clearAutoTimer();
+    const seqAtHide = bannerSeqRef.current;
     Animated.parallel([
       Animated.timing(translateY, {
         toValue: -140,
@@ -108,9 +115,16 @@ export default function InAppNotificationBanner() {
         duration: 180,
         useNativeDriver: true,
       }),
-    ]).start(() => {
-      currentRef.current = null;
-      setCurrent(null);
+    ]).start(({ finished }) => {
+      // 严禁在被新通知打断（finished=false 或 seq 已推进）时清空刚弹出的新通知！
+      if (!finished || bannerSeqRef.current !== seqAtHide) return;
+      const next = queueRef.current.shift() ?? null;
+      if (next) {
+        presentItemRef.current(next);
+      } else {
+        currentRef.current = null;
+        setCurrent(null);
+      }
     });
   }, [clearAutoTimer, opacity, translateY]);
 
@@ -119,12 +133,15 @@ export default function InAppNotificationBanner() {
     hideBannerRef.current = hideBanner;
   }, [hideBanner]);
 
-  const showBanner = useCallback(
-    (item: InAppNotificationPayload) => {
+  const presentItem = useCallback(
+    (item: InAppNotificationPayload & { mergedCount?: number }) => {
       clearAutoTimer();
+      bannerSeqRef.current += 1;
       currentRef.current = item;
       setCurrent(item);
-      haptic.light();
+      if (getAppSettingsSnapshot().notifyVibrate !== false) {
+        haptic.light();
+      }
 
       translateY.stopAnimation();
       opacity.stopAnimation();
@@ -154,8 +171,58 @@ export default function InAppNotificationBanner() {
   );
 
   useEffect(() => {
-    // 切换账号或登出时立刻清空上一个账号残留的顶部横幅
+    presentItemRef.current = presentItem;
+  }, [presentItem]);
+
+  const showBanner = useCallback(
+    (item: InAppNotificationPayload) => {
+      const cur = currentRef.current;
+      // 同一会话/同接收账号连续来信直接原地合并并重置自动隐藏计时器
+      if (
+        cur &&
+        cur.type === item.type &&
+        cur.targetId &&
+        cur.targetId === item.targetId &&
+        (cur.recipientId ?? '') === (item.recipientId ?? '')
+      ) {
+        const mergedCount = (cur.mergedCount ?? 1) + 1;
+        const merged = { ...item, mergedCount };
+        currentRef.current = merged;
+        setCurrent(merged);
+        clearAutoTimer();
+        dismissTimerRef.current = setTimeout(() => {
+          hideBannerRef.current();
+        }, AUTO_DISMISS_MS);
+        return;
+      }
+      // 已有不同会话横幅展示中：入有界队列（上限 5，同会话合并）顺序弹出，不直接覆盖吞掉前一条
+      if (cur) {
+        const existingIdx = queueRef.current.findIndex(
+          (q) =>
+            q.type === item.type &&
+            q.targetId &&
+            q.targetId === item.targetId &&
+            (q.recipientId ?? '') === (item.recipientId ?? ''),
+        );
+        if (existingIdx >= 0) {
+          const prev = queueRef.current[existingIdx]!;
+          queueRef.current[existingIdx] = { ...item, mergedCount: (prev.mergedCount ?? 1) + 1 };
+        } else {
+          if (queueRef.current.length >= 5) queueRef.current.shift();
+          queueRef.current.push(item);
+        }
+        return;
+      }
+      presentItem(item);
+    },
+    [clearAutoTimer, presentItem],
+  );
+
+  useEffect(() => {
+    // 切换账号或登出时立刻清空上一个账号残留的顶部横幅与队列
     clearAutoTimer();
+    bannerSeqRef.current += 1;
+    queueRef.current = [];
     currentRef.current = null;
     const clearTimer = setTimeout(() => setCurrent(null), 0);
     if (!user?.id) {
@@ -187,17 +254,24 @@ export default function InAppNotificationBanner() {
   // 上滑手势收起横幅
   const [panResponder] = useState(() => createBannerPanResponder(swipeBridge, translateY));
 
-  const chatPeerId = current?.type === 'chat' && current.targetId ? current.targetId : null;
+  const isOtherAccountNow = Boolean(current?.recipientId && user?.id && current.recipientId !== user.id);
+  const chatPeerId =
+    !isOtherAccountNow && current?.type === 'chat' && current.targetId && !current.avatarUrl
+      ? current.targetId
+      : null;
   const peerProfiles = useQuery(
     api.users.getProfilesByIds,
-    user && chatPeerId ? { ids: [chatPeerId as Id<'users'>] } : 'skip',
+    user && isConvexAuthenticated && chatPeerId ? { ids: [chatPeerId as Id<'users'>] } : 'skip',
   );
-  const peerAvatarUrl = peerProfiles?.[0]?.avatarUrl ?? null;
+  const peerAvatarUrl = current?.avatarUrl ?? peerProfiles?.[0]?.avatarUrl ?? null;
 
   const handlePress = useCallback(() => {
     const item = currentRef.current;
     if (!item) return;
-    haptic.light();
+    if (getAppSettingsSnapshot().notifyVibrate !== false) {
+      haptic.light();
+    }
+    queueRef.current = [];
     hideBanner();
 
     const navigateTarget = () => {
@@ -219,16 +293,23 @@ export default function InAppNotificationBanner() {
         }
       } else if (item.type === 'health') {
         router.push('/health');
+      } else if (item.type === 'call') {
+        router.push('/(tabs)/chat');
       }
     };
 
-    // 若该消息属于本机其他已登录账号，点击横幅后自动免密无缝切过去、清理旧账号栈再进入会话
+    // 若该消息属于本机其他已登录账号，登记待跳转目标并免密切号，待 RootNavigation 遮罩撤除后原子直达
     if (item.recipientId && user?.id && item.recipientId !== user.id) {
+      setPendingNotificationNav({
+        recipientId: item.recipientId,
+        type: item.type,
+        targetId: item.targetId,
+        targetName: item.targetName || item.title || '',
+        roomId: item.roomId,
+      });
       void switchAccount(item.recipientId, { waitForOnlineMs: 3000 }).then((res) => {
-        if (res.ok) {
-          if (router.canDismiss()) router.dismissAll();
-          setTimeout(() => navigateTarget(), 60);
-        } else {
+        if (!res.ok) {
+          setPendingNotificationNav(null);
           router.push('/settings/accounts');
         }
       });
@@ -250,7 +331,9 @@ export default function InAppNotificationBanner() {
         ? 'film'
         : current.type === 'health'
           ? 'heart'
-          : 'notifications';
+          : current.type === 'call'
+            ? 'call'
+            : 'notifications';
 
   return (
     <View
@@ -277,6 +360,7 @@ export default function InAppNotificationBanner() {
             {current.type === 'chat' ? (
               <ChatAvatar
                 seed={current.targetId || current.title}
+                cacheEntityId={current.targetId || null}
                 name={current.targetName || current.title || '好友'}
                 avatarUrl={peerAvatarUrl}
                 size={42}
@@ -331,7 +415,9 @@ export default function InAppNotificationBanner() {
                 numberOfLines={2}
                 style={[styles.body, font('400'), { color: palette.secondaryText }]}
               >
-                {current.body || '发来一条新消息'}
+                {current.mergedCount && current.mergedCount > 1
+                  ? `[${current.mergedCount}条] ${current.body || '发来新消息'}`
+                  : current.body || '发来一条新消息'}
               </Text>
             </View>
           </GlassSurface>
@@ -347,7 +433,7 @@ const styles = StyleSheet.create({
     left: 14,
     right: 14,
     zIndex: 95000,
-    elevation: 95000,
+    elevation: Platform.OS === 'android' ? 0 : 24,
     alignItems: 'center',
   },
   animatedWrap: {

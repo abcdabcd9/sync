@@ -3,8 +3,17 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { areFriends, isBlockedBetween, requireUserId } from "./lib/authGuard";
 
-const MEMBER_ONLINE_TTL_MS = 40_000;
+const MEMBER_ONLINE_TTL_MS = 25_000;
+const STALE_MEMBER_PRUNE_MS = 120_000;
 const MAX_DANMAKU_RETURN = 100;
+const VALID_ROOM_ACTIONS = new Set([
+  "PLAY",
+  "PAUSE",
+  "SEEK",
+  "FORCE_SYNC",
+  "AUTO_SYNC",
+  "SYNC_REQUEST",
+]);
 
 async function upsertMemberPresence(
   ctx: MutationCtx,
@@ -20,12 +29,22 @@ async function upsertMemberPresence(
   const primary = rows[0];
   if (!primary) {
     await ctx.db.insert("cinemaMembers", { roomId, userId, deviceId, lastSeenAt: now });
-    return;
+  } else {
+    await ctx.db.patch(primary._id, { userId, lastSeenAt: now });
+    for (let i = 1; i < rows.length; i += 1) {
+      const dup = rows[i];
+      if (dup) await ctx.db.delete(dup._id);
+    }
   }
-  await ctx.db.patch(primary._id, { userId, lastSeenAt: now });
-  for (let i = 1; i < rows.length; i += 1) {
-    const dup = rows[i];
-    if (dup) await ctx.db.delete(dup._id);
+  // 顺手清理超过 120s 的僵尸成员行，避免房间成员表长期堆积
+  const roomRows = await ctx.db
+    .query("cinemaMembers")
+    .withIndex("by_room", (q) => q.eq("roomId", roomId))
+    .take(30);
+  for (const row of roomRows) {
+    if (row.deviceId !== deviceId && now - row.lastSeenAt > STALE_MEMBER_PRUNE_MS) {
+      await ctx.db.delete(row._id);
+    }
   }
 }
 
@@ -148,6 +167,9 @@ export const updateRoomState = mutation({
   handler: async (ctx, args) => {
     const me = await requireUserId(ctx);
     const now = Date.now();
+    const safeAction = VALID_ROOM_ACTIONS.has(args.action) ? args.action : "FORCE_SYNC";
+    const safePositionSec =
+      Number.isFinite(args.positionSec) && args.positionSec >= 0 ? args.positionSec : 0;
     const room = await ctx.db
       .query("cinemaRooms")
       .withIndex("by_roomId", (q) => q.eq("roomId", args.roomId))
@@ -155,9 +177,9 @@ export const updateRoomState = mutation({
     const nextPlaying =
       args.isPlaying !== undefined
         ? args.isPlaying
-        : args.action === "PLAY"
+        : safeAction === "PLAY"
           ? true
-          : args.action === "PAUSE"
+          : safeAction === "PAUSE"
             ? false
             : (room?.isPlaying ?? false);
 
@@ -180,9 +202,9 @@ export const updateRoomState = mutation({
         pageUrl: args.pageUrl,
         title: args.title,
         episodeLabel: args.episodeLabel,
-        positionSec: Math.max(0, args.positionSec),
+        positionSec: safePositionSec,
         isPlaying: nextPlaying,
-        lastAction: args.action,
+        lastAction: safeAction,
         lastActorId: me,
         lastActorDeviceId: args.senderDeviceId,
         stateSeq: 1,
@@ -200,9 +222,9 @@ export const updateRoomState = mutation({
       ...(args.pageUrl !== undefined ? { pageUrl: args.pageUrl } : {}),
       ...(args.title !== undefined ? { title: args.title } : {}),
       ...(args.episodeLabel !== undefined ? { episodeLabel: args.episodeLabel } : {}),
-      positionSec: Math.max(0, args.positionSec),
+      positionSec: safePositionSec,
       isPlaying: nextPlaying,
-      lastAction: args.action,
+      lastAction: safeAction,
       lastActorId: me,
       ...(args.senderDeviceId !== undefined ? { lastActorDeviceId: args.senderDeviceId } : {}),
       stateSeq: nextSeq,
@@ -226,12 +248,12 @@ export const endRoom = mutation({
     if (room && room.hostUserId === me) {
       const now = Date.now();
       await ctx.db.patch(room._id, { endedAt: now, isPlaying: false, updatedAt: now });
-      // 将房主发出的对应影院邀请卡片标记为已失效，好友端即时置灰
+      // 将房主发出的对应影院邀请卡片标记为已失效，好友端即时置灰（扩大扫描窗口以覆盖长对话后的邀请卡）
       const recentSent = await ctx.db
         .query("chatMessages")
         .withIndex("by_sender_created", (q) => q.eq("senderId", me))
         .order("desc")
-        .take(30);
+        .take(150);
       for (const msg of recentSent) {
         if (msg.type === "cinema_invite" && msg.text === roomId && msg.subtype !== "SYNC_CINEMA_ENDED") {
           await ctx.db.patch(msg._id, { subtype: "SYNC_CINEMA_ENDED", updatedAt: now });

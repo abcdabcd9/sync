@@ -9,6 +9,8 @@ export interface ChatAvatarProps {
   seed: string;
   name: string;
   avatarUrl?: string | null;
+  /** 可选真实实体 ID：未传时若 `seed` 为真实用户 ID 仍启用持久化缓存；若调用方仅用昵称兜底可显式传 null 避免重名覆盖 */
+  cacheEntityId?: string | null;
   size?: number;
   radius?: number;
   dark: boolean;
@@ -24,6 +26,7 @@ export default React.memo(function ChatAvatar({
   seed,
   name,
   avatarUrl,
+  cacheEntityId,
   size = 48,
   radius,
   dark,
@@ -34,7 +37,8 @@ export default React.memo(function ChatAvatar({
   const resolvedRadius = radius ?? Math.round(size * 0.29);
   const initial = (name || '友').trim().slice(0, 1).toUpperCase();
   const fontSize = size < 24 ? Math.max(8, Math.round(size * 0.52)) : Math.max(14, Math.round(size * 0.39));
-  const { uri: resolvedUri, markBroken } = useLocalAvatarUri(seed || null, avatarUrl ?? null, 'avatar');
+  const resolvedEntityId = cacheEntityId !== undefined ? cacheEntityId : (seed || null);
+  const { uri: resolvedUri, markBroken } = useLocalAvatarUri(resolvedEntityId, avatarUrl ?? null, 'avatar');
   const [failedUri, setFailedUri] = useState<string | null>(null);
 
   useEffect(() => {

@@ -21,6 +21,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   notifyMessage: true,
   notifyPartner: true,
   notifySound: true,
+  notifyVibrate: true,
 
   // —— 朋友权限 ——
   momentsVisibility: 'friends',
@@ -98,35 +99,54 @@ async function hydrateAccountScopedSettings(ownerId: string, epochSnapshot: numb
   try {
     const raw = await AsyncStorage.getItem(`${USER_STORAGE_KEY_PREFIX}${ownerId}`);
     if (activeSettingsOwnerId !== ownerId || ownerSettingsEpoch !== epochSnapshot) return;
+    let nextAccount = resetAccountScopedToDefaults(sharedSettings);
     if (raw) {
       const parsed: unknown = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
         const p = parsed as Partial<AppSettings>;
-        sharedSettings = {
-          ...sharedSettings,
+        nextAccount = {
+          ...nextAccount,
           ...(p.momentsVisibility !== undefined ? { momentsVisibility: p.momentsVisibility } : {}),
           ...(p.allowFriendRequest !== undefined ? { allowFriendRequest: p.allowFriendRequest } : {}),
           ...(p.allowSearch !== undefined ? { allowSearch: p.allowSearch } : {}),
           ...(p.chatBackground !== undefined ? { chatBackground: p.chatBackground } : {}),
         };
-        notifyAll();
       }
     }
+    sharedSettings = nextAccount;
+    notifyAll();
   } catch {}
 }
 
-/** 切号/登出时同步切换账号级设置归属（避免 A 的隐私范围或聊天背景串到 B） */
-export function setAppSettingsOwner(userId: string | null): void {
+/** 切号/登出时同步切换账号级设置归属（避免 A 的隐私范围或聊天背景串到 B；支持 forceBump 处理同账号重登） */
+export function setAppSettingsOwner(userId: string | null, forceBump = false): void {
   const next = userId ?? null;
-  if (next === activeSettingsOwnerId) return;
+  if (next === activeSettingsOwnerId && !forceBump) return;
   activeSettingsOwnerId = next;
   ownerSettingsEpoch += 1;
   const epochSnap = ownerSettingsEpoch;
-  sharedSettings = resetAccountScopedToDefaults(sharedSettings);
-  notifyAll();
-  if (next) {
-    void hydrateAccountScopedSettings(next, epochSnap);
+  if (!next) {
+    sharedSettings = resetAccountScopedToDefaults(sharedSettings);
+    notifyAll();
+    return;
   }
+  void hydrateAccountScopedSettings(next, epochSnap);
+}
+
+/** 供冷启动早期预热设备级应用设置（包含历史 `@app_settings_notify_vibrate` 兼容迁移） */
+export function preloadAppSettingsBase(): Promise<void> {
+  return ensureHydrated();
+}
+
+/** 供冷启动 Splash 退出前同步水合指定账号的账号级设置 */
+export async function preloadAppSettingsForUser(userId: string | null | undefined): Promise<void> {
+  await ensureHydrated();
+  if (!userId) return;
+  if (activeSettingsOwnerId !== userId) {
+    activeSettingsOwnerId = userId;
+    ownerSettingsEpoch += 1;
+  }
+  await hydrateAccountScopedSettings(userId, ownerSettingsEpoch);
 }
 
 function ensureHydrated(): Promise<void> {
@@ -135,16 +155,25 @@ function ensureHydrated(): Promise<void> {
   hydratePromise = (async () => {
     try {
       const ownerSnap = activeSettingsOwnerId;
-      const [raw, userRaw] = await Promise.all([
+      const [raw, userRaw, legacyVibrate] = await Promise.all([
         AsyncStorage.getItem(STORAGE_KEY),
         ownerSnap ? AsyncStorage.getItem(`${USER_STORAGE_KEY_PREFIX}${ownerSnap}`) : Promise.resolve(null),
+        AsyncStorage.getItem(VIBRATE_EXTRA_KEY),
       ]);
       let base: AppSettings = DEFAULT_SETTINGS;
       if (raw) {
         const parsed: unknown = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
           base = { ...DEFAULT_SETTINGS, ...(parsed as Partial<AppSettings>) };
+          if (
+            (parsed as Partial<AppSettings>).notifyVibrate === undefined &&
+            legacyVibrate !== null
+          ) {
+            base = { ...base, notifyVibrate: legacyVibrate !== 'false' };
+          }
         }
+      } else if (legacyVibrate !== null) {
+        base = { ...base, notifyVibrate: legacyVibrate !== 'false' };
       }
       if (ownerSnap && activeSettingsOwnerId === ownerSnap) {
         if (userRaw) {

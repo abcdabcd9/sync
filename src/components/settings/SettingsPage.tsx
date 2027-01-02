@@ -18,7 +18,7 @@ import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
 import SpringGlassPressable from '../ui/SpringGlassPressable';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
-import { useSharedTypography } from '../ui/sharedTypography';
+import { scaleTextStyle, useSharedTypography } from '../ui/sharedTypography';
 import {
   getProfileLayoutGeometry,
   profileColors,
@@ -80,7 +80,7 @@ export default function SettingsPage({
   centeredNavTitle = false,
   pageBgOverride,
 }: SettingsPageProps) {
-  const { isDark } = useAppTheme();
+  const { isDark, fontScale = 1 } = useAppTheme();
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const insets = useSafeAreaInsets();
@@ -134,7 +134,7 @@ export default function SettingsPage({
               <View style={styles.embeddedHeaderRow}>
                 <Text
                   style={[
-                    profileType.subPageTitle,
+                    scaleTextStyle(profileType.subPageTitle, fontScale),
                     font('700'),
                     styles.embeddedTitle,
                     { color: palette.primaryText },
@@ -154,7 +154,7 @@ export default function SettingsPage({
             <View style={styles.titleBlock}>
               <Text
                 style={[
-                  profileType.subPageTitle,
+                  scaleTextStyle(profileType.subPageTitle, fontScale),
                   font('700'),
                   styles.largeTitle,
                   { color: palette.primaryText },
@@ -243,13 +243,13 @@ export function GroupTitle({
   children?: ReactNode;
   style?: StyleProp<TextStyle>;
 }) {
-  const { isDark } = useAppTheme();
+  const { isDark, fontScale = 1 } = useAppTheme();
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   return (
     <Text
       style={[
-        profileType.sectionTitle,
+        scaleTextStyle(profileType.sectionTitle, fontScale),
         font('700'),
         styles.groupTitle,
         { color: palette.primaryText },

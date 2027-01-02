@@ -451,7 +451,15 @@ export default function HealthGoalAndManageModals({
   const disabledMeds = v2.medPlans.filter((m) => m.enabled === false);
 
   return (
-    <Modal visible transparent={false} animationType="slide" onRequestClose={handleBack}>
+    <Modal
+      visible
+      transparent={false}
+      animationType="slide"
+      statusBarTranslucent
+      navigationBarTranslucent
+      supportedOrientations={['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right']}
+      onRequestClose={handleBack}
+    >
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={[styles.page, { backgroundColor: palette.pageBg }]}

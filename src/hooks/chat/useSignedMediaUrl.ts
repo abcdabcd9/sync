@@ -81,10 +81,10 @@ function schedulePersistSignedUrlCache(ownerId: string | null): void {
     persistSignedTimer = null;
     if (currentOwnerId !== ownerId) return;
     const prefix = `${ownerId}::`;
-    const now = Date.now();
     const entries: [string, CacheEntry][] = [];
     for (const [k, entry] of cache.entries()) {
-      if (k.startsWith(prefix) && entry.expiresAt > now) {
+      // 保留所有带有效 URL 的条目（即使已进入刷新窗口，离线时仍可凭 cacheKey 命中 expo-image 磁盘缓存）
+      if (k.startsWith(prefix) && entry.url) {
         entries.push([k, entry]);
       }
     }
@@ -105,7 +105,6 @@ export async function preloadSignedUrlCache(ownerId: string | null | undefined):
     if (currentOwnerId && currentOwnerId !== ownerId) return;
     const parsed = JSON.parse(raw) as [string, CacheEntry][] | null;
     if (!Array.isArray(parsed)) return;
-    const now = Date.now();
     const prefix = `${ownerId}::`;
     let hydrated = 0;
     for (const item of parsed) {
@@ -116,8 +115,8 @@ export async function preloadSignedUrlCache(ownerId: string | null | undefined):
         k.startsWith(prefix) &&
         entry &&
         typeof entry.url === 'string' &&
+        entry.url.length > 0 &&
         typeof entry.expiresAt === 'number' &&
-        entry.expiresAt > now &&
         !cache.has(k)
       ) {
         cache.set(k, entry);
@@ -170,16 +169,22 @@ function cacheSet(cacheKey: string, url: string, ttlSeconds: number): void {
   schedulePersistSignedUrlCache(currentOwnerId);
 }
 
-function cacheGet(cacheKey: string): string | null {
+/** 仅返回尚未过期的有效签名 URL（决定是否需要后台重签） */
+function cacheGetFresh(cacheKey: string): string | null {
   const entry = cache.get(cacheKey);
   if (!entry) return null;
   if (entry.expiresAt <= Date.now()) {
-    cache.delete(cacheKey);
     return null;
   }
   cache.delete(cacheKey);
   cache.set(cacheKey, entry);
   return entry.url;
+}
+
+/** 返回含已过期但在离线期间仍可凭 cacheKey 命中 expo-image 磁盘缓存的兜底 URL */
+function cacheGetAny(cacheKey: string): string | null {
+  const entry = cache.get(cacheKey);
+  return entry?.url ?? null;
 }
 
 /**
@@ -197,7 +202,7 @@ export async function getSignedUrl(path: string, ttlSeconds: number = SIGNED_URL
   if (!startOwnerId) return null;
 
   const cacheKey = buildCacheKey(startOwnerId, objectPath);
-  const cached = cacheGet(cacheKey);
+  const cached = cacheGetFresh(cacheKey);
   if (cached) return cached;
 
   if (inflight.has(cacheKey)) return inflight.get(cacheKey)!;
@@ -210,7 +215,9 @@ export async function getSignedUrl(path: string, ttlSeconds: number = SIGNED_URL
     let timer: ReturnType<typeof setTimeout> | null = null;
     try {
       const client = convexClient;
-      if (!client || !client.connectionState().isWebSocketConnected) return null;
+      if (!client || !client.connectionState().isWebSocketConnected) {
+        return cacheGetAny(cacheKey);
+      }
       const runSign = async (): Promise<string | null> => {
         if (objectPath.startsWith(R2_PREFIX)) {
           const r2Key = objectPath.slice(R2_PREFIX.length);
@@ -237,7 +244,7 @@ export async function getSignedUrl(path: string, ttlSeconds: number = SIGNED_URL
     } catch (e) {
       console.warn('网络请求媒体预签名失败(可能处于离线)，保留旧缓存/本地地址', e);
       if (!isIdentityStillValid(startOwnerId, startEpoch)) return null;
-      return cacheGet(cacheKey) ?? null;
+      return cacheGetAny(cacheKey);
     } finally {
       if (timer) clearTimeout(timer);
       if (inflight.get(cacheKey) === holder.task) inflight.delete(cacheKey);
@@ -267,12 +274,8 @@ export function invalidateSignedUrl(path: string | null | undefined): void {
   }
 }
 
-/** 断网重连 / 回前台时调用：清理过期缓存与挂起 inflight，通知未命中组件重新拉取签名 */
+/** 断网重连 / 回前台时调用：清理挂起 inflight 并触发过期条目静默重签（保留 staleUrl 防止离线/重签期闪白） */
 export function triggerSignedUrlRetry(): void {
-  const now = Date.now();
-  for (const [k, entry] of cache.entries()) {
-    if (entry.expiresAt <= now) cache.delete(k);
-  }
   inflight.clear();
   retryVersion += 1;
   for (const notify of identitySubscribers) {
@@ -282,9 +285,13 @@ export function triggerSignedUrlRetry(): void {
   }
 }
 
-export function clearSignedUrlCache(): void {
+export function clearSignedUrlCache(ownerId?: string | null): void {
   cache.clear();
   inflight.clear();
+  const target = ownerId ?? currentOwnerId;
+  if (target) {
+    void AsyncStorage.removeItem(`${SIGNED_URL_STORAGE_PREFIX}${target}`).catch(() => {});
+  }
 }
 
 export const getMemoryCachedSignedUrl = (path: string | null | undefined): string | null => {
@@ -296,7 +303,7 @@ export const getMemoryCachedSignedUrl = (path: string | null | undefined): strin
 
   const objectPath = toStoragePath(trimmed);
   if (!objectPath) return null;
-  return cacheGet(buildCacheKey(currentOwnerId, objectPath));
+  return cacheGetAny(buildCacheKey(currentOwnerId, objectPath));
 };
 
 export interface SignedMediaUrlResult {
@@ -337,7 +344,7 @@ export function useSignedMediaUrl(
       return { path, url: value!.trim(), expiresAt: Number.MAX_SAFE_INTEGER, ownerId: renderOwnerId, epoch: renderEpoch };
     }
     if (!path) return { path: null, url: null, expiresAt: 0, ownerId: renderOwnerId, epoch: renderEpoch };
-    const hit = cacheGet(buildCacheKey(renderOwnerId, path));
+    const hit = cacheGetAny(buildCacheKey(renderOwnerId, path));
     return {
       path,
       url: hit,
@@ -350,7 +357,7 @@ export function useSignedMediaUrl(
   useEffect(() => {
     if (isAbsolute || isLocal) return undefined;
     if (!path) return undefined;
-    if (cacheGet(buildCacheKey(currentOwnerId, path))) return undefined;
+    if (cacheGetFresh(buildCacheKey(currentOwnerId, path))) return undefined;
 
     let cancelled = false;
     const { ownerId: startOwnerId, epoch: startEpoch } = getSignedUrlIdentity();
@@ -388,13 +395,14 @@ export function useSignedMediaUrl(
   if (!path) {
     return { url: null, loading: false, retry };
   }
-  const cachedUrl = cacheGet(buildCacheKey(renderOwnerId, path));
+  const cacheKey = buildCacheKey(renderOwnerId, path);
+  const cachedUrl = cacheGetFresh(cacheKey) ?? cacheGetAny(cacheKey);
   const stateValid =
     state.path === path &&
     state.ownerId === renderOwnerId &&
     state.epoch === renderEpoch;
-  // 优先走带有过期时间校验的模块缓存；仅当缓存存在且未过期时复用组件态，彻底规避过期死锁与 render 期 Date.now()
-  const resolved = cachedUrl ?? (stateValid && state.expiresAt === Number.MAX_SAFE_INTEGER ? state.url : null);
+  // 优先走模块缓存（含离线兜底 staleUrl），若被 LRU 淘汰则安全复用同身份同路径的组件态
+  const resolved = cachedUrl ?? (stateValid && state.url ? state.url : null);
 
   return { url: resolved, loading: !resolved, retry };
 }

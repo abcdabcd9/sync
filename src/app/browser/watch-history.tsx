@@ -1,7 +1,7 @@
 // --- START OF FILE src/app/browser/watch-history.tsx ---
 import type { WatchRecord } from '../../hooks/browser/watchHistoryLogic';
-import { useCallback, useRef, useState } from 'react';
-import { Alert, StyleSheet, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, DeviceEventEmitter, StyleSheet, View } from 'react-native';
 import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useAppTheme } from '../../context/ThemeContext';
@@ -59,6 +59,14 @@ export default function WatchHistoryScreen() {
 
   const [failedPosterUrls, setFailedPosterUrls] = useState<Record<string, true>>({});
   const retriedPosterRecordsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      setFailedPosterUrls({});
+      retriedPosterRecordsRef.current.clear();
+    });
+    return () => sub.remove();
+  }, []);
 
   const handlePosterError = useCallback(
     (item: WatchRecord, url: string) => {
@@ -179,10 +187,11 @@ export default function WatchHistoryScreen() {
               thumbnail={
                 <View style={styles.coverWrap}>
                   <Image
-                    key={useRemote ? remotePoster : `watch-cover-fallback-${item.id}`}
                     source={posterSource}
                     contentFit="cover"
-                    transition={180}
+                    cachePolicy="memory-disk"
+                    transition={0}
+                    recyclingKey={`watch-cover-${item.id}`}
                     style={StyleSheet.absoluteFill}
                     onError={
                       useRemote ? () => handlePosterError(item, remotePoster) : undefined

@@ -3,6 +3,7 @@ import {
   Platform,
   ActivityIndicator,
   Alert,
+  DeviceEventEmitter,
   Pressable,
   StyleSheet,
   Text,
@@ -13,6 +14,7 @@ import {
 import { Image } from 'expo-image';
 import * as Haptics from 'expo-haptics';
 import { useRouter, useFocusEffect } from 'expo-router';
+import { useQuery } from 'convex/react';
 import { pickSingleSystemPhoto, saveNormalizedProfileImage } from '../utils/profileImage';
 import * as Clipboard from 'expo-clipboard';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -26,7 +28,12 @@ import type { Id } from '../../convex/_generated/dataModel';
 import { convexClient } from '../services/convex';
 import { enqueueOutboxOp, useOutboxProfileOverlay } from '../services/offlineOutbox';
 import { getHomePartnerCardSync } from '../services/coldStartHydration';
-import { setLocalAvatarImmediate, useLocalAvatarUri } from '../services/avatarDiskCache';
+import {
+  getLocalProfileMediaSync,
+  setLocalAvatarImmediate,
+  setLocalProfileMediaSync,
+  useLocalAvatarUri,
+} from '../services/avatarDiskCache';
 import {
   getCachedProfileSync,
   readProfileCache,
@@ -91,7 +98,7 @@ export default function AccountInfoScreen() {
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const router = useRouter();
-  const { user } = useAuth()!;
+  const { user, isConvexAuthenticated } = useAuth()!;
   const health = useHealthData();
   const profileOverlay = useOutboxProfileOverlay(user?.id);
   const currentUid = user?.id ?? null;
@@ -137,27 +144,52 @@ export default function AccountInfoScreen() {
     owner: string | null;
     avatarUri: string | null;
     coverUri: string | null;
-  }>({ owner: currentUid, avatarUri: null, coverUri: null });
-  const localAvatarUri = localMediaState.owner === currentUid ? localMediaState.avatarUri : null;
-  const localCoverUri = localMediaState.owner === currentUid ? localMediaState.coverUri : null;
+  }>(() => ({
+    owner: currentUid,
+    avatarUri: getLocalProfileMediaSync(currentUid, 'avatar'),
+    coverUri: getLocalProfileMediaSync(currentUid, 'cover'),
+  }));
+  const localAvatarUri =
+    localMediaState.owner === currentUid
+      ? localMediaState.avatarUri
+      : getLocalProfileMediaSync(currentUid, 'avatar');
+  const localCoverUri =
+    localMediaState.owner === currentUid
+      ? localMediaState.coverUri
+      : getLocalProfileMediaSync(currentUid, 'cover');
   const setLocalAvatarUri = useCallback(
-    (uri: string | null) =>
+    (uri: string | null) => {
+      setLocalProfileMediaSync(currentUid, 'avatar', uri);
       setLocalMediaState((prev) => ({
         owner: currentUid,
         avatarUri: uri,
-        coverUri: prev.owner === currentUid ? prev.coverUri : null,
-      })),
+        coverUri: prev.owner === currentUid ? prev.coverUri : getLocalProfileMediaSync(currentUid, 'cover'),
+      }));
+    },
     [currentUid],
   );
   const setLocalCoverUri = useCallback(
-    (uri: string | null) =>
+    (uri: string | null) => {
+      setLocalProfileMediaSync(currentUid, 'cover', uri);
       setLocalMediaState((prev) => ({
         owner: currentUid,
-        avatarUri: prev.owner === currentUid ? prev.avatarUri : null,
+        avatarUri: prev.owner === currentUid ? prev.avatarUri : getLocalProfileMediaSync(currentUid, 'avatar'),
         coverUri: uri,
-      })),
+      }));
+    },
     [currentUid],
   );
+  const [failedAvatarUri, setFailedAvatarUri] = useState<string | null>(null);
+  const [failedCoverUri, setFailedCoverUri] = useState<string | null>(null);
+
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      setFailedAvatarUri(null);
+      setFailedCoverUri(null);
+    });
+    return () => sub.remove();
+  }, []);
+
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [editValue, setEditValue] = useState<string | null | undefined>('');
   const [isSaving, setIsSaving] = useState(false);
@@ -185,6 +217,56 @@ export default function AccountInfoScreen() {
   useEffect(() => {
     profileRef.current = profile;
   }, [profile]);
+
+  // 响应式实时订阅本人与搭子资料：另一端改昵称/头像/封面/解绑搭子毫秒级同步，零轮询
+  const liveMe = useQuery(api.users.getMe, user && isConvexAuthenticated ? {} : 'skip');
+  const livePartnerId = liveMe !== undefined ? (liveMe?.partnerId ?? null) : (profile?.bound_partner_id ?? null);
+  const livePartnerProfiles = useQuery(
+    api.users.getProfilesByIds,
+    user && isConvexAuthenticated && livePartnerId ? { ids: [livePartnerId as Id<'users'>] } : 'skip',
+  );
+  const livePartnerRow = livePartnerProfiles?.[0] ?? null;
+
+  useEffect(() => {
+    if (!currentUid || !liveMe || liveMe.id !== currentUid) return;
+    const prevPartnerNick = profileRef.current?.bound_partner_nickname ?? null;
+    const nextProfile = normalizeProfile({
+      id: liveMe.id,
+      username: liveMe.username,
+      sync_id: liveMe.syncId,
+      nickname: liveMe.nickname,
+      motto: liveMe.bio ?? null,
+      avatar_url: liveMe.avatarUrl ?? null,
+      cover_url: liveMe.coverUrl ?? null,
+      bound_partner_id: liveMe.partnerId ?? null,
+      bound_partner_nickname:
+        liveMe.partnerId && profileRef.current?.bound_partner_id === liveMe.partnerId
+          ? prevPartnerNick
+          : null,
+      last_id_modified_at: liveMe.syncIdUpdatedAt
+        ? new Date(liveMe.syncIdUpdatedAt).toISOString()
+        : null,
+    });
+    if (nextProfile) {
+      queueMicrotask(() => {
+        setProfile(nextProfile);
+        setLoadingProfile(false);
+      });
+      void writeProfileCache(nextProfile);
+    }
+  }, [currentUid, liveMe, setProfile]);
+
+  useEffect(() => {
+    if (!currentUid) return;
+    if (liveMe !== undefined && !liveMe?.partnerId) {
+      queueMicrotask(() => setBoundPartnerName('未绑定'));
+      return;
+    }
+    if (livePartnerRow) {
+      const nextName = livePartnerRow.nickname || livePartnerRow.username || '守护伴侣';
+      queueMicrotask(() => setBoundPartnerName(nextName));
+    }
+  }, [currentUid, liveMe, livePartnerRow, setBoundPartnerName]);
 
   useEffect(() => {
     let isMounted = true;
@@ -671,16 +753,30 @@ export default function AccountInfoScreen() {
   const displayNickname = profileOverlay?.nickname ?? profile?.nickname ?? '我的昵称';
   const avatarChar = getInitialChar(displayNickname || profile?.sync_id, 'S');
   const rawAvatarUri = profileOverlay?.avatarLocalUri || localAvatarUri || profile?.avatar_url || null;
-  const rawCoverUri = profileOverlay?.clearCover
+  const coverExplicitlyCleared = Boolean(
+    profileOverlay?.clearCover ||
+      (liveMe !== undefined && !liveMe?.coverUrl && !profileOverlay?.coverLocalUri && !localCoverUri),
+  );
+  const rawCoverUri = coverExplicitlyCleared
     ? null
-    : profileOverlay?.coverLocalUri || localCoverUri || profile?.cover_url || null;
-  const { uri: avatarUri } = useLocalAvatarUri(currentUid, rawAvatarUri, 'avatar');
-  const { uri: coverUri } = useLocalAvatarUri(currentUid, rawCoverUri, 'cover');
+    : profileOverlay?.coverLocalUri || localCoverUri || profile?.cover_url || undefined;
+  const { uri: avatarUri, markBroken: markAvatarBroken } = useLocalAvatarUri(
+    currentUid,
+    rawAvatarUri,
+    'avatar',
+  );
+  const { uri: coverUri, markBroken: markCoverBroken } = useLocalAvatarUri(
+    currentUid,
+    rawCoverUri,
+    'cover',
+    { allowFallbackWhenNull: false },
+  );
+  const showAvatarImg = Boolean(avatarUri && failedAvatarUri !== avatarUri);
+  const showCoverImg = Boolean(coverUri && failedCoverUri !== coverUri);
   const bioText =
-    (profileOverlay?.bio !== undefined ? profileOverlay.bio : null) ||
-    profile?.motto ||
-    health?.motto ||
-    '记录生活中的每一个瞬间。';
+    profileOverlay?.bio !== undefined
+      ? profileOverlay.bio.trim() || '记录生活中的每一个瞬间。'
+      : profile?.motto || health?.motto || '记录生活中的每一个瞬间。';
 
   return (
     <SettingsPage
@@ -718,18 +814,26 @@ export default function AccountInfoScreen() {
             >
               {uploadingAvatar ? (
                 <ActivityIndicator color={palette.avatarText} />
-              ) : avatarUri ? (
-                <Image
-                  source={{ uri: avatarUri }}
-                  style={styles.avatarImage}
-                  contentFit="cover"
-                  cachePolicy="memory-disk"
-                  transition={0}
-                />
               ) : (
-                <Text style={[styles.avatarText, font('700'), { color: palette.avatarText }]}>
-                  {avatarChar}
-                </Text>
+                <>
+                  <Text style={[styles.avatarText, font('700'), { color: palette.avatarText }]}>
+                    {avatarChar}
+                  </Text>
+                  {showAvatarImg && avatarUri ? (
+                    <Image
+                      source={{ uri: avatarUri }}
+                      style={[StyleSheet.absoluteFill, styles.avatarImage]}
+                      contentFit="cover"
+                      cachePolicy="memory-disk"
+                      transition={0}
+                      recyclingKey={currentUid || 'self-avatar'}
+                      onError={() => {
+                        markAvatarBroken(avatarUri);
+                        setFailedAvatarUri(avatarUri);
+                      }}
+                    />
+                  ) : null}
+                </>
               )}
             </Pressable>
             <Text
@@ -758,13 +862,18 @@ export default function AccountInfoScreen() {
                 主页背景
               </Text>
               <View style={styles.rowRight}>
-                {coverUri ? (
+                {showCoverImg && coverUri ? (
                   <Image
                     source={{ uri: coverUri }}
                     style={styles.coverThumb}
                     contentFit="cover"
                     cachePolicy="memory-disk"
                     transition={0}
+                    recyclingKey={`${currentUid || 'self'}-cover`}
+                    onError={() => {
+                      markCoverBroken(coverUri);
+                      setFailedCoverUri(coverUri);
+                    }}
                   />
                 ) : (
                   <Text

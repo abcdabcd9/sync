@@ -175,6 +175,26 @@ function hydrateBookmarksBucket(bookmarksKey: string, seedKey: string): Promise<
   return b.loadingPromise;
 }
 
+/** 供冷启动水合在 Splash 退出前预热浏览器历史与书签，消除首次进入书签/历史页的空态闪烁 */
+export async function preloadBrowserHistory(userId: string | null | undefined): Promise<void> {
+  if (!userId) return;
+  const hKey = buildBrowserHistoryKey(userId);
+  const bKey = buildBrowserBookmarksKey(userId);
+  const sKey = buildBookmarksSeedKey(userId);
+  const tasks: Promise<unknown>[] = [];
+  if (hKey) tasks.push(hydrateHistoryBucket(hKey));
+  if (bKey && sKey) tasks.push(hydrateBookmarksBucket(bKey, sKey));
+  await Promise.allSettled(tasks);
+}
+
+export function clearBrowserHistoryMemory(userId: string | null | undefined): void {
+  if (!userId) return;
+  const hKey = buildBrowserHistoryKey(userId);
+  const bKey = buildBrowserBookmarksKey(userId);
+  if (hKey) historyBuckets.delete(hKey);
+  if (bKey) bookmarksBuckets.delete(bKey);
+}
+
 /** 存储 key 三元组（供 ref 镜像） */
 interface BrowserStorageKeys {
   historyKey: string | null;

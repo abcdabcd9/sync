@@ -1,5 +1,6 @@
 // --- START OF FILE src/hooks/profile/useProfileCache.ts ---
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { DeviceEventEmitter } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
@@ -384,6 +385,58 @@ export function useProfileCache(
   useEffect(() => {
     refresh();
   }, [refresh, userId]);
+
+  // 🌐 实时订阅 Convex `users.getMe` + 断网重连补拉：多端修改本人资料/头像/封面/搭子毫秒级同步到全 App 消费方
+  useEffect(() => {
+    if (!userId || !convexClient) return;
+    const startGen = getProfileCacheGeneration();
+    let unsubWatch: (() => void) | null = null;
+    try {
+      const watch = convexClient.watchQuery(api.users.getMe, {});
+      unsubWatch = watch.onUpdate(() => {
+        if (!mountedRef.current || paramsRef.current.userId !== userId) return;
+        if (getProfileCacheGeneration() !== startGen) return;
+        let me: ReturnType<typeof watch.localQueryResult>;
+        try {
+          me = watch.localQueryResult();
+        } catch {
+          return;
+        }
+        if (!me || me.id !== userId) return;
+        const prevKnown = memoryProfileCache.get(userId);
+        const liveRecord = normalizeProfile({
+          id: me.id,
+          username: me.username,
+          sync_id: me.syncId,
+          nickname: me.nickname,
+          motto: me.bio ?? null,
+          avatar_url: me.avatarUrl ?? null,
+          cover_url: me.coverUrl ?? null,
+          bound_partner_id: me.partnerId ?? null,
+          bound_partner_nickname:
+            me.partnerId && prevKnown?.bound_partner_id === me.partnerId
+              ? prevKnown.bound_partner_nickname ?? null
+              : null,
+          last_id_modified_at: me.syncIdUpdatedAt
+            ? new Date(me.syncIdUpdatedAt).toISOString()
+            : null,
+        });
+        if (!liveRecord) return;
+        setProfile(liveRecord);
+        setLoading(false);
+        void writeProfileCache(liveRecord, startGen);
+      });
+    } catch {}
+    const reconnectSub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      if (mountedRef.current && paramsRef.current.userId === userId) {
+        void refresh();
+      }
+    });
+    return () => {
+      try { unsubWatch?.(); } catch {}
+      reconnectSub.remove();
+    };
+  }, [userId, refresh]);
 
   /** 本地乐观更新（如保存昵称/Sync ID 成功后），同时回写缓存 */
   const updateLocalProfile = useCallback((patch: ProfileCacheRecord) => {

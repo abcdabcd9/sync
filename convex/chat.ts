@@ -509,7 +509,8 @@ export const listRecentActivity = query({
   args: {},
   handler: async (ctx) => {
     const me = await requireUserId(ctx);
-    const [recv, sent, unreadRows] = await Promise.all([
+    const now = Date.now();
+    const [recv, sent, unreadRows, pendingReqs, ringingCalls] = await Promise.all([
       ctx.db
         .query("chatMessages")
         .withIndex("by_receiver_created", (q) => q.eq("receiverId", me))
@@ -524,17 +525,33 @@ export const listRecentActivity = query({
         .query("chatMessages")
         .withIndex("by_receiver_read", (q) => q.eq("receiverId", me).eq("isRead", false))
         .take(200),
+      ctx.db
+        .query("friendRequests")
+        .withIndex("by_to_status", (q) => q.eq("toUserId", me).eq("status", "pending"))
+        .take(20),
+      ctx.db
+        .query("callSignals")
+        .withIndex("by_callee_status", (q) => q.eq("calleeId", me).eq("status", "ringing"))
+        .take(5),
     ]);
 
     const visibleRecv = recv.filter((r) => !(r.deletedFor ?? []).includes(me));
     const visibleSent = sent.filter((r) => !(r.deletedFor ?? []).includes(me));
     const unreadCount = unreadRows.filter((r) => !(r.deletedFor ?? []).includes(me)).length;
 
-    // 批量解析最近来信发送者的显示名与免打扰态（供副账号实时通知与切号未读展示）
-    const uniqueSenderIds = Array.from(new Set(visibleRecv.map((r) => r.senderId)));
-    const senderInfoMap = new Map<string, { name: string; muted: boolean }>();
+    const latestCall = ringingCalls
+      .filter((c) => now - c.createdAt <= 60_000)
+      .sort((a, b) => b.createdAt - a.createdAt)[0] ?? null;
+
+    // 批量解析来信发送者、好友申请发起人、响铃主叫方的显示名/头像/免打扰态
+    const relatedUserIds = new Set<typeof me>();
+    for (const r of visibleRecv) relatedUserIds.add(r.senderId);
+    for (const req of pendingReqs) relatedUserIds.add(req.fromUserId);
+    if (latestCall) relatedUserIds.add(latestCall.callerId);
+
+    const senderInfoMap = new Map<string, { name: string; avatarUrl: string | null; muted: boolean }>();
     await Promise.all(
-      uniqueSenderIds.map(async (sid) => {
+      Array.from(relatedUserIds).map(async (sid) => {
         const [u, meta] = await Promise.all([
           ctx.db.get(sid),
           ctx.db
@@ -546,12 +563,30 @@ export const listRecentActivity = query({
         const cleanUsername = rawUsername.includes("@") ? rawUsername.split("@")[0]! : rawUsername;
         const name =
           meta?.remark?.trim() || u?.nickname?.trim() || cleanUsername || u?.syncId || "Sync 好友";
+        const avatarUrl = u?.avatarStorageId
+          ? (await ctx.storage.getUrl(u.avatarStorageId)) ?? u?.avatarUrl ?? null
+          : u?.avatarUrl ?? null;
         senderInfoMap.set(String(sid), {
           name,
+          avatarUrl,
           muted: Boolean(meta?.isMuted),
         });
       }),
     );
+
+    const incomingCall = latestCall
+      ? (() => {
+          const cInfo = senderInfoMap.get(String(latestCall.callerId));
+          return {
+            callId: String(latestCall._id),
+            callerId: String(latestCall.callerId),
+            callerName: cInfo?.name ?? "Sync 好友",
+            callerAvatarUrl: cInfo?.avatarUrl ?? null,
+            kind: latestCall.kind,
+            createdAt: latestCall.createdAt,
+          };
+        })()
+      : null;
 
     return {
       ownerId: String(me),
@@ -562,6 +597,7 @@ export const listRecentActivity = query({
           id: r.clientMsgId,
           peerId: String(r.senderId),
           senderName: sInfo?.name ?? "Sync 好友",
+          senderAvatarUrl: sInfo?.avatarUrl ?? null,
           senderMuted: Boolean(sInfo?.muted),
           type: r.isRecalled ? "action" : r.type,
           subtype: r.isRecalled ? null : (r.subtype ?? null),
@@ -575,6 +611,18 @@ export const listRecentActivity = query({
           timestamp: r.createdAt,
         };
       }),
+      pendingFriendRequests: pendingReqs.map((req) => {
+        const rInfo = senderInfoMap.get(String(req.fromUserId));
+        return {
+          id: String(req._id),
+          fromUserId: String(req.fromUserId),
+          senderName: rInfo?.name ?? "Sync 用户",
+          senderAvatarUrl: rInfo?.avatarUrl ?? null,
+          message: req.message ?? null,
+          createdAt: req.createdAt,
+        };
+      }),
+      incomingCall,
       sentReceipts: visibleSent.map((r) => ({
         id: r.clientMsgId,
         peerId: String(r.receiverId),

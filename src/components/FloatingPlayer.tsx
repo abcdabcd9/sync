@@ -154,6 +154,14 @@ function FloatingPlayerContent({
   const episodePrefix = isLocalMedia ? '本地视频' : (currentEpisodeLabel?.trim() || '');
   const [failedPosterUrl, setFailedPosterUrl] = useState<string | null>(null);
   const retriedPageRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      setFailedPosterUrl(null);
+      retriedPageRef.current = null;
+    });
+    return () => sub.remove();
+  }, []);
   const activePosterUrl =
     !isLocalMedia && isUsablePosterUrl(resolvedPosterUrl) && failedPosterUrl !== resolvedPosterUrl
       ? resolvedPosterUrl
@@ -452,7 +460,8 @@ function FloatingPlayerContent({
                     headers: buildPosterImageHeaders(episodePageUrl),
                   }}
                   contentFit="cover"
-                  transition={160}
+                  cachePolicy="memory-disk"
+                  transition={0}
                   style={StyleSheet.absoluteFill}
                   onError={() => {
                     setFailedPosterUrl(activePosterUrl);

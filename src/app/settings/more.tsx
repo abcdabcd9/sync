@@ -109,12 +109,17 @@ export default function MoreSettingsScreen() {
             <Text style={[styles.pickerTitle, font('700'), { color: palette.primaryText }]}>
               语言
             </Text>
+            <Text style={[profileType.tileSubtitle, font('400'), { color: palette.secondaryText, marginTop: 4 }]}>
+              当前版本界面仅提供简体中文，多语言包将在后续版本开放。
+            </Text>
           </View>
           {LANGUAGES.map((opt, idx) => {
             const selected = opt.key === settings.language;
+            const isSupported = opt.key === 'zh';
             return (
               <Pressable
                 key={opt.key}
+                disabled={!isSupported}
                 onPress={() => {
                   haptic.selection();
                   updateSetting('language', opt.key);
@@ -122,6 +127,7 @@ export default function MoreSettingsScreen() {
                 }}
                 style={({ pressed }) => [
                   styles.pickerRow,
+                  !isSupported && { opacity: 0.45 },
                   idx < LANGUAGES.length - 1 && {
                     borderBottomWidth: 1,
                     borderBottomColor: palette.separator,
@@ -131,7 +137,7 @@ export default function MoreSettingsScreen() {
               >
                 <View style={styles.pickerTextCol}>
                   <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
-                    {opt.label}
+                    {opt.label}{!isSupported ? '（即将支持）' : ''}
                   </Text>
                   <Text style={[profileType.tileSubtitle, font('400'), { color: palette.secondaryText }]}>
                     {opt.desc}

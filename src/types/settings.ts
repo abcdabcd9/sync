@@ -53,6 +53,7 @@ export interface AppSettings {
   notifyMessage: boolean;
   notifyPartner: boolean;
   notifySound: boolean;
+  notifyVibrate: boolean;
 
   // —— 朋友权限 ——
   momentsVisibility: SettingsMomentsVisibility;
@@ -133,6 +134,7 @@ export interface ThemeContextValue {
   isDark: boolean;
   colors: ThemeColors;
   isThemeLoaded: boolean;
+  fontScale?: number;
 }
 
 // ---------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 import type { MomentsParams } from '../../types/navigation';
 import React, { useEffect, useState } from 'react';
 import {
+  DeviceEventEmitter,
   Platform,
   Pressable,
   ScrollView,
@@ -8,6 +9,8 @@ import {
   Text,
   View,
   useWindowDimensions,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Image } from 'expo-image';
@@ -22,6 +25,7 @@ import type { Id } from '../../../convex/_generated/dataModel';
 import { convexClient } from '../../services/convex';
 import { useAuth } from '../../hooks/useAuth';
 import { getCachedFriendSync } from '../../hooks/chat/useChatList';
+import { useOutboxFriendMetaOverlay } from '../../services/offlineOutbox';
 import { useLocalAvatarUri } from '../../services/avatarDiskCache';
 import { useSignedMediaUrl } from '../../hooks/chat/useSignedMediaUrl';
 import { useAppTheme } from '../../context/ThemeContext';
@@ -132,16 +136,36 @@ export default function FriendMomentsScreen() {
 
   const activeDisk = cacheKey && diskCache?.key === cacheKey ? diskCache.payload : null;
   const prof = profileRows?.[0];
+  const friendMetaOverlay = useOutboxFriendMetaOverlay(user?.id, id);
   const rawFriendAvatarUrl =
     prof?.avatarUrl ?? activeDisk?.avatarUrl ?? cachedFriendEntry?.avatar_url ?? null;
   const rawFriendCoverUrl =
-    prof?.coverUrl ?? activeDisk?.coverUrl ?? cachedFriendEntry?.cover_url ?? null;
-  const { uri: friendCoverUrl } = useLocalAvatarUri(id ?? null, rawFriendCoverUrl, 'cover');
+    prof !== undefined
+      ? (prof?.coverUrl ?? null)
+      : (activeDisk?.coverUrl ?? cachedFriendEntry?.cover_url ?? undefined);
+  const { uri: friendCoverUrl, markBroken: markCoverBroken } = useLocalAvatarUri(
+    id ?? null,
+    rawFriendCoverUrl,
+    'cover',
+    { allowFallbackWhenNull: false },
+  );
+  const [failedCoverUri, setFailedCoverUri] = useState<string | null>(null);
+  const [scrolledPastCover, setScrolledPastCover] = useState(false);
+
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      setFailedCoverUri(null);
+    });
+    return () => sub.remove();
+  }, []);
+
   const friendName =
+    (friendMetaOverlay?.remark !== undefined
+      ? friendMetaOverlay.remark.trim()
+      : cachedFriendEntry?.remark?.trim()) ||
     prof?.nickname?.trim() ||
     prof?.username?.trim() ||
     activeDisk?.nickname?.trim() ||
-    cachedFriendEntry?.remark?.trim() ||
     cachedFriendEntry?.nickname?.trim() ||
     nickname ||
     '好友';
@@ -207,14 +231,28 @@ export default function FriendMomentsScreen() {
   const multiThumbSize = Math.floor((gridAvailable - 12) / 3);
   const singleThumbWidth = Math.min(220, gridAvailable);
 
+  const showFriendCover = Boolean(friendCoverUrl && failedCoverUri !== friendCoverUrl);
+
+  const handleScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const past = e.nativeEvent.contentOffset.y > coverHeight - topBarY - 36;
+    if (past !== scrolledPastCover) setScrolledPastCover(past);
+  };
+
   return (
     <View style={[styles.root, { backgroundColor: pageBg }]}>
-      <StatusBar style="light" />
+      <StatusBar style={scrolledPastCover ? (isDark ? 'light' : 'dark') : 'light'} />
 
       {/* 最高层级悬浮液态玻璃返回键：滚动时动态自然穿过其下方 */}
       <View
         pointerEvents="box-none"
-        style={[styles.floatingHeader, { top: topBarY }]}
+        style={[
+          styles.floatingHeader,
+          {
+            top: topBarY,
+            left: Math.max(16, insets.left + 12),
+            right: Math.max(16, insets.right + 12),
+          },
+        ]}
       >
         <Pressable
           onPress={handleBack}
@@ -236,10 +274,12 @@ export default function FriendMomentsScreen() {
         style={styles.flex}
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom + 36, 48) }}
         showsVerticalScrollIndicator={false}
+        onScroll={handleScroll}
+        scrollEventThrottle={16}
       >
         {/* 顶部融合封面（好友自选云端封面优先，未设置时展示低饱和胶片渐变） */}
         <View style={[styles.coverContainer, { height: coverHeight }]}>
-          {friendCoverUrl ? (
+          {showFriendCover && friendCoverUrl ? (
             <Image
               source={{ uri: friendCoverUrl }}
               contentFit="cover"
@@ -247,6 +287,10 @@ export default function FriendMomentsScreen() {
               transition={0}
               recyclingKey={id ? `friend-cover-${id}` : 'friend-cover'}
               style={StyleSheet.absoluteFill}
+              onError={() => {
+                markCoverBroken(friendCoverUrl);
+                setFailedCoverUri(friendCoverUrl);
+              }}
             />
           ) : (
             <LinearGradient
@@ -277,6 +321,7 @@ export default function FriendMomentsScreen() {
               </Text>
               <ChatAvatar
                 seed={id || displayName}
+                cacheEntityId={id ?? null}
                 name={displayName}
                 avatarUrl={rawFriendAvatarUrl}
                 size={60}
@@ -346,6 +391,7 @@ export default function FriendMomentsScreen() {
                   >
                     <ChatAvatar
                       seed={id || displayName}
+                      cacheEntityId={id ?? null}
                       name={displayName}
                       avatarUrl={rawFriendAvatarUrl}
                       size={40}

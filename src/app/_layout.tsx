@@ -2,9 +2,10 @@
 import type { AuthContextValue } from '../types/auth';
 import type { ThemeColors } from '../types/settings';
 import React, { useEffect } from 'react';
-import { AppState, DeviceEventEmitter, View, Text, StyleSheet, Platform, Pressable } from 'react-native';
+import { ActivityIndicator, AppState, DeviceEventEmitter, View, Text, StyleSheet, Platform, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, useRouter, useSegments } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
 import { HealthProvider, useHealthData } from '../hooks/useHealthData';
 import { CinemaProvider } from '../hooks/useCinema';
@@ -32,12 +33,20 @@ import { triggerSignedUrlRetry } from '../hooks/chat/useSignedMediaUrl';
 import { flushMediaCacheIndex } from '../services/mediaCache';
 import { flushAvatarDiskCacheIndex } from '../services/avatarDiskCache';
 import {
+  getLastActiveTabSync,
   hydrateColdStartBase,
   hydrateColdStartForUser,
   isColdStartHydratedForUser,
+  isInitialTabSettled,
+  subscribeInitialTabSettled,
 } from '../services/coldStartHydration';
 import ChatCallOverlay from '../components/chat/ChatCallOverlay';
 import InAppNotificationBanner from '../components/ui/InAppNotificationBanner';
+import {
+  consumePendingNotificationNav,
+  peekPendingNotificationNav,
+  subscribePendingNotificationNav,
+} from '../services/inAppNotificationBus';
 import { useAccountSwitcher } from '../hooks/useAccountSwitcher';
 import { subscribeAccountVault } from '../services/accountSessionVault';
 import {
@@ -109,7 +118,7 @@ export function computeAuthRedirect({
 function RootNavigation() {
   const { isInitialized } = useHealthData()!; // RootLayout installs HealthProvider before RootNavigation.
   // 🎨 统一主题控制权：跟随系统 / 强制浅色 / 强制深色
-  const { colors: palette, isThemeLoaded } = useAppTheme();
+  const { colors: palette, isDark, isThemeLoaded } = useAppTheme();
 
   // 🔒 安全审计 #10：全局登录态守卫
   const { user, isAuthLoading, authError, retrySession, isIdentityTransitioning } = useAuth()!; // RootLayout installs AuthProvider before RootNavigation.
@@ -170,15 +179,40 @@ function RootNavigation() {
     setHasMountedStack(true);
   }
 
-  // 所有本地缓存与主题就绪后立刻隐藏原生 Splash；额外加 1200ms 兜底超时防止任何异常卡死启动屏
+  const [pendingNavTick, setPendingNavTick] = React.useState(0);
+  useEffect(() => {
+    return subscribePendingNotificationNav(() => setPendingNavTick((t) => t + 1));
+  }, []);
+
+  const [tabSettled, setTabSettled] = React.useState(() => isInitialTabSettled());
+  useEffect(() => {
+    if (tabSettled) return;
+    return subscribeInitialTabSettled(() => setTabSettled(true));
+  }, [tabSettled]);
+
+  // 仅当已登录且上次退出不在首页时，等待 TabsLayout 落位到目标 Tab 后再隐藏原生 Splash，彻底消除首页↔目标页闪烁
+  const needsWaitInitialTab =
+    Boolean(user?.id) &&
+    !isPublicRoute &&
+    !redirectTarget &&
+    getLastActiveTabSync(user?.id) !== 'index' &&
+    !tabSettled;
+
+  // 所有本地缓存、主题与首屏目标 Tab 全部落位后再隐藏原生 Splash（避免未登录闪主页、或上次 Tab 闪首页）
   useEffect(() => {
     if (splashHiddenRef.current) return;
-    if (authError || !isOverlayMasking) {
+    if (authError || (!isOverlayMasking && !redirectTarget && !needsWaitInitialTab)) {
       splashHiddenRef.current = true;
-      const raf = requestAnimationFrame(() => {
-        void SplashScreen.hideAsync().catch(() => {});
+      let raf2: number | null = null;
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => {
+          void SplashScreen.hideAsync().catch(() => {});
+        });
       });
-      return () => cancelAnimationFrame(raf);
+      return () => {
+        cancelAnimationFrame(raf1);
+        if (raf2 !== null) cancelAnimationFrame(raf2);
+      };
     }
     const safety = setTimeout(() => {
       if (!splashHiddenRef.current) {
@@ -187,13 +221,49 @@ function RootNavigation() {
       }
     }, 1200);
     return () => clearTimeout(safety);
-  }, [authError, isOverlayMasking]);
+  }, [authError, isOverlayMasking, redirectTarget, needsWaitInitialTab]);
 
   useEffect(() => {
     if (redirectTarget && hasMountedStack) {
       router.replace(redirectTarget);
     }
   }, [redirectTarget, router, hasMountedStack]);
+
+  // 切号完成且遮罩撤除后，原子消费待跳转的推送/通知目标，彻底根治被根路由守卫覆盖的竞态
+  useEffect(() => {
+    if (!hasMountedStack || isOverlayMasking || redirectTarget) return;
+    const target = peekPendingNotificationNav();
+    if (!target) return;
+    if (target.recipientId && user?.id !== target.recipientId) return;
+    const consumed = consumePendingNotificationNav();
+    if (!consumed) return;
+    if (router.canDismiss()) {
+      try {
+        router.dismissAll();
+      } catch {}
+    }
+    const raf = requestAnimationFrame(() => {
+      if (consumed.type === 'chat' && consumed.targetId) {
+        router.push({
+          pathname: '/chat_room',
+          params: { targetId: consumed.targetId, targetName: consumed.targetName || '' },
+        });
+      } else if (consumed.type === 'friend_request') {
+        router.push('/chat/contacts');
+      } else if (consumed.type === 'cinema') {
+        if (consumed.roomId) {
+          router.push({ pathname: '/cinema', params: { roomId: consumed.roomId } });
+        } else {
+          router.push('/cinema');
+        }
+      } else if (consumed.type === 'health') {
+        router.push('/health');
+      } else if (consumed.type === 'call') {
+        router.push('/(tabs)/chat');
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [hasMountedStack, isOverlayMasking, redirectTarget, user?.id, router, pendingNavTick]);
 
   // 🔒 Batch C：安全存储不可用 → 显式失败页（冻结会话使用，提供重试）。
   if (authError) {
@@ -208,6 +278,7 @@ function RootNavigation() {
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
+      <StatusBar style={isDark ? 'light' : 'dark'} />
       <Stack
         screenOptions={{
           headerShown: false,
@@ -242,8 +313,26 @@ function RootNavigation() {
       {hasMountedStack && isOverlayMasking ? (
         <View
           pointerEvents="auto"
-          style={[StyleSheet.absoluteFill, { backgroundColor: palette.background, zIndex: 99999 }]}
-        />
+          style={[
+            StyleSheet.absoluteFill,
+            {
+              backgroundColor: palette.background,
+              zIndex: 99999,
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 12,
+            },
+          ]}
+        >
+          {isIdentityTransitioning ? (
+            <>
+              <ActivityIndicator size="small" color={isDark ? '#0A84FF' : '#007AFF'} />
+              <Text style={{ fontSize: 14, fontWeight: '500', color: palette.textSecondary }}>
+                正在切换账号…
+              </Text>
+            </>
+          ) : null}
+        </View>
       ) : null}
     </View>
   );
@@ -315,7 +404,7 @@ function OfflineSyncBridge() {
   }, []);
 
   const scheduleDeferredSyncBurst = React.useCallback(
-    (uid: string, opts?: { force?: boolean }) => {
+    (uid: string, opts?: { force?: boolean; bgDurationMs?: number }) => {
       const now = Date.now();
       if (!opts?.force && now - lastSyncBurstAtRef.current < 2500) return;
 
@@ -325,13 +414,13 @@ function OfflineSyncBridge() {
         deferredTimerRef.current = setTimeout(() => {
           deferredTimerRef.current = null;
           if (AppState.currentState !== 'active') return;
-          // 仅在实际执行且已在线时记录节流窗口，避免离线空跑吞掉紧随其后的真实 WS 重连事件
-          if (convexClient?.connectionState().isWebSocketConnected) {
-            lastSyncBurstAtRef.current = Date.now();
-          }
-          void flushOutboxNow(uid);
+          const wsOnline = Boolean(convexClient?.connectionState().isWebSocketConnected);
+          nudgeSecondaryWatchersOnForeground(opts?.bgDurationMs ?? 0);
           void reconnectAgoraChatIfNeeded(uid);
-          nudgeSecondaryWatchersOnForeground();
+          // 若此时主 WS 正在半开重连途中尚未连通，跳过本次空跑广播，交由随后真实 WS 重连边沿一次性触发（消除双次惊群）
+          if (!wsOnline) return;
+          lastSyncBurstAtRef.current = Date.now();
+          void flushOutboxNow(uid);
           retryHealthV2PendingSync();
           triggerSignedUrlRetry();
           DeviceEventEmitter.emit('SYNC_NETWORK_RECONNECTED');
@@ -363,7 +452,7 @@ function OfflineSyncBridge() {
         lastBackgroundAtRef.current = null;
         // 立刻唤醒后台可能已进入长退避或半开态的 Convex WebSocket
         nudgeConvexOnForeground(bgDurationMs);
-        scheduleDeferredSyncBurst(user.id);
+        scheduleDeferredSyncBurst(user.id, { bgDurationMs });
       } else if (state === 'background' || state === 'inactive') {
         if (lastBackgroundAtRef.current === null) {
           lastBackgroundAtRef.current = Date.now();

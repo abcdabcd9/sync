@@ -27,6 +27,9 @@ import {
 import { useChatList } from '../../hooks/chat/useChatList';
 import { useOwnerKey } from '../../hooks/useOwnerKey';
 import { useChatPrefs } from '../../hooks/chat/useChatPrefs';
+import { clearChatMessagesMemory } from '../../hooks/chat/useChatMessages';
+import { clearChatDraft } from '../../components/ChatInputBar';
+import { clearVoiceTranscriptsForConversation } from '../../services/voiceTranscribe';
 import ConversationRow from '../../components/chat/ConversationRow';
 import ChatRoomInner from '../../components/ChatRoomInner';
 import GlassSurface from '../../components/ui/GlassSurface';
@@ -171,6 +174,9 @@ export default function ChatMainScreen() {
             if (!user?.id) return;
             try {
               await deleteAgoraConversation(chat.id, user.id);
+              clearChatMessagesMemory(user.id, chat.id);
+              clearVoiceTranscriptsForConversation(user.id, chat.id);
+              clearChatDraft(user.id, chat.id);
 
               await AsyncStorage.multiRemove([
                 `@chatMessages_${user.id}_${chat.id}`,
@@ -392,6 +398,9 @@ export default function ChatMainScreen() {
       <Modal
         visible={menuConfig.visible}
         transparent
+        statusBarTranslucent
+        navigationBarTranslucent
+        supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
         animationType="fade"
         onRequestClose={closeActionMenu}
       >
@@ -478,6 +487,9 @@ export default function ChatMainScreen() {
       <Modal
         visible={plusMenuVisible}
         transparent
+        statusBarTranslucent
+        navigationBarTranslucent
+        supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
         animationType="none"
         onRequestClose={() => setPlusMenuVisible(false)}
       >

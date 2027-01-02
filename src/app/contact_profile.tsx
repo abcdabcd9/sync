@@ -11,6 +11,7 @@ import { useAppTheme } from '../context/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import { useHealthData } from '../hooks/useHealthData';
 import { getCachedFriendSync, patchCachedFriendSync } from '../hooks/chat/useChatList';
+import { getChatMessagesMemory, upsertChatMessagesMemory, type LocalChatMessage } from '../hooks/chat/useChatMessages';
 import { sendAgoraChatMessage } from '../services/agoraChat';
 import { useOutboxFriendMetaOverlay } from '../services/offlineOutbox';
 import { haptic } from '../constants/haptics';
@@ -231,6 +232,7 @@ export default function ContactProfileScreen() {
       <View style={styles.profileHeader}>
         <ChatAvatar
           seed={id || displayName}
+          cacheEntityId={id ?? null}
           name={displayName}
           avatarUrl={avatarUrl}
           size={96}
@@ -366,9 +368,12 @@ export default function ContactProfileScreen() {
         initialKind={callState.kind}
         peerId={id}
         peerName={displayName}
+        peerAvatarUrl={avatarUrl}
         onHangup={(summary) => {
           setCallState((prev) => ({ ...prev, visible: false }));
           if (!user?.id || !id) return;
+          const uid = user.id;
+          const peer = String(id);
           const kindLabel = summary.kind === 'video' ? '视频通话' : '语音通话';
           const label =
             summary.outcome === 'completed' && summary.durationSec > 0
@@ -378,10 +383,58 @@ export default function ContactProfileScreen() {
                 : summary.outcome === 'declined'
                   ? `已拒绝${kindLabel}`
                   : `${kindLabel}已取消`;
-          void sendAgoraChatMessage(user.id, String(id), {
-            type: 'action',
+          const localId = `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const ts = Date.now();
+          const persistLocalCallMsg = async (msg: LocalChatMessage) => {
+            const storageKey = `@chatMessages_${uid}_${peer}`;
+            try {
+              const base =
+                getChatMessagesMemory(uid, peer) ??
+                (() => null)();
+              let list: LocalChatMessage[] = base ? [...base] : [];
+              if (!base) {
+                const raw = await AsyncStorage.getItem(storageKey);
+                if (raw) {
+                  const parsed = JSON.parse(raw);
+                  if (Array.isArray(parsed)) list = parsed as LocalChatMessage[];
+                }
+              }
+              const idx = list.findIndex((m) => m.id === msg.id || m.id === localId);
+              if (idx >= 0) list[idx] = msg;
+              else list = [msg, ...list];
+              upsertChatMessagesMemory(uid, peer, list);
+              await AsyncStorage.setItem(storageKey, JSON.stringify(list));
+            } catch {}
+          };
+          const optimisticMsg: LocalChatMessage = {
+            id: localId,
             text: label,
+            isMe: true,
+            type: 'action',
             duration: summary.durationSec,
+            timestamp: ts,
+            isRead: false,
+            status: 'sending',
+          };
+          void persistLocalCallMsg(optimisticMsg).then(async () => {
+            try {
+              const res = await sendAgoraChatMessage(uid, peer, {
+                type: 'action',
+                text: label,
+                duration: summary.durationSec,
+                clientMsgId: localId,
+              });
+              await persistLocalCallMsg({
+                ...optimisticMsg,
+                id: res?.msgId || localId,
+                status: 'sent',
+              });
+            } catch {
+              await persistLocalCallMsg({
+                ...optimisticMsg,
+                status: 'failed',
+              });
+            }
           });
         }}
       />

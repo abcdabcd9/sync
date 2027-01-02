@@ -237,7 +237,15 @@ export default function WaterProgress({
         />
       </View>
 
-      <Modal visible={inputVisible} transparent animationType="fade" onRequestClose={closeInput}>
+      <Modal
+        visible={inputVisible}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        navigationBarTranslucent
+        supportedOrientations={['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right']}
+        onRequestClose={closeInput}
+      >
         <KeyboardAvoidingView
           style={styles.modalOverlay}
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}

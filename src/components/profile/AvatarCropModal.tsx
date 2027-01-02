@@ -484,6 +484,9 @@ export default function AvatarCropModal({
                       <Image
                         source={{ uri: item.uri }}
                         contentFit="cover"
+                        cachePolicy="memory-disk"
+                        transition={0}
+                        recyclingKey={item.id}
                         style={StyleSheet.absoluteFill}
                       />
                       {isSelected && <View style={styles.tileScrim} />}
@@ -536,6 +539,8 @@ export default function AvatarCropModal({
                   <Image
                     source={{ uri: cropUri }}
                     contentFit="cover"
+                    cachePolicy="memory-disk"
+                    transition={0}
                     style={StyleSheet.absoluteFill}
                   />
                 </Animated.View>

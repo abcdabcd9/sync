@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Platform,
   Pressable,
@@ -8,14 +8,18 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { router, useFocusEffect } from 'expo-router';
+import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { useQuery } from 'convex/react';
 
+import { api } from '../../../convex/_generated/api';
+import type { Id } from '../../../convex/_generated/dataModel';
 import { useHealthData } from '../../hooks/useHealthData';
 import { useAuth } from '../../hooks/useAuth';
 import { useHealthV2Store, type HealthCategoryKey } from '../../hooks/health/useHealthV2Store';
+import { useHealthPrefsStore } from '../../hooks/health/useHealthPrefsStore';
+import { useOutboxPartnerAuthOverlay } from '../../services/offlineOutbox';
 import { getHomePartnerCardSync } from '../../services/coldStartHydration';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
@@ -46,11 +50,6 @@ const SHARING_LABELS: Record<string, string> = {
   cycle: '经期管理',
 };
 type HealthSegment = 'summary' | 'sharing' | 'browse';
-
-const healthPrefsMemoryCache = new Map<
-  string,
-  { summaryPrefs: Record<string, boolean> | null; sharingPrefs: Record<string, boolean> }
->();
 
 interface SparkBarProps {
   color: string;
@@ -111,7 +110,7 @@ export default function HealthDetailScreen() {
   const geo = getHealthLayoutGeometry(layout, width);
   const horizontalInset = Math.max(geo.inset, insets.left + 12, insets.right + 12);
 
-  const { user } = useAuth()!;
+  const { user, isConvexAuthenticated } = useAuth()!;
   const {
     mealsStatus,
     waterAmount,
@@ -124,63 +123,55 @@ export default function HealthDetailScreen() {
   } = useHealthData()!;
 
   const { data: v2, updateData: updateV2 } = useHealthV2Store(user?.id);
+  const { prefs: healthPrefs } = useHealthPrefsStore(user?.id);
+  const partnerAuthOverlay = useOutboxPartnerAuthOverlay(user?.id, partnerId);
+  const livePartnerAuth = useQuery(
+    api.health.getMyAuthorization,
+    user && isConvexAuthenticated && partnerId ? { granteeId: partnerId as Id<'users'> } : 'skip',
+  );
+  const livePartnerProfiles = useQuery(
+    api.users.getProfilesByIds,
+    user && isConvexAuthenticated && partnerId ? { ids: [partnerId as Id<'users'>] } : 'skip',
+  );
+  const livePartnerProfile = livePartnerProfiles?.[0] ?? null;
 
-  const uid = user?.id || 'guest';
   const partnerCardSnap = getHomePartnerCardSync(user?.id);
   const partnerDisplayName =
+    (livePartnerProfile?.nickname || livePartnerProfile?.username || '').trim() ||
     (partnerCardSnap?.partnerId === partnerId ? partnerCardSnap?.partnerName : null) ||
     profile?.bound_partner_nickname ||
     '我的搭子';
   const partnerDisplayAvatar =
-    partnerCardSnap?.partnerId === partnerId ? partnerCardSnap?.partnerAvatarUrl : null;
+    livePartnerProfile?.avatarUrl ??
+    (partnerCardSnap?.partnerId === partnerId ? partnerCardSnap?.partnerAvatarUrl : null);
 
   const [segment, setSegment] = useState<HealthSegment>('summary');
   const [sharedGoalModal, setSharedGoalModal] = useState<HealthModalKind>(null);
   const [todayLabel] = useState(() => formatHealthDateLabel(new Date()));
-  const [prefsState, setPrefsState] = useState<{
-    owner: string;
-    summaryPrefs: Record<string, boolean> | null;
-    sharingPrefs: Record<string, boolean>;
-  }>(() => {
-    const cached = healthPrefsMemoryCache.get(uid);
-    return {
-      owner: uid,
-      summaryPrefs: cached?.summaryPrefs ?? null,
-      sharingPrefs: cached?.sharingPrefs ?? {},
-    };
-  });
-  const summaryPrefs = prefsState.owner === uid ? prefsState.summaryPrefs : null;
-  const sharingPrefs = prefsState.owner === uid ? prefsState.sharingPrefs : {};
 
-  useFocusEffect(
-    useCallback(() => {
-      let cancelled = false;
-      AsyncStorage.getItem(`@health_v2_prefs_${uid}`)
-        .then((raw) => {
-          if (cancelled) return;
-          if (!raw) {
-            const next = { summaryPrefs: null, sharingPrefs: {} };
-            healthPrefsMemoryCache.set(uid, next);
-            setPrefsState({ owner: uid, ...next });
-            return;
-          }
-          const parsed = JSON.parse(raw) as {
-            summaryItems?: Record<string, boolean>;
-            sharingPerms?: Record<string, boolean>;
-          };
-          const next = {
-            summaryPrefs: parsed?.summaryItems ?? null,
-            sharingPrefs: parsed?.sharingPerms ?? {},
-          };
-          healthPrefsMemoryCache.set(uid, next);
-          setPrefsState({ owner: uid, ...next });
-        })
-        .catch(() => {});
-      return () => {
-        cancelled = true;
-      };
-    }, [uid]),
-  );
+  const summaryPrefs = (healthPrefs.summaryItems as Record<string, boolean> | undefined) ?? null;
+
+  // 合并优先级：离线乐观授权 Overlay > 实时云端授权 > 统一冷启动预热的本地共享偏好
+  const sharingPrefs = useMemo<Record<string, boolean>>(() => {
+    const base: Record<string, boolean> = { ...healthPrefs.sharingPerms };
+    if (partnerAuthOverlay) {
+      const allowed = new Set(partnerAuthOverlay.active ? partnerAuthOverlay.allowedCategories : []);
+      const out: Record<string, boolean> = {};
+      for (const key of Object.keys(SHARING_LABELS)) {
+        out[key] = allowed.has(key);
+      }
+      return out;
+    }
+    if (livePartnerAuth !== undefined && livePartnerAuth !== null) {
+      const allowed = new Set(livePartnerAuth.active ? livePartnerAuth.allowedCategories : []);
+      const out: Record<string, boolean> = {};
+      for (const key of Object.keys(SHARING_LABELS)) {
+        out[key] = allowed.has(key);
+      }
+      return out;
+    }
+    return base;
+  }, [healthPrefs.sharingPerms, partnerAuthOverlay, livePartnerAuth]);
 
   const enabledSharingNames = Object.entries(sharingPrefs)
     .filter(([, enabled]) => Boolean(enabled))

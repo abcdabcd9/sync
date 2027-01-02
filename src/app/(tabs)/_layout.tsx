@@ -25,7 +25,12 @@ import { CinemaHomeBlurContext } from '../../components/cinema/CinemaHomeBlurCon
 import { haptic } from '../../constants/haptics';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
-import { getLastActiveTabSync, setLastActiveTab } from '../../services/coldStartHydration';
+import {
+  getLastActiveTabSync,
+  markInitialTabSettled,
+  setLastActiveTab,
+  type PrimaryTabName,
+} from '../../services/coldStartHydration';
 
 const PRIMARY_TABS = [
   { name: 'index', title: '首页', href: '/' },
@@ -61,14 +66,18 @@ export default function TabsLayout() {
   const pagerRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const isUserSwipingRef = useRef(false);
   const { user } = useAuth()!;
-  const restoredInitialTab = getLastActiveTabSync(user?.id);
-  const restoredInitialIdx = Math.max(
-    0,
-    PRIMARY_TABS.findIndex((t) => t.name === restoredInitialTab),
-  );
-  const lastSyncedIdxRef = useRef(restoredInitialIdx);
+  const [pendingRestoreTab, setPendingRestoreTab] = useState<PrimaryTabName | null>(() => {
+    const saved = getLastActiveTabSync(user?.id);
+    return saved && saved !== 'index' ? saved : null;
+  });
+  const [initialTabIdx] = useState(() => {
+    const saved = getLastActiveTabSync(user?.id);
+    const idx = PRIMARY_TABS.findIndex((t) => t.name === saved);
+    return idx >= 0 ? idx : 0;
+  });
+  const lastSyncedIdxRef = useRef(initialTabIdx);
   const restoredTabForUidRef = useRef<string | null>(null);
-  const [pagerProgress] = useState(() => new Animated.Value(restoredInitialIdx));
+  const [pagerProgress] = useState(() => new Animated.Value(initialTabIdx));
   const { isDark } = useAppTheme();
   const { width: winWidth } = useWindowDimensions();
 
@@ -83,31 +92,73 @@ export default function TabsLayout() {
     return idx >= 0 ? idx : 0;
   }, [currentRouteName]);
 
-  // 冷启动无感恢复上次退出时所在的 Tab（Splash 期间已同步读取磁盘，此处首帧直接落位）
+  const pendingRestoreIdx = useMemo(() => {
+    if (!pendingRestoreTab) return -1;
+    return PRIMARY_TABS.findIndex((t) => t.name === pendingRestoreTab);
+  }, [pendingRestoreTab]);
+
+  // 恢复上次 Tab 期间始终以目标 Tab 为唯一视觉索引，杜绝同帧回弹到首页（idx 0）造成闪烁
+  const targetPrimaryIdx = pendingRestoreIdx >= 0 ? pendingRestoreIdx : activePrimaryIdx;
+
+  // 冷启动无感恢复上次退出时所在的 Tab（在原生 Splash 退出前完成路由与 ScrollView 双落位）
   useEffect(() => {
     const uid = user?.id ?? null;
-    if (!uid || restoredTabForUidRef.current === uid) return;
-    restoredTabForUidRef.current = uid;
-    const saved = getLastActiveTabSync(uid);
-    if (saved && saved !== currentRouteName) {
-      const idx = PRIMARY_TABS.findIndex((t) => t.name === saved);
-      if (idx >= 0) {
-        lastSyncedIdxRef.current = idx;
-        pagerProgress.setValue(idx);
-        if (winWidth > 0) {
+    if (!uid) {
+      markInitialTabSettled();
+      return;
+    }
+    if (restoredTabForUidRef.current !== uid) {
+      restoredTabForUidRef.current = uid;
+      const saved = getLastActiveTabSync(uid);
+      if (saved && saved !== currentRouteName) {
+        const idx = PRIMARY_TABS.findIndex((t) => t.name === saved);
+        if (idx >= 0) {
+          queueMicrotask(() => setPendingRestoreTab(saved));
+          lastSyncedIdxRef.current = idx;
+          pagerProgress.setValue(idx);
+          if (winWidth > 0) {
+            pagerRef.current?.scrollTo({ x: idx * winWidth, animated: false });
+          }
+          navigation.navigate(saved);
+          return;
+        }
+      }
+      queueMicrotask(() => setPendingRestoreTab(null));
+      markInitialTabSettled();
+      return;
+    }
+
+    if (pendingRestoreTab) {
+      if (currentRouteName === pendingRestoreTab) {
+        const idx = PRIMARY_TABS.findIndex((t) => t.name === pendingRestoreTab);
+        if (idx >= 0 && winWidth > 0) {
+          lastSyncedIdxRef.current = idx;
+          pagerProgress.setValue(idx);
           pagerRef.current?.scrollTo({ x: idx * winWidth, animated: false });
         }
-        navigation.navigate(saved);
+        queueMicrotask(() => setPendingRestoreTab(null));
+        const raf = requestAnimationFrame(() => markInitialTabSettled());
+        return () => cancelAnimationFrame(raf);
       }
+      // 兜底：若目标路由迟迟未切换，300ms 后自动解除恢复态并放行 Splash，绝不卡死
+      const fallback = setTimeout(() => {
+        setPendingRestoreTab(null);
+        markInitialTabSettled();
+      }, 300);
+      return () => clearTimeout(fallback);
     }
-  }, [user?.id, currentRouteName, navigation, pagerProgress, winWidth]);
 
-  // 每次停留 Tab 稳定后静默持久化，下次重启原样复原
+    markInitialTabSettled();
+    return undefined;
+  }, [user?.id, currentRouteName, pendingRestoreTab, navigation, pagerProgress, winWidth]);
+
+  // 每次停留 Tab 稳定后静默持久化，恢复期严格跳过（避免首帧 'index' 覆盖刚保存的上次 Tab）
   useEffect(() => {
     if (!user?.id) return;
     if (restoredTabForUidRef.current !== user.id) return;
+    if (pendingRestoreTab !== null) return;
     setLastActiveTab(user.id, currentRouteName);
-  }, [user?.id, currentRouteName]);
+  }, [user?.id, currentRouteName, pendingRestoreTab]);
 
   // 冷启动预加载全部 4 个主 Tab，确保不切走当前页的前提下：
   // 1) Dock 栏第 0 帧完整显示 4 个按钮；
@@ -128,14 +179,14 @@ export default function TabsLayout() {
   // 路由从外部变更或屏幕旋转/分屏宽度变化时，精准对齐原生分页位置与 Dock 进度
   useEffect(() => {
     if (winWidth <= 0) return;
-    if (isUserSwipingRef.current && lastSyncedIdxRef.current === activePrimaryIdx) return;
-    lastSyncedIdxRef.current = activePrimaryIdx;
-    pagerProgress.setValue(activePrimaryIdx);
+    if (isUserSwipingRef.current && lastSyncedIdxRef.current === targetPrimaryIdx) return;
+    lastSyncedIdxRef.current = targetPrimaryIdx;
+    pagerProgress.setValue(targetPrimaryIdx);
     pagerRef.current?.scrollTo({
-      x: activePrimaryIdx * winWidth,
+      x: targetPrimaryIdx * winWidth,
       animated: false,
     });
-  }, [activePrimaryIdx, winWidth, pagerProgress]);
+  }, [targetPrimaryIdx, winWidth, pagerProgress]);
 
   const handleScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -166,6 +217,7 @@ export default function TabsLayout() {
 
   const handleScrollBeginDrag = useCallback(() => {
     isUserSwipingRef.current = true;
+    setPendingRestoreTab(null);
   }, []);
 
   const handleMomentumScrollEnd = useCallback(
@@ -206,6 +258,7 @@ export default function TabsLayout() {
         realRoute?.name ??
         PRIMARY_TABS.find((t) => `tab-stable-${t.name}` === routeKey)?.name;
       if (!targetName) return;
+      setPendingRestoreTab(null);
       const targetIdx = PRIMARY_TABS.findIndex((t) => t.name === targetName);
       if (targetIdx >= 0 && winWidth > 0) {
         isUserSwipingRef.current = false;
@@ -227,16 +280,17 @@ export default function TabsLayout() {
       const existing = state.routes.find((r) => r.name === tab.name);
       return existing ?? { key: `tab-stable-${tab.name}`, name: tab.name };
     });
+    const visualRouteName = pendingRestoreTab ?? currentRouteName;
     const focusedIdx = Math.max(
       0,
-      routes.findIndex((r) => r.name === currentRouteName),
+      routes.findIndex((r) => r.name === visualRouteName),
     );
     return {
       ...state,
       routes,
       index: focusedIdx,
     };
-  }, [state, currentRouteName]);
+  }, [state, currentRouteName, pendingRestoreTab]);
 
   const tabBarDescriptors = useMemo(() => {
     const mapped: Record<string, Record<string, unknown>> = {};
@@ -288,7 +342,7 @@ export default function TabsLayout() {
             onContentSizeChange={() => {
               if (!isUserSwipingRef.current && winWidth > 0) {
                 pagerRef.current?.scrollTo({
-                  x: activePrimaryIdx * winWidth,
+                  x: targetPrimaryIdx * winWidth,
                   animated: false,
                 });
               }
@@ -296,7 +350,7 @@ export default function TabsLayout() {
             onLayout={() => {
               if (!isUserSwipingRef.current && winWidth > 0) {
                 pagerRef.current?.scrollTo({
-                  x: activePrimaryIdx * winWidth,
+                  x: targetPrimaryIdx * winWidth,
                   animated: false,
                 });
               }

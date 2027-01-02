@@ -6,6 +6,7 @@ import { NavigationBar } from 'expo-navigation-bar';
 
 import { getPalette } from '../constants/colors';
 import { SIZES, TYPOGRAPHY } from '../constants/theme';
+import { useAppSettings } from '../hooks/useAppSettings';
 import type { ThemeColors, ThemeContextValue, ThemeMode } from '../types/settings';
 
 /**
@@ -52,6 +53,8 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
 
   // 原生系统配色（仅在 themeMode === 'system' 时被采用）
   const systemScheme = useColorScheme();
+  const { settings } = useAppSettings();
+  const fontScale = settings.careMode ? 1.18 : 1;
 
   // 1️⃣ 启动时读取持久化的模式
   useEffect(() => {
@@ -113,9 +116,19 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
     } catch {}
   }, [isDark, isThemeLoaded]);
 
-  // 4️⃣ 整合调色板：colors.js 提供色值，theme.js 提供尺寸与排版
+  // 4️⃣ 整合调色板：colors.js 提供色值，theme.js 提供尺寸与排版（关怀模式按 fontScale 联动缩放）
   const colors = useMemo<ThemeColors>(() => {
     const palette = getPalette(isDark);
+    const typography =
+      fontScale === 1
+        ? TYPOGRAPHY
+        : {
+            ...TYPOGRAPHY,
+            largeTitle: {
+              ...TYPOGRAPHY.largeTitle,
+              fontSize: Math.round(TYPOGRAPHY.largeTitle.fontSize * fontScale),
+            },
+          };
     return {
       ...palette,
       // 语义别名，方便新代码使用
@@ -124,9 +137,9 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
       radiusCard: SIZES.radiusCard,
       radiusList: SIZES.radiusList,
       padding: SIZES.padding,
-      typography: TYPOGRAPHY,
+      typography,
     };
-  }, [isDark]);
+  }, [isDark, fontScale]);
 
   const value = useMemo<ThemeContextValue>(() => ({
     themeMode,
@@ -134,7 +147,8 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
     isDark,
     colors,
     isThemeLoaded,
-  }), [themeMode, setThemeMode, isDark, colors, isThemeLoaded]);
+    fontScale,
+  }), [themeMode, setThemeMode, isDark, colors, isThemeLoaded, fontScale]);
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }

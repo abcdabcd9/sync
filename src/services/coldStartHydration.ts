@@ -1,16 +1,30 @@
 // --- START OF FILE src/services/coldStartHydration.ts ---
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { preloadAvatarDiskCache } from './avatarDiskCache';
+import * as Notifications from 'expo-notifications';
+import { preloadAvatarDiskCache, preloadLocalProfileMedia } from './avatarDiskCache';
 import { preloadMediaCacheIndex } from './mediaCache';
 import { preloadSignedUrlCache } from '../hooks/chat/useSignedMediaUrl';
-import { preloadProfileCache } from '../hooks/profile/useProfileCache';
+import { getCachedProfileSync, preloadProfileCache } from '../hooks/profile/useProfileCache';
 import { prefetchChatPrefs } from '../hooks/chat/useChatPrefs';
 import { prefetchChatFavorites } from '../hooks/chat/useChatFavorites';
 import { getCachedChatListSync, prefetchChatList } from '../hooks/chat/useChatList';
 import { preheatTopChatConversations } from '../hooks/chat/useChatMessages';
 import { preloadHealthV2Cache } from '../hooks/health/useHealthV2Store';
+import { preloadHealthStorage } from '../hooks/health/useHealthStorage';
+import { preloadPartnerHealthCache } from '../hooks/health/useHealthCloud';
+import { preloadHealthPrefs } from '../hooks/health/useHealthPrefsStore';
 import { preloadWatchHistory } from '../hooks/browser/useWatchHistory';
+import { preloadBrowserHistory } from '../hooks/browser/useBrowserHistory';
+import { preloadSkipIntroOutro } from '../hooks/browser/useSkipIntroOutro';
+import { preloadBrowserLastUrl } from '../context/BrowserSessionContext';
 import { preloadWebPosterCache } from './cinema/webPosterResolver';
+import { loadOfflineDownloads } from './cinema/offlineDownloadManager';
+import { preloadOutboxForUser } from './offlineOutbox';
+import { preloadAppSettingsBase, preloadAppSettingsForUser } from '../hooks/useAppSettings';
+import { readKnownAccounts } from '../hooks/useAccountSwitcher';
+import { preloadAccountVaultPresence } from './accountSessionVault';
+import { preloadVoiceTranscriptsCache } from './voiceTranscribe';
+import { formatDateStr } from '../hooks/health/dateUtils';
 
 export type PrimaryTabName = 'index' | 'cinema-home' | 'chat' | 'profile';
 
@@ -30,6 +44,53 @@ const homePartnerCardMemoryMap = new Map<string, HomePartnerCardSnapshot>();
 const hydratedUsers = new Set<string>();
 const inflightUserHydrations = new Map<string, Promise<void>>();
 let baseHydrationPromise: Promise<void> | null = null;
+let cachedNotificationPermStatus: string | null = null;
+let initialTabSettled = false;
+const initialTabListeners = new Set<() => void>();
+
+export function isInitialTabSettled(): boolean {
+  return initialTabSettled;
+}
+
+export function markInitialTabSettled(): void {
+  if (initialTabSettled) return;
+  initialTabSettled = true;
+  for (const fn of initialTabListeners) {
+    try {
+      fn();
+    } catch {}
+  }
+  initialTabListeners.clear();
+}
+
+export function subscribeInitialTabSettled(listener: () => void): () => void {
+  if (initialTabSettled) return () => {};
+  initialTabListeners.add(listener);
+  return () => {
+    initialTabListeners.delete(listener);
+  };
+}
+
+export function getCachedNotificationPermissionSync(): string | null {
+  return cachedNotificationPermStatus;
+}
+
+export function setCachedNotificationPermissionSync(status: string): void {
+  cachedNotificationPermStatus = status;
+}
+
+/** 登出 / 清除缓存 / 注销账号时失效指定用户的冷启动水合标记与内存快照，确保下次重登重新读盘 */
+export function clearColdStartHydrationForUser(uid: string | null | undefined): void {
+  if (!uid) return;
+  hydratedUsers.delete(uid);
+  inflightUserHydrations.delete(uid);
+  homePartnerCardMemoryMap.delete(uid);
+}
+
+export function forgetLastActiveTabMemory(uid: string | null | undefined): void {
+  if (!uid) return;
+  lastTabMemoryMap.delete(uid);
+}
 
 type UserHydratorFn = (uid: string) => Promise<unknown>;
 const extraUserHydrators = new Map<string, UserHydratorFn>();
@@ -121,13 +182,22 @@ export async function preloadHomePartnerCard(uid: string): Promise<HomePartnerCa
   return null;
 }
 
-/** 启动早期（尚未确定 userId 前）立刻并行加载全局磁盘索引 */
+/** 启动早期（尚未确定 userId 前）立刻并行加载全局磁盘索引、设备设置、账号档案、保险箱免密态与系统通知权限 */
 export function hydrateColdStartBase(): Promise<void> {
   if (baseHydrationPromise) return baseHydrationPromise;
   baseHydrationPromise = Promise.allSettled([
     preloadAvatarDiskCache(),
     preloadMediaCacheIndex(),
     preloadWebPosterCache(),
+    preloadAppSettingsBase(),
+    readKnownAccounts().then((accounts) =>
+      preloadAccountVaultPresence(accounts.map((a) => a.id)),
+    ),
+    Notifications.getPermissionsAsync()
+      .then((res) => {
+        if (res?.status) cachedNotificationPermStatus = res.status;
+      })
+      .catch(() => {}),
   ]).then(() => undefined);
   return baseHydrationPromise;
 }
@@ -138,10 +208,11 @@ export function isColdStartHydratedForUser(uid: string | null | undefined): bool
 }
 
 /**
- * 统一用户级冷启动水合（在原生 Splash 退出前一次性并行跑完，单次耗时通常 20~60ms）：
- * 将头像磁盘索引、媒体索引、R2 预签名缓存、个人资料、首页搭子快照、上次停留 Tab、
- * 聊天偏好/会话列表/收藏、健康 V2、朋友圈、影院历史、账号保险箱状态全部预热到内存，
- * 确保任意页面第 0 帧直接呈现上次退出时的完整画面，零闪烁、零骨架屏、零二次刷新。
+ * 统一用户级冷启动水合（在原生 Splash 退出前一次性并行跑完）：
+ * 将离线发件箱、应用设置、头像与封面本地路径、媒体索引、R2 预签名缓存、个人资料、
+ * 首页搭子快照、上次停留 Tab、聊天偏好/会话列表/最近 3 聊天室消息与语音转文字/收藏、
+ * 健康偏好/基础存储/健康 V2/搭子健康缓存、浏览器书签历史/上次网址/跳过片头片尾、
+ * 观影历史与离线视频列表、以及动态/私密空间等全部预热到内存，确保第 0 帧零闪烁。
  */
 export function hydrateColdStartForUser(uid: string | null | undefined): Promise<void> {
   if (!uid) return hydrateColdStartBase();
@@ -149,11 +220,19 @@ export function hydrateColdStartForUser(uid: string | null | undefined): Promise
   const existing = inflightUserHydrations.get(uid);
   if (existing) return existing;
 
+  const todayStr = formatDateStr(new Date());
+
   const task = (async () => {
     const tasks: Promise<unknown>[] = [
       hydrateColdStartBase(),
+      preloadOutboxForUser(uid),
+      preloadAppSettingsForUser(uid),
+      preloadLocalProfileMedia(uid),
       preloadSignedUrlCache(uid),
-      preloadProfileCache(uid),
+      preloadProfileCache(uid).then((prof) => {
+        const pId = prof?.bound_partner_id || getCachedProfileSync(uid)?.bound_partner_id || null;
+        return preloadPartnerHealthCache(uid, pId, todayStr);
+      }),
       preloadHomePartnerCard(uid),
       preloadLastActiveTab(uid),
       prefetchChatPrefs(uid),
@@ -165,10 +244,19 @@ export function hydrateColdStartForUser(uid: string | null | undefined): Promise
         const sortedIds = [...snap.friends]
           .sort((a, b) => (times[b.id] || 0) - (times[a.id] || 0))
           .map((f) => f.id);
-        return preheatTopChatConversations(uid, sortedIds);
+        return Promise.allSettled([
+          preheatTopChatConversations(uid, sortedIds),
+          ...sortedIds.slice(0, 3).map((peerId) => preloadVoiceTranscriptsCache(uid, peerId)),
+        ]);
       }),
+      preloadHealthPrefs(uid),
+      preloadHealthStorage(uid, todayStr),
       preloadHealthV2Cache(uid),
       preloadWatchHistory(uid),
+      preloadBrowserHistory(uid),
+      preloadBrowserLastUrl(uid),
+      preloadSkipIntroOutro(uid),
+      loadOfflineDownloads(uid),
     ];
     for (const fn of extraUserHydrators.values()) {
       tasks.push(

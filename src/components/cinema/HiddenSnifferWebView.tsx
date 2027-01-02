@@ -78,6 +78,8 @@ export default function HiddenSnifferWebView({
   const emptyListCountRef = useRef(0);
   // 🐞 iOS 选集抓取：记录已为哪一次 onLoadEnd 调度过抓取，避免重复调度
   const scheduledForLoadEndRef = useRef(0);
+  // 🛡️ 渲染进程崩溃重试上限（至多 1 次），避免低内存设备上无限崩溃循环
+  const crashRetryCountRef = useRef(0);
 
   const log = useCallback(
     (msg: string) => {
@@ -254,9 +256,15 @@ export default function HiddenSnifferWebView({
         onShouldStartLoadWithRequest={handleShouldStartLoad}
         onContentProcessDidTerminate={() => {
           if (mode === 'list' ? episodeListRef.current : foundRef.current) return;
-          try {
-            webViewRef.current?.reload();
-          } catch {}
+          if (crashRetryCountRef.current < 1) {
+            crashRetryCountRef.current += 1;
+            try {
+              webViewRef.current?.reload();
+              return;
+            } catch {}
+          }
+          if (mode === 'list' && !episodeListRef.current) onEpisodeList?.([]);
+          onTimeout?.();
         }}
         onRenderProcessGone={() => {
           schedule(() => {

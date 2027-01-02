@@ -498,25 +498,32 @@ function attachGlobalListeners(): void {
         agoraNativeConnected = true;
       },
       onTokenWillExpire() {
-        if (!convexClient || !connectedConvexUserId || !isConvexWsConnected()) return;
+        if (!convexClient || !connectedConvexUserId) return;
         const uid = connectedConvexUserId;
         const epochAtStart = connectEpoch;
+        const delays = [0, 3000, 10000];
         void (async () => {
-          try {
-            const creds = await withTimeout(
-              convexClient.action(api.agora.getChatToken, {}),
-              6000,
-              'AGORA_RENEW_TOKEN',
-            );
+          for (const waitMs of delays) {
+            if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
             if (epochAtStart !== connectEpoch || connectedConvexUserId !== uid) return;
-            const renew = (client as unknown as { renewAgoraToken?: (t: string) => Promise<void> }).renewAgoraToken;
-            if (creds?.token && typeof renew === 'function') {
-              await renew.call(client, creds.token);
+            if (!isConvexWsConnected()) continue;
+            try {
+              const creds = await withTimeout(
+                convexClient.action(api.agora.getChatToken, {}),
+                6000,
+                'AGORA_RENEW_TOKEN',
+              );
+              if (epochAtStart !== connectEpoch || connectedConvexUserId !== uid) return;
+              const renew = (client as unknown as { renewAgoraToken?: (t: string) => Promise<void> }).renewAgoraToken;
+              if (creds?.token && typeof renew === 'function') {
+                await renew.call(client, creds.token);
+                return;
+              }
+              agoraNativeConnected = false;
+              await ensureAgoraChatConnected(uid);
               return;
-            }
-            agoraNativeConnected = false;
-            await ensureAgoraChatConnected(uid);
-          } catch {}
+            } catch {}
+          }
         })();
       },
       onTokenDidExpire() {
@@ -794,12 +801,15 @@ export async function sendAgoraChatMessage(
       payload.text || '',
       mod.ChatMessageChatType.PeerChat,
     );
-    if (replyToJson) {
-      msg.attributes = { ...(msg.attributes ?? {}), replyToJson };
-    }
+    msg.attributes = {
+      ...(msg.attributes ?? {}),
+      syncClientMsgId: stableClientId,
+      ...(replyToJson ? { replyToJson } : {}),
+    };
   } else {
     const params: Record<string, string> = {
       syncType: payload.type,
+      syncClientMsgId: stableClientId,
       ...(payload.subtype ? { subtype: String(payload.subtype) } : {}),
       ...(payload.text ? { text: payload.text } : {}),
       ...(payload.mediaUrl ? { mediaUrl: payload.mediaUrl } : {}),
@@ -843,9 +853,21 @@ export async function sendAgoraChatMessage(
   });
 
   if (agoraRes.ok && agoraRes.msgId) {
-    // 异步镜像至 Convex（含指数退避重试 + 账号代际校验，防止切号后冒用新账号身份写入旧消息）
+    // 异步镜像至 Convex（先快速重试 3 次；若期间断网/挂起失败则落入持久化 offlineOutbox，杜绝双通道失同步）
     const syncedId = agoraRes.msgId;
     const epochAtSend = connectEpoch;
+    const mirrorType: 'text' | 'image' | 'video' | 'audio' | 'location' | 'cinema_invite' =
+      payload.type === 'image'
+        ? 'image'
+        : payload.type === 'video'
+          ? 'video'
+          : payload.type === 'audio'
+            ? 'audio'
+            : payload.type === 'location'
+              ? 'location'
+              : payload.type === 'cinema_invite'
+                ? 'cinema_invite'
+                : 'text';
     void (async () => {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         if (connectEpoch !== epochAtSend || connectedConvexUserId !== selfConvexUserId) return;
@@ -853,12 +875,31 @@ export async function sendAgoraChatMessage(
         if (res.ok) return;
         await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
       }
+      if (connectEpoch !== epochAtSend || connectedConvexUserId !== selfConvexUserId) return;
+      enqueueOutboxOp(selfConvexUserId, {
+        kind: 'chat.mirrorSentMessage',
+        payload: {
+          peerId: targetConvexUserId,
+          clientMsgId: syncedId,
+          type: mirrorType,
+          ...(payload.text !== undefined && payload.text !== null ? { text: payload.text } : {}),
+          ...(payload.mediaUrl ? { mediaUrl: payload.mediaUrl } : {}),
+          ...(payload.thumbnailUrl ? { thumbnailUrl: payload.thumbnailUrl } : {}),
+          ...(typeof payload.duration === 'number' ? { duration: payload.duration } : {}),
+          ...(payload.subtype ? { subtype: String(payload.subtype) } : {}),
+          ...(replyToJson ? { replyToJson } : {}),
+        },
+      });
     })();
     notifySentLocally(targetConvexUserId, agoraRes.msgId, payload);
     return agoraRes;
   }
 
-  // Agora 瞬态失败时自动降级到 Convex 通道尝试补发（复用 stableClientId 保持服务端幂等）
+  // 若是发送超时而非明确拒绝，跳过盲目再走 Convex 另发一条不同 ID 的消息（防止弱网第 9s Agora 实际送达产生双气泡），
+  // 由 UI 亮红叹号供用户显式幂等重发；其余非超时 SDK 异常则安全降级 Convex 通道
+  if (agoraRes.error === '发送超时') {
+    return agoraRes;
+  }
   const fallbackRes = await mirrorToConvex(stableClientId);
   if (fallbackRes.ok && fallbackRes.msgId) {
     notifySentLocally(targetConvexUserId, fallbackRes.msgId, payload);

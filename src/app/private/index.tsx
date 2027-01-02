@@ -22,6 +22,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
+import { registerColdStartUserHydrator } from '../../services/coldStartHydration';
 import {
   cancelPendingNoteCreate,
   enqueueOutboxOp,
@@ -71,6 +72,41 @@ interface PrivateSpaceMemoryEntry {
 }
 
 const privateSpaceMemory = new Map<string, PrivateSpaceMemoryEntry>();
+
+export function clearPrivateSpaceMemoryForUser(uid: string | null | undefined): void {
+  if (!uid) return;
+  privateSpaceMemory.delete(uid);
+}
+
+registerColdStartUserHydrator('private_space', async (uid: string) => {
+  if (privateSpaceMemory.has(uid)) return;
+  try {
+    const [rawVault, rawCloud, rawTab] = await Promise.all([
+      AsyncStorage.getItem(`@sync_private_vault_v1_${uid}`).catch(() => null),
+      AsyncStorage.getItem(`@sync_private_cloud_notes_v1_${uid}`).catch(() => null),
+      AsyncStorage.getItem(`@sync_private_tab_v1_${uid}`).catch(() => null),
+    ]);
+    let vault: PrivateVaultData = { notes: [], photos: [] };
+    if (rawVault) {
+      try {
+        const parsed = JSON.parse(rawVault) as Partial<PrivateVaultData>;
+        vault = {
+          notes: Array.isArray(parsed?.notes) ? parsed.notes : [],
+          photos: Array.isArray(parsed?.photos) ? parsed.photos : [],
+        };
+      } catch {}
+    }
+    let cloudNotes: CachedCloudNote[] = [];
+    if (rawCloud) {
+      try {
+        const parsed = JSON.parse(rawCloud);
+        if (Array.isArray(parsed)) cloudNotes = parsed as CachedCloudNote[];
+      } catch {}
+    }
+    const lastTab: 'notes' | 'photos' = rawTab === 'photos' ? 'photos' : 'notes';
+    privateSpaceMemory.set(uid, { vault, cloudNotes, lastTab });
+  } catch {}
+});
 
 function formatDate(ts: number): string {
   const d = new Date(ts);
@@ -646,7 +682,7 @@ export default function PrivateSpaceScreen() {
               onPress={openNewNote}
               style={({ pressed }) => [
                 styles.emptyBtn,
-                { backgroundColor: '#007AFF' },
+                { backgroundColor: palette.accent },
                 pressed && styles.pressed,
               ]}
             >
@@ -671,6 +707,7 @@ export default function PrivateSpaceScreen() {
           </View>
         )
       ) : vault.photos.length === 0 ? (
+        hydratedOwner !== uid ? null : (
         <View style={styles.emptyOpenWrap}>
           <SemanticIcon name="photo" size={38} color={palette.mutedText} />
           <Text style={[profileType.tileTitle, font('500'), styles.title, { color: palette.primaryText }]}>
@@ -683,13 +720,14 @@ export default function PrivateSpaceScreen() {
             onPress={handleImportPhotos}
             style={({ pressed }) => [
               styles.emptyBtn,
-              { backgroundColor: '#007AFF' },
+              { backgroundColor: palette.accent },
               pressed && styles.pressed,
             ]}
           >
             <Text style={[styles.emptyBtnText, font('500')]}>导入照片</Text>
           </Pressable>
         </View>
+        )
       ) : (
         <View style={styles.photoGrid}>
           {vault.photos.map((photo) => (
@@ -699,9 +737,19 @@ export default function PrivateSpaceScreen() {
                 haptic.light();
                 setPreviewPhoto(photo);
               }}
-              style={styles.photoCell}
+              style={[
+                styles.photoCell,
+                { backgroundColor: isDark ? '#1c1c20' : '#E5E5EA' },
+              ]}
             >
-              <Image source={{ uri: photo.uri }} contentFit="cover" style={StyleSheet.absoluteFill} />
+              <Image
+                source={{ uri: photo.uri }}
+                contentFit="cover"
+                cachePolicy="memory-disk"
+                transition={0}
+                recyclingKey={photo.id}
+                style={StyleSheet.absoluteFill}
+              />
             </Pressable>
           ))}
         </View>
@@ -712,16 +760,26 @@ export default function PrivateSpaceScreen() {
         visible={noteModalOpen}
         transparent={false}
         animationType="slide"
+        statusBarTranslucent
+        navigationBarTranslucent
+        supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
         onRequestClose={() => setNoteModalOpen(false)}
       >
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={[styles.editorRoot, { backgroundColor: palette.pageBg }]}
         >
           <View
             style={[
               styles.editorBar,
-              { paddingTop: Math.max(insets.top + 8, 16) },
+              {
+                paddingTop: Math.max(insets.top + 8, 16),
+                paddingLeft: Math.max(16, insets.left + 12),
+                paddingRight: Math.max(16, insets.right + 12),
+                maxWidth: 720,
+                width: '100%',
+                alignSelf: 'center',
+              },
             ]}
           >
             <Pressable
@@ -749,7 +807,20 @@ export default function PrivateSpaceScreen() {
               </GlassSurface>
             </Pressable>
           </View>
-          <ScrollView contentContainerStyle={styles.editorBody} keyboardShouldPersistTaps="handled">
+          <ScrollView
+            contentContainerStyle={[
+              styles.editorBody,
+              {
+                paddingLeft: Math.max(20, insets.left + 16),
+                paddingRight: Math.max(20, insets.right + 16),
+                paddingBottom: Math.max(insets.bottom + 40, 60),
+                maxWidth: 720,
+                width: '100%',
+                alignSelf: 'center',
+              },
+            ]}
+            keyboardShouldPersistTaps="handled"
+          >
             <TextInput
               style={[styles.titleInput, font('700'), { color: palette.primaryText }]}
               placeholder="标题"
@@ -776,6 +847,9 @@ export default function PrivateSpaceScreen() {
         visible={previewPhoto !== null}
         transparent={false}
         animationType="fade"
+        statusBarTranslucent
+        navigationBarTranslucent
+        supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
         onRequestClose={() => setPreviewPhoto(null)}
       >
         <View style={styles.previewRoot}>
@@ -783,6 +857,8 @@ export default function PrivateSpaceScreen() {
             <Image
               source={{ uri: previewPhoto.uri }}
               contentFit="contain"
+              cachePolicy="memory-disk"
+              transition={0}
               style={StyleSheet.absoluteFill}
             />
           ) : null}

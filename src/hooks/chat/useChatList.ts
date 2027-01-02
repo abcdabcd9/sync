@@ -17,7 +17,7 @@ import {
 } from '../../services/agoraChat';
 import { useOutboxAllFriendMetaOverlay } from '../../services/offlineOutbox';
 import { useOwnerKey } from '../useOwnerKey';
-import type { MessageRow } from '../../types/chat';
+import type { MessageRow, MessageSubtype, MessageType } from '../../types/chat';
 
 const chatListCacheKey = (userId: string): string => `@chatList_${userId}`;
 const friendsListCacheKey = (userId: string): string => `@friends_list_${userId}`;
@@ -264,19 +264,21 @@ export interface ChatListApi {
 
 export const formatPreview = (msg: MessageRow | null | undefined): string => {
   if (!msg) return '点击进入会话...';
-  if (msg.type === 'image') return '[图片]';
-  if (msg.type === 'video') return '[视频]';
-  if (msg.type === 'audio') return '[语音]';
-  if (msg.type === 'location') return '[位置]';
-  if (msg.type === 'cinema_invite') return '[邀请同步观影]';
-  if (msg.subtype === 'SYNC_CINEMA_ENDED') return '[本次同步放映已结束]';
-  if (msg.subtype === 'SYNC_PARTNER_INVITE') return '[健康搭子邀请]';
-  if (msg.subtype === 'SYNC_PARTNER_ACCEPTED') return '你们已成为健康搭子！';
-  if (msg.subtype === 'SYNC_PARTNER_REJECTED') return '已拒绝健康搭子邀请';
-  if (msg.subtype === 'SYNC_PARTNER_UNBOUND') return '已解除健康守护伴侣关系';
-  if (msg.subtype === 'SYNC_SYSTEM') return msg.text || '暂无新消息';
-  return msg.text || '暂无新消息';
+  return formatAgoraPreview({
+    id: String(msg.id ?? ''),
+    type: (msg.type || 'text') as MessageType,
+    subtype: (msg.subtype ?? null) as MessageSubtype,
+    text: msg.text ?? null,
+    isMe: false,
+    timestamp: Date.now(),
+  });
 };
+
+export function clearChatListMemoryForUser(userId: string | null | undefined): void {
+  if (!userId) return;
+  chatListMemoryStore.delete(userId);
+  friendsListMemoryStore.delete(userId);
+}
 
 /**
  * 会话列表数据层（Convex 好友关系 + Agora Chat 实时会话摘要与未读数）
@@ -616,28 +618,70 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
     });
   }, [user?.id, ownerKey, isOwnerKeyCurrent, fetchAll]);
 
-  // 订阅 Convex 好友关系 + 好友申请实时变更（watchQuery 零轮询，删除/通过/收到申请毫秒级同步）
+  // 订阅 Convex 好友关系 + 好友申请实时变更（250ms 防抖 + 在途合并，彻底消除冷启动与重连瞬间的 3~4 轮并发惊群）
   useEffect(() => {
     if (!user?.id || !convexClient) return undefined;
     const ownerKeySnapshot = ownerKey;
     const watchFriends = convexClient.watchQuery(api.friends.listFriends, {});
     const watchRequests = convexClient.watchQuery(api.friends.listPendingRequests, {});
-    const onLiveChange = () => {
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let inFlight = false;
+    let queuedAgain = false;
+
+    const triggerCoalescedRefresh = () => {
       if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
-      void fetchAll(true);
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
+        if (inFlight) {
+          queuedAgain = true;
+          return;
+        }
+        inFlight = true;
+        void fetchAll(true).finally(() => {
+          inFlight = false;
+          if (queuedAgain && isOwnerKeyCurrent(ownerKeySnapshot)) {
+            queuedAgain = false;
+            triggerCoalescedRefresh();
+          }
+        });
+      }, 250);
     };
-    const unsubFriends = watchFriends.onUpdate(onLiveChange);
-    const unsubRequests = watchRequests.onUpdate(onLiveChange);
-    const reconnectSub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', onLiveChange);
+
+    const unsubFriends = watchFriends.onUpdate(triggerCoalescedRefresh);
+    const unsubRequests = watchRequests.onUpdate(triggerCoalescedRefresh);
+    const reconnectSub = DeviceEventEmitter.addListener(
+      'SYNC_NETWORK_RECONNECTED',
+      triggerCoalescedRefresh,
+    );
     return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
       unsubFriends();
       unsubRequests();
       reconnectSub.remove();
     };
   }, [user?.id, ownerKey, isOwnerKeyCurrent, fetchAll]);
 
-  // 叠加离线队列中的好友元信息修改（备注/免打扰/星标/拉黑），保证离线改完原地立刻生效且联网零闪回
+  // 叠加离线队列中的好友元信息修改（同时覆盖 friendsMap 与 friends[]，保证所有下游零延迟生效且联网零闪回）
   const pendingMetaOverlay = useOutboxAllFriendMetaOverlay(user?.id);
+  const effectiveFriends = (() => {
+    const keys = Object.keys(pendingMetaOverlay);
+    if (keys.length === 0) return friends;
+    return friends.map((f) => {
+      const ov = pendingMetaOverlay[f.id];
+      if (!ov) return f;
+      return {
+        ...f,
+        ...(ov.remark !== undefined ? { remark: ov.remark } : {}),
+        ...(ov.isStarred !== undefined ? { is_starred: ov.isStarred } : {}),
+        ...(ov.isMuted !== undefined ? { isMuted: ov.isMuted } : {}),
+        ...(ov.isBlocked !== undefined ? { isBlocked: ov.isBlocked } : {}),
+        ...(ov.hideMyMoments !== undefined ? { hideMyMoments: ov.hideMyMoments } : {}),
+        ...(ov.hideTheirMoments !== undefined ? { hideTheirMoments: ov.hideTheirMoments } : {}),
+      };
+    });
+  })();
   const effectiveFriendsMap = (() => {
     const keys = Object.keys(pendingMetaOverlay);
     if (keys.length === 0) return friendsMap;
@@ -656,7 +700,7 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
     return merged;
   })();
 
-  const conversations = [...friends].sort((a, b) => {
+  const conversations = [...effectiveFriends].sort((a, b) => {
     const timeA = lastMsgTimes[a.id] || 0;
     const timeB = lastMsgTimes[b.id] || 0;
     return timeB - timeA;
@@ -672,7 +716,7 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
   );
 
   return {
-    friends,
+    friends: effectiveFriends,
     requests,
     unreadCounts,
     friendsMap: effectiveFriendsMap,

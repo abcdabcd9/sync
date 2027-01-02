@@ -94,22 +94,23 @@ type ZoomSetter = Dispatch<SetStateAction<boolean>>;
 interface VideoMediaProps {
   url: string | null;
   posterUrl?: string | null;
+  posterCacheKey?: string;
   isActive: boolean;
   showToast: ToastCallback;
   onSeekingChange: (active: boolean) => void;
 }
 
-const CustomVideoPlayer = ({ url, posterUrl, isActive, showToast, onSeekingChange }: VideoMediaProps) => {
+const CustomVideoPlayer = ({ url, posterUrl, posterCacheKey, isActive, showToast, onSeekingChange }: VideoMediaProps) => {
   // ⚡ 性能优化：视频播放器按需懒加载。
   //    只有当前激活卡片（isActive === true）才真正挂载 VideoPlayerCore，
   //    非激活卡片只渲染缩略图封面，避免打开弹窗时后台同时创建多个播放器卡爆 JS 线程。
   if (!isActive) {
     return <View style={styles.mediaContainer} />;
   }
-  return <VideoPlayerCore url={url} posterUrl={posterUrl} isActive={isActive} showToast={showToast} onSeekingChange={onSeekingChange} />;
+  return <VideoPlayerCore url={url} posterUrl={posterUrl} posterCacheKey={posterCacheKey} isActive={isActive} showToast={showToast} onSeekingChange={onSeekingChange} />;
 };
 
-const VideoPlayerCore = ({ url, posterUrl, isActive, showToast, onSeekingChange }: VideoMediaProps) => {
+const VideoPlayerCore = ({ url, posterUrl, posterCacheKey, isActive, showToast, onSeekingChange }: VideoMediaProps) => {
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   // 🔧 双端路径兜底清洗：视频源同样必须收敛为单重 file:///（Android 重复前缀会直接黑屏）。
   const safeVideoUrl = normalizeFileUri(url) || url;
@@ -304,10 +305,15 @@ const VideoPlayerCore = ({ url, posterUrl, isActive, showToast, onSeekingChange 
           {/* ⚡ 封面占位层：视频缓冲期间显示，开始播放后卸载，第 0 毫秒绝不黑屏 */}
           {posterVisible && safePosterUrl && (
             <Image
-              source={{ uri: safePosterUrl }}
+              source={
+                /^https?:\/\//i.test(safePosterUrl)
+                  ? { uri: safePosterUrl, cacheKey: posterCacheKey || safePosterUrl }
+                  : { uri: safePosterUrl }
+              }
               style={[StyleSheet.absoluteFill, { width: screenWidth, height: screenHeight }]}
-              resizeMode="contain"
-              {...{ contentFit: 'contain', transition: 0, cachePolicy: 'memory-disk' }}
+              contentFit="contain"
+              transition={0}
+              cachePolicy="memory-disk"
             />
           )}
           {!isPlaying && !showControls && (
@@ -511,19 +517,27 @@ const CustomImagePlayer = ({ url, placeholderUrl, isZoomed, setIsZoomed, showToa
             {/* 底层小图秒开层：第 0 毫秒无条件呈现（高清未就绪时），onLoad 后卸载 */}
             {showThumbLayer && (
               <Image
-                source={{ uri: thumbUri }}
+                source={
+                  /^https?:\/\//i.test(thumbUri)
+                    ? { uri: thumbUri, cacheKey: thumbUri.split('?')[0] || thumbUri }
+                    : { uri: thumbUri }
+                }
                 style={[StyleSheet.absoluteFill, styles.imageFull]}
-                resizeMode="contain"
-                {...{ contentFit: 'contain', transition: 0, cachePolicy: 'memory-disk' }}
+                contentFit="contain"
+                transition={0}
+                cachePolicy="memory-disk"
               />
             )}
             <Image
-              source={{ uri: safeUrl! }}
+              source={
+                /^https?:\/\//i.test(safeUrl!)
+                  ? { uri: safeUrl!, cacheKey: safeUrl!.split('?')[0] || safeUrl! }
+                  : { uri: safeUrl! }
+              }
               style={styles.imageFull}
-              // 🚨 双保险：expo-image 认 contentFit，RN 原生 Image 认 resizeMode。
-              //    两个都显式传入，杜绝某些平台/版本忽略 contentFit 后降级为 cover 顶满裁剪。
-              resizeMode="contain"
-              {...{ contentFit: 'contain', transition: 0, cachePolicy: 'memory-disk' }}
+              contentFit="contain"
+              transition={0}
+              cachePolicy="memory-disk"
               onLoad={() => setHighResLoaded(true)}
             />
           </Animated.View>
@@ -680,6 +694,7 @@ const GalleryItem = React.memo(function GalleryItem({ item, isActive, isZoomed, 
             <CustomVideoPlayer
               url={videoPlayUri}
               posterUrl={instantPoster}
+              posterCacheKey={item.thumbnailUrl || undefined}
               isActive={isActive}
               showToast={showToast}
               onSeekingChange={onSeekingChange}
@@ -691,10 +706,15 @@ const GalleryItem = React.memo(function GalleryItem({ item, isActive, isZoomed, 
           <View style={styles.mediaContainer}>
             {instantPoster && (
               <Image
-                source={{ uri: instantPoster }}
+                source={
+                  /^https?:\/\//i.test(instantPoster)
+                    ? { uri: instantPoster, cacheKey: item.thumbnailUrl || instantPoster }
+                    : { uri: instantPoster }
+                }
                 style={{ width: screenWidth, height: screenHeight }}
-                resizeMode="contain"
-                {...{ contentFit: 'contain', transition: 0, cachePolicy: 'memory-disk' }}
+                contentFit="contain"
+                transition={0}
+                cachePolicy="memory-disk"
               />
             )}
             <View style={styles.purePlayIcon}>

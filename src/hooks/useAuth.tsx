@@ -10,6 +10,7 @@ import React, {
   useRef,
 } from 'react';
 import type { ReactNode } from 'react';
+import { DeviceEventEmitter } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ConvexHttpClient } from 'convex/browser';
 import { useConvexAuth, useMutation, useQuery } from 'convex/react';
@@ -45,7 +46,8 @@ import { setMediaCacheOwner } from '../services/mediaCache';
 import { flushHealthV2ForSignOut, setHealthV2Owner } from './health/useHealthV2Store';
 import { flushHealthCloudForOwner } from './health/useHealthCloud';
 import { setAppSettingsOwner } from './useAppSettings';
-import { flushOutboxNow, setOutboxOwner } from '../services/offlineOutbox';
+import { enqueueOutboxOp, flushOutboxNow, setOutboxOwner } from '../services/offlineOutbox';
+import { clearColdStartHydrationForUser } from '../services/coldStartHydration';
 import { prefetchChatPrefs } from './chat/useChatPrefs';
 import { clearRemotePushBoundForUser } from './usePushNotifications';
 import { clearPendingChatLocation } from '../utils/location';
@@ -88,7 +90,14 @@ async function writeWarmAuthUserCache(u: AuthUser | null): Promise<void> {
       await AsyncStorage.removeItem(WARM_AUTH_USER_STORAGE_KEY);
       return;
     }
-    await AsyncStorage.setItem(WARM_AUTH_USER_STORAGE_KEY, JSON.stringify(u));
+    // 🔒 L-4 安全规范：热缓存绝不落盘明文 email，仅保存非敏感基础身份快照，email 由在线会话补齐
+    const sanitized: AuthUser = {
+      id: u.id,
+      email: null,
+      created_at: u.created_at,
+      user_metadata: u.user_metadata ?? {},
+    };
+    await AsyncStorage.setItem(WARM_AUTH_USER_STORAGE_KEY, JSON.stringify(sanitized));
   } catch {}
 }
 
@@ -636,7 +645,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
           setProfileCacheOwner(uid, true);
           setMediaCacheOwner(uid, true);
           setHealthV2Owner(uid, true);
-          setOutboxOwner(uid);
+          setAppSettingsOwner(uid, true);
+          setOutboxOwner(uid, true);
           void ensureAgoraChatConnected(uid);
         }
         return { data: { user: nextUser, session: nextSession }, error: null };
@@ -786,7 +796,12 @@ export function AuthProvider({ children }: AuthProviderProps) {
             updateProfile({ email: normalized, username: normalized, nickname: defaultNick }),
             5000,
             'INIT_PROFILE_TIMEOUT',
-          ).catch(() => {});
+          ).catch(() => {
+            enqueueOutboxOp(fetchedMe.id, {
+              kind: 'profile.update',
+              payload: { nickname: defaultNick },
+            });
+          });
         }
         const uid = fetchedMe?.id ?? targetUidHint ?? '';
         if (!uid) {
@@ -930,7 +945,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
           };
         }
 
-        // 4. 安全保存当前账号双令牌并短时限刷出待同步队列，断开当前账号音视频/Agora（不吊销会话、不清除推送令牌）
+        // 4. 先通知放映厅等全局引擎主动保存并离开当前房间，再保存当前账号双令牌并短时限刷出待同步队列
+        DeviceEventEmitter.emit('SYNC_BEFORE_ACCOUNT_SWITCH', {
+          fromUserId: prevUid,
+          toUserId: targetUserId,
+        });
         if (prevUid) {
           const prevTokens = await readActiveConvexStorageTokens();
           if (prevTokens) {
@@ -1045,6 +1064,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       }
       if (exitingUid) {
         clearRemotePushBoundForUser(exitingUid);
+        clearColdStartHydrationForUser(exitingUid);
       }
       setActiveVaultUserId(null);
       clearActiveVaultDraft();

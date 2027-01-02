@@ -42,6 +42,114 @@ const FIELD_SUFFIX = {
 type HealthField = keyof typeof FIELD_SUFFIX;
 export type HealthKeys = Record<HealthField, string>;
 
+interface HealthStorageSnapshot {
+  waterAmount: number;
+  mealsStatus: MealsStatus;
+  maxWater: number;
+  motto: string;
+  mealGuides: MealGuides;
+  streakDays: number;
+  lastCheckInDate: string | null;
+  lastActiveDate: string | null;
+  hydratedDate: string;
+}
+
+const healthStorageMemory = new Map<string, HealthStorageSnapshot>();
+
+export function clearHealthStorageMemory(userId: string | null | undefined): void {
+  if (!userId) return;
+  healthStorageMemory.delete(userId);
+}
+
+/** 供冷启动水合在 Splash 退出前预热基础健康存储到同步内存镜像 */
+export async function preloadHealthStorage(
+  userId: string | null | undefined,
+  todayStr: string,
+): Promise<void> {
+  const k = buildHealthKeys(userId);
+  if (!k || !userId) return;
+  try {
+    const [
+      savedWater,
+      savedMeals,
+      savedMaxWater,
+      savedMotto,
+      savedGuides,
+      savedStreak,
+      savedCheckIn,
+      savedActive,
+    ] = await Promise.all([
+      AsyncStorage.getItem(k.water),
+      AsyncStorage.getItem(k.meals),
+      AsyncStorage.getItem(k.maxWater),
+      AsyncStorage.getItem(k.motto),
+      AsyncStorage.getItem(k.guides),
+      AsyncStorage.getItem(k.streak),
+      AsyncStorage.getItem(k.checkIn),
+      AsyncStorage.getItem(k.active),
+    ]);
+
+    let maxWater = 1800;
+    if (savedMaxWater) {
+      const n = Number(savedMaxWater);
+      if (Number.isFinite(n) && n > 0) maxWater = n;
+    }
+    const motto = savedMotto || '今日概览';
+    let mealGuides: MealGuides = DEFAULT_MEALS;
+    if (savedGuides) {
+      try {
+        const parsed = JSON.parse(savedGuides);
+        if (parsed && typeof parsed === 'object') mealGuides = parsed as MealGuides;
+      } catch {}
+    }
+
+    let currentStreak = savedStreak ? Number(savedStreak) : 0;
+    if (savedCheckIn && savedCheckIn !== todayStr) {
+      const savedTime = new Date(savedCheckIn).getTime();
+      const todayTime = new Date(todayStr).getTime();
+      if (savedTime > todayTime || calculateDiffDays(todayStr, savedCheckIn) > 1) {
+        currentStreak = 0;
+      }
+    }
+
+    const savedActiveTime = savedActive ? new Date(savedActive).getTime() : NaN;
+    const todayTime = new Date(todayStr).getTime();
+    const isForwardDayChange = Boolean(savedActive) && savedActive !== todayStr && savedActiveTime < todayTime;
+
+    let waterAmount = 0;
+    let mealsStatus: MealsStatus = EMPTY_MEALS;
+    let lastActiveDate: string | null = savedActive || todayStr;
+    if (isForwardDayChange) {
+      waterAmount = 0;
+      mealsStatus = EMPTY_MEALS;
+      lastActiveDate = todayStr;
+    } else {
+      if (savedWater) {
+        const n = Number(savedWater);
+        if (Number.isFinite(n) && n >= 0) waterAmount = n;
+      }
+      if (savedMeals) {
+        try {
+          const parsed = JSON.parse(savedMeals);
+          if (parsed && typeof parsed === 'object') mealsStatus = parsed as MealsStatus;
+        } catch {}
+      }
+    }
+
+    healthStorageMemory.set(userId, {
+      waterAmount,
+      mealsStatus,
+      maxWater,
+      motto,
+      mealGuides,
+      streakDays: currentStreak,
+      lastCheckInDate: savedCheckIn || null,
+      lastActiveDate,
+      hydratedDate: todayStr,
+    });
+  } catch {}
+}
+
 /**
  * 构造某个用户的 8 个存储 key。
  * 无有效 userId 时返回 null —— 调用方必须据此跳过所有磁盘读写。
@@ -116,7 +224,9 @@ export function useHealthStorage(
   userId: string | null = null,
   authEpoch: number = 0
 ): HealthStorageApi {
-  const [isLoaded, setIsLoaded] = useState(false);
+  const initialSnap = userId ? healthStorageMemory.get(userId) ?? null : null;
+  const initialValid = Boolean(initialSnap && initialSnap.hydratedDate === todayStr);
+  const [isLoaded, setIsLoaded] = useState(() => initialValid);
 
   // 当前生效的 key 集合（随 userId 变化重建）
   const keys = useMemo(() => buildHealthKeys(userId), [userId]);
@@ -127,25 +237,29 @@ export function useHealthStorage(
   const userIdRef = useRef<string | null>(userId);
   useEffect(() => { userIdRef.current = userId; }, [userId]);
 
-  const [waterAmount, setWaterAmount] = useState(0);
-  const [mealsStatus, setMealsStatus] = useState<MealsStatus>(EMPTY_MEALS);
-  const [maxWater, setMaxWater] = useState(1800);
-  const [motto, setMotto] = useState('今日概览');
-  const [mealGuides, setMealGuides] = useState<MealGuides>(DEFAULT_MEALS);
-  const [streakDays, setStreakDays] = useState(0);
-  const [lastCheckInDate, setLastCheckInDate] = useState<string | null>(null);
-  const [lastActiveDate, setLastActiveDate] = useState<string | null>(null);
+  const [waterAmount, setWaterAmount] = useState(() => (initialValid && initialSnap ? initialSnap.waterAmount : 0));
+  const [mealsStatus, setMealsStatus] = useState<MealsStatus>(() =>
+    initialValid && initialSnap ? initialSnap.mealsStatus : EMPTY_MEALS,
+  );
+  const [maxWater, setMaxWater] = useState(() => (initialValid && initialSnap ? initialSnap.maxWater : 1800));
+  const [motto, setMotto] = useState(() => (initialValid && initialSnap ? initialSnap.motto : '今日概览'));
+  const [mealGuides, setMealGuides] = useState<MealGuides>(() =>
+    initialValid && initialSnap ? initialSnap.mealGuides : DEFAULT_MEALS,
+  );
+  const [streakDays, setStreakDays] = useState(() => (initialValid && initialSnap ? initialSnap.streakDays : 0));
+  const [lastCheckInDate, setLastCheckInDate] = useState<string | null>(() =>
+    initialValid && initialSnap ? initialSnap.lastCheckInDate : null,
+  );
+  const [lastActiveDate, setLastActiveDate] = useState<string | null>(() =>
+    initialValid && initialSnap ? initialSnap.lastActiveDate : null,
+  );
 
   // 防止 hydrate 之前把空状态写回磁盘，覆盖掉真实数据
-  const isLoadedRef = useRef(false);
-  // 🛡️ X-03 / CR-05：记录「当前内存态是为哪个 owner + 哪个会话代际加载的」。
-  //    旧实现 loadedOwnerRef 只存 userId，无法区分 A→B→A（userId 相同但会话不同）
-  //    与「同账号登出再登录」——旧会话的 load/hydrate/自动落盘会误判为同一 owner，
-  //    把旧会话数据写进新会话。
-  //    修复：引入 sessionEpochRef，每次 userId 变化（含 A→B→A）自增；
-  //    loadedOwnerRef 存 { userId, epoch }，自动落盘与 hydrate 都必须同时匹配。
+  const isLoadedRef = useRef(initialValid);
   const sessionEpochRef = useRef(0);
-  const loadedOwnerRef = useRef<LoadedOwner | null>(null);
+  const loadedOwnerRef = useRef<LoadedOwner | null>(
+    initialValid && userId ? { userId, epoch: 0 } : null,
+  );
 
   // 🛡️ T6-B 第二轮复审 14-02（BLOCKER）：会话代际必须同时感知「userId 变化」与
   //    「AuthProvider 的 authEpoch 变化」。
@@ -293,6 +407,40 @@ export function useHealthStorage(
     //    供自动落盘 effect 与 hydrate 校验归属（含 ABA 与同账号重登）。
     loadedOwnerRef.current = { userId: loadUserId, epoch: loadEpoch };
     setIsLoaded(true);
+    if (loadUserId) {
+      // 刷新同步内存镜像，供后续重进或切号回切第 0 帧命中
+      let parsedMeals: MealsStatus = EMPTY_MEALS;
+      if (!isForwardDayChange && savedMeals) {
+        try {
+          const p = JSON.parse(savedMeals);
+          if (p && typeof p === 'object') parsedMeals = p as MealsStatus;
+        } catch {}
+      }
+      let parsedGuides: MealGuides = DEFAULT_MEALS;
+      if (savedGuides) {
+        try {
+          const p = JSON.parse(savedGuides);
+          if (p && typeof p === 'object') parsedGuides = p as MealGuides;
+        } catch {}
+      }
+      const parsedMax = savedMaxWater && Number.isFinite(Number(savedMaxWater)) && Number(savedMaxWater) > 0
+        ? Number(savedMaxWater)
+        : 1800;
+      const parsedWater = !isForwardDayChange && savedWater && Number.isFinite(Number(savedWater)) && Number(savedWater) >= 0
+        ? Number(savedWater)
+        : 0;
+      healthStorageMemory.set(loadUserId, {
+        waterAmount: parsedWater,
+        mealsStatus: parsedMeals,
+        maxWater: parsedMax,
+        motto: savedMotto || '今日概览',
+        mealGuides: parsedGuides,
+        streakDays: currentStreak,
+        lastCheckInDate: savedCheckIn || null,
+        lastActiveDate: isForwardDayChange ? todayStr : (savedActive || todayStr),
+        hydratedDate: todayStr,
+      });
+    }
   }, [todayStr]);
 
   /**

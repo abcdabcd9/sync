@@ -171,6 +171,7 @@ async function writeRawVault(userId: string, tokens: VaultedSessionTokens): Prom
       ? SecureStore.setItemAsync(key, serialized, KEYCHAIN_OPTIONS)
       : SecureStore.setItemAsync(key, serialized),
   );
+  vaultPresenceCache.set(userId, true);
 }
 
 async function deleteRawVault(userId: string): Promise<void> {
@@ -182,6 +183,23 @@ async function deleteRawVault(userId: string): Promise<void> {
         : SecureStore.deleteItemAsync(key),
     );
   } catch {}
+  vaultPresenceCache.set(userId, false);
+}
+
+/** 冷启动并行预检已知账号的硬件保险箱免密状态，消除切换账号页首帧闪烁「需验证 → 免密切换」 */
+export async function preloadAccountVaultPresence(userIds: readonly string[]): Promise<void> {
+  if (!userIds || userIds.length === 0) return;
+  await Promise.allSettled(
+    userIds
+      .filter((id): id is string => typeof id === 'string' && id.length > 0 && !vaultPresenceCache.has(id))
+      .map(async (id) => {
+        try {
+          const res = await withAccountVaultLock(id, () => readRawVault(id));
+          vaultPresenceCache.set(id, res !== null);
+        } catch {}
+      }),
+  );
+  notifyVaultChange();
 }
 
 export function setActiveVaultUserId(userId: string | null): void {
@@ -380,26 +398,34 @@ export async function revokeAndRemoveAccountSession(
 
   const tryClearPush = async (jwt: string): Promise<boolean> => {
     if (!jwt) return false;
+    let t: ReturnType<typeof setTimeout> | null = null;
     try {
       httpClient.setAuth(jwt);
       await Promise.race([
         httpClient.mutation(api.users.savePushToken, { expoPushToken: null }),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('PUSH_CLEAR_TIMEOUT')), 2500)),
+        new Promise<never>((_, reject) => {
+          t = setTimeout(() => reject(new Error('PUSH_CLEAR_TIMEOUT')), 2500);
+        }),
       ]);
       return true;
     } catch {
       return false;
+    } finally {
+      if (t) clearTimeout(t);
     }
   };
 
   // 若静置超过 5 分钟导致旧 Access Token 已过期，先刷新换取有效 JWT 解绑推送，再吊销最新 Refresh Token
   const cleared = await tryClearPush(activeAccess);
   if (!cleared) {
+    let tRefresh: ReturnType<typeof setTimeout> | null = null;
     try {
       httpClient.clearAuth();
       const refreshed = (await Promise.race([
         httpClient.mutation(api.auth.refreshSession, { refreshToken: activeRefresh }),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('REVOKE_REFRESH_TIMEOUT')), 4000)),
+        new Promise<never>((_, reject) => {
+          tRefresh = setTimeout(() => reject(new Error('REVOKE_REFRESH_TIMEOUT')), 4000);
+        }),
       ])) as
         | {
             accessToken?: string;
@@ -414,14 +440,21 @@ export async function revokeAndRemoveAccountSession(
         activeAccess = nextAccess;
         await tryClearPush(activeAccess);
       }
-    } catch {}
+    } catch {} finally {
+      if (tRefresh) clearTimeout(tRefresh);
+    }
   }
 
+  let tSignOut: ReturnType<typeof setTimeout> | null = null;
   try {
     httpClient.clearAuth();
     await Promise.race([
       httpClient.mutation(api.auth.signOut, { refreshToken: activeRefresh }),
-      new Promise<void>((resolve) => setTimeout(resolve, 4000)),
+      new Promise<void>((resolve) => {
+        tSignOut = setTimeout(resolve, 4000);
+      }),
     ]);
-  } catch {}
+  } catch {} finally {
+    if (tSignOut) clearTimeout(tSignOut);
+  }
 }

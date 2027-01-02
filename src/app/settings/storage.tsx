@@ -1,9 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Platform, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Image } from 'expo-image';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
-import { clearMediaCacheForOwner } from '../../services/mediaCache';
+import { clearMediaCacheForOwner, getMediaCacheSize } from '../../services/mediaCache';
+import { getAvatarCacheSize } from '../../services/avatarDiskCache';
+import { clearSignedUrlCache } from '../../hooks/chat/useSignedMediaUrl';
+import { clearColdStartHydrationForUser } from '../../services/coldStartHydration';
+import { clearVoiceTranscriptsMemoryForUser } from '../../services/voiceTranscribe';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
 import Skeleton from '../../components/ui/Skeleton';
@@ -16,10 +21,14 @@ interface StorageCategory {
   match: (key: string) => boolean;
 }
 
-interface StorageRow extends StorageCategory {
+interface StorageRow {
+  key: string;
+  label: string;
   bytes: number;
   count: number;
 }
+
+let lastStorageSnapshot: { rows: StorageRow[]; total: number } | null = null;
 
 const PRESERVED_SYSTEM_KEYS = new Set([
   '@app_known_accounts',
@@ -82,37 +91,65 @@ export default function StorageSettingsScreen() {
   const { user } = useAuth()!;
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
-  const [loading, setLoading] = useState(true);
-  const [rows, setRows] = useState<StorageRow[]>([]);
-  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(() => lastStorageSnapshot === null);
+  const [rows, setRows] = useState<StorageRow[]>(() => lastStorageSnapshot?.rows ?? []);
+  const [total, setTotal] = useState(() => lastStorageSnapshot?.total ?? 0);
 
   const measure = useCallback(async () => {
     try {
-      const keys = await AsyncStorage.getAllKeys();
-      if (!keys || keys.length === 0) {
-        setRows(CATEGORIES.map((c) => ({ ...c, bytes: 0, count: 0 })));
-        setTotal(0);
-        return;
-      }
-      const pairs = await AsyncStorage.multiGet(keys);
-      const buckets = CATEGORIES.map((c) => ({ ...c, bytes: 0, count: 0 }));
+      const [keys, mediaMeasure, avatarBytes] = await Promise.all([
+        AsyncStorage.getAllKeys(),
+        getMediaCacheSize().catch(() => ({ totalBytes: 0, fileCount: 0 })),
+        getAvatarCacheSize().catch(() => 0),
+      ]);
+      const buckets: StorageRow[] = CATEGORIES.map((c) => ({
+        key: c.key,
+        label: c.label,
+        bytes: 0,
+        count: 0,
+      }));
       let sum = 0;
 
-      pairs.forEach(([key, value]) => {
-        const size = byteLength(key) + byteLength(value);
-        sum += size;
-        const bucket = buckets.find((b) => b.match(key));
-        if (bucket) {
-          bucket.bytes += size;
-          bucket.count += 1;
-        }
-      });
+      if (keys && keys.length > 0) {
+        const pairs = await AsyncStorage.multiGet(keys);
+        pairs.forEach(([key, value]) => {
+          const size = byteLength(key) + byteLength(value);
+          sum += size;
+          const catIdx = CATEGORIES.findIndex((b) => b.match(key));
+          const bucket = catIdx >= 0 ? buckets[catIdx] : undefined;
+          if (bucket) {
+            bucket.bytes += size;
+            bucket.count += 1;
+          }
+        });
+      }
 
+      if (mediaMeasure.totalBytes > 0 || mediaMeasure.fileCount > 0) {
+        buckets.unshift({
+          key: 'chat_media_disk',
+          label: '聊天图片与音视频缓存',
+          bytes: mediaMeasure.totalBytes,
+          count: mediaMeasure.fileCount,
+        });
+        sum += mediaMeasure.totalBytes;
+      }
+
+      if (avatarBytes > 0) {
+        buckets.splice(mediaMeasure.totalBytes > 0 ? 1 : 0, 0, {
+          key: 'avatar_disk',
+          label: '头像与封面持久化缓存',
+          bytes: avatarBytes,
+          count: 1,
+        });
+        sum += avatarBytes;
+      }
+
+      lastStorageSnapshot = { rows: buckets, total: sum };
       setRows(buckets);
       setTotal(sum);
     } catch (e) {
       console.warn('⚠️ 统计存储占用失败:', (e as { message?: unknown } | null)?.message ?? e);
-      setRows(CATEGORIES.map((c) => ({ ...c, bytes: 0, count: 0 })));
+      setRows(CATEGORIES.map((c) => ({ key: c.key, label: c.label, bytes: 0, count: 0 })));
       setTotal(0);
     } finally {
       setLoading(false);
@@ -155,12 +192,19 @@ export default function StorageSettingsScreen() {
                   return (
                     k.startsWith(`@chatMessages_${uid}_`) ||
                     k.startsWith(`@deletedMsgIds_${uid}_`) ||
+                    k.startsWith(`@sync_voice_transcripts_v1_${uid}_`) ||
+                    k === `@signed_url_cache_v1_${uid}` ||
+                    k.startsWith(`@friend_moments_v1_${uid}_`) ||
+                    k === `@home_partner_card_v2_${uid}` ||
+                    k === `@partner_page_data_${uid}` ||
                     k === `@user_profile_cache_v2_${uid}` ||
                     k === `@friends_list_${uid}` ||
                     k === `@chatList_${uid}` ||
                     k === `@sync_moments_remote_v1_${uid}` ||
                     k === `@sync_private_cloud_notes_v1_${uid}` ||
-                    k.startsWith('@partner_health_') ||
+                    k.startsWith(`@partner_health_v2_${uid}_`) ||
+                    k.startsWith(`@partner_health_detail_v1_${uid}_`) ||
+                    k.startsWith(`@partner_health_auth_v1_${uid}_`) ||
                     k.startsWith('@cinema_web_media_')
                   );
                 }
@@ -170,6 +214,10 @@ export default function StorageSettingsScreen() {
                 await AsyncStorage.multiRemove(removable);
               }
               await clearMediaCacheForOwner(uid);
+              clearSignedUrlCache(uid);
+              clearVoiceTranscriptsMemoryForUser(uid);
+              clearColdStartHydrationForUser(uid);
+              await Image.clearDiskCache().catch(() => {});
               haptic.success();
               await measure();
               Alert.alert('已清除', '本地可重建缓存已清理，收藏、书签、偏好、待同步队列与其他账号数据均已保留。');
@@ -187,7 +235,7 @@ export default function StorageSettingsScreen() {
   return (
     <SettingsPage
       title="存储空间"
-      footer="仅统计本机 AsyncStorage 缓存，不含云端聊天媒体文件。"
+      footer="已包含本机数据缓存、聊天离线媒体与头像持久化缓存，清除后不会影响云端数据。"
     >
       <GroupTitle style={styles.firstTitle}>占用概览</GroupTitle>
       <Group>

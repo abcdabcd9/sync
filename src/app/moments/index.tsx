@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
+  DeviceEventEmitter,
   Keyboard,
   KeyboardAvoidingView,
   Modal,
@@ -12,6 +13,7 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { File, Paths } from 'expo-file-system';
@@ -19,6 +21,7 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAppTheme } from '../../context/ThemeContext';
@@ -30,13 +33,21 @@ import { api } from '../../../convex/_generated/api';
 import {
   cancelPendingMomentCreate,
   enqueueOutboxOp,
-  getPendingDeletedMomentIds,
   onOutboxMomentSynced,
+  useOutboxAllFriendMetaOverlay,
+  useOutboxDeletedMomentIds,
   useOutboxMomentLikeOverlay,
   useOutboxProfileOverlay,
 } from '../../services/offlineOutbox';
+import { registerColdStartUserHydrator } from '../../services/coldStartHydration';
+import { getCachedFriendsListSync } from '../../hooks/chat/useChatList';
 import { useSignedMediaUrl } from '../../hooks/chat/useSignedMediaUrl';
-import { setLocalAvatarImmediate, useLocalAvatarUri } from '../../services/avatarDiskCache';
+import {
+  getLocalProfileMediaSync,
+  setLocalAvatarImmediate,
+  setLocalProfileMediaSync,
+  useLocalAvatarUri,
+} from '../../services/avatarDiskCache';
 import { haptic } from '../../constants/haptics';
 import ChatAvatar from '../../components/chat/ChatAvatar';
 import GlassSurface from '../../components/ui/GlassSurface';
@@ -109,6 +120,50 @@ interface MomentsMemoryEntry {
 
 const momentsMemoryStore = new Map<string, MomentsMemoryEntry>();
 
+export function clearMomentsMemoryForUser(uid: string | null | undefined): void {
+  if (!uid) return;
+  momentsMemoryStore.delete(uid);
+}
+
+registerColdStartUserHydrator('moments', async (uid: string) => {
+  if (momentsMemoryStore.has(uid)) return;
+  try {
+    const [rawPosts, rawRemote, rawLikes, rawCover] = await Promise.all([
+      AsyncStorage.getItem(`@sync_moments_v1_${uid}`).catch(() => null),
+      AsyncStorage.getItem(`@sync_moments_remote_v1_${uid}`).catch(() => null),
+      AsyncStorage.getItem(`@sync_moments_likes_v1_${uid}`).catch(() => null),
+      AsyncStorage.getItem(`@profile_cover_${uid}`).catch(() => null),
+    ]);
+    let localPosts: LocalMomentPost[] = [];
+    let remotePosts: MomentFeedPost[] = [];
+    let likes: Record<string, boolean> = {};
+    if (rawPosts) {
+      try {
+        const p = JSON.parse(rawPosts);
+        if (Array.isArray(p)) localPosts = p as LocalMomentPost[];
+      } catch {}
+    }
+    if (rawRemote) {
+      try {
+        const p = JSON.parse(rawRemote);
+        if (Array.isArray(p)) remotePosts = p as MomentFeedPost[];
+      } catch {}
+    }
+    if (rawLikes) {
+      try {
+        const p = JSON.parse(rawLikes);
+        if (p && typeof p === 'object') likes = p as Record<string, boolean>;
+      } catch {}
+    }
+    momentsMemoryStore.set(uid, {
+      localPosts,
+      remotePosts,
+      likes,
+      coverUri: rawCover || null,
+    });
+  } catch {}
+});
+
 function MomentPhoto({ uri, style }: { uri: string; style: import('react-native').StyleProp<import('expo-image').ImageStyle> }) {
   const { url } = useSignedMediaUrl(uri);
   if (!url) {
@@ -137,7 +192,17 @@ export default function MomentsScreen() {
   const font = useSharedTypography();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { width: winWidth } = useWindowDimensions();
   const { user, isConvexAuthenticated } = useAuth()!;
+  const friendMetaOverlays = useOutboxAllFriendMetaOverlay(user?.id);
+  const pendingDeletedMoments = useOutboxDeletedMomentIds(user?.id);
+  const [failedCoverUri, setFailedCoverUri] = useState<string | null>(null);
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      setFailedCoverUri(null);
+    });
+    return () => sub.remove();
+  }, []);
   const { settings } = useAppSettings();
   const { profile, updateLocalProfile } = useProfileCache(user);
 
@@ -228,16 +293,30 @@ export default function MomentsScreen() {
 
   const [coverState, setCoverState] = useState<{ owner: string; uri: string | null }>(() => ({
     owner: uid,
-    uri: initialMomentsMem?.coverUri ?? null,
+    uri: initialMomentsMem?.coverUri ?? getLocalProfileMediaSync(user?.id, 'cover'),
   }));
   const rawCoverUri =
     profileOverlay?.clearCover
       ? null
-      : profileOverlay?.coverLocalUri || (coverState.owner === uid ? coverState.uri : null) || profile?.cover_url || null;
-  const { uri: resolvedCoverUri } = useLocalAvatarUri(user?.id ?? null, rawCoverUri, 'cover');
+      : profileOverlay?.coverLocalUri ||
+        (coverState.owner === uid ? coverState.uri : getLocalProfileMediaSync(user?.id, 'cover')) ||
+        (profile !== null ? (profile.cover_url ?? null) : undefined);
+  const { uri: resolvedCoverUri, markBroken: markCoverBroken } = useLocalAvatarUri(
+    user?.id ?? null,
+    rawCoverUri,
+    'cover',
+    { allowFallbackWhenNull: false },
+  );
   const setCoverUri = useCallback(
-    (uri: string | null) => setCoverState({ owner: uid, uri }),
-    [uid],
+    (uri: string | null) => {
+      setLocalProfileMediaSync(user?.id, 'cover', uri);
+      setCoverState({ owner: uid, uri });
+      const prevMem = momentsMemoryStore.get(uid);
+      if (prevMem) {
+        momentsMemoryStore.set(uid, { ...prevMem, coverUri: uri });
+      }
+    },
+    [uid, user?.id],
   );
   const [coverSheetOpen, setCoverSheetOpen] = useState(false);
   const [coverPickerOpen, setCoverPickerOpen] = useState(false);
@@ -325,16 +404,27 @@ export default function MomentsScreen() {
   const currentUserId = user?.id ?? null;
   const liveRemotePosts = useMemo<MomentFeedPost[] | null>(() => {
     if (!remoteRows || !currentUserId) return null;
+    const cachedFriends = getCachedFriendsListSync(currentUserId) ?? [];
+    const friendRemarkMap = new Map<string, string>();
+    for (const f of cachedFriends) {
+      if (f.id && f.remark?.trim()) friendRemarkMap.set(f.id, f.remark.trim());
+    }
     return remoteRows.map((row) => {
       const isMe = row.authorId === currentUserId;
       const vis: MomentVisibility =
         row.visibility === 'self' || row.visibility === 'partner' || row.visibility === 'all'
           ? row.visibility
           : 'friends';
+      const overlayRemark = friendMetaOverlays[row.authorId]?.remark;
+      const resolvedAuthorName = isMe
+        ? selfDisplayName
+        : (overlayRemark !== undefined ? overlayRemark.trim() : friendRemarkMap.get(row.authorId)) ||
+          row.authorName ||
+          '好友';
       return {
         id: row.id,
         authorId: row.authorId,
-        authorName: isMe ? selfDisplayName : row.authorName || '好友',
+        authorName: resolvedAuthorName,
         authorAvatarUrl: isMe ? selfAvatarUrl : row.authorAvatar ?? null,
         isMe,
         content: row.content || '',
@@ -345,7 +435,7 @@ export default function MomentsScreen() {
         source: 'remote',
       };
     });
-  }, [remoteRows, currentUserId, selfDisplayName, selfAvatarUrl]);
+  }, [remoteRows, currentUserId, selfDisplayName, selfAvatarUrl, friendMetaOverlays]);
 
   useEffect(() => {
     if (!liveRemotePosts || !currentUserId) return;
@@ -367,7 +457,7 @@ export default function MomentsScreen() {
   }, [liveRemotePosts, cachedRemotePosts, selfDisplayName, selfAvatarUrl]);
 
   const feedPosts = useMemo<MomentFeedPost[]>(() => {
-    const pendingDeleted = getPendingDeletedMomentIds(user?.id);
+    const pendingDeleted = new Set<string>(pendingDeletedMoments);
     for (const id of deletedRemoteIds) pendingDeleted.add(id);
     const visibleRemote = remotePosts.filter((p) => !pendingDeleted.has(p.id));
     const remoteIds = new Set(visibleRemote.map((p) => p.id));
@@ -387,25 +477,35 @@ export default function MomentsScreen() {
         source: 'local',
       }));
     const merged = [
-      ...visibleRemote.map((rp) => ({
-        ...rp,
-        // 仅在离线队列尚有未确认点赞操作时叠加本地态；确认后完全尊重云端实时态，消除跨端点赞不同步
-        liked: rp.id in pendingLikeOverlay ? Boolean(pendingLikeOverlay[rp.id]) : rp.liked,
-      })),
+      ...visibleRemote.map((rp) => {
+        const overlayRemark = !rp.isMe ? friendMetaOverlays[rp.authorId]?.remark : undefined;
+        return {
+          ...rp,
+          ...(overlayRemark && overlayRemark.trim() ? { authorName: overlayRemark.trim() } : {}),
+          liked: rp.id in pendingLikeOverlay ? Boolean(pendingLikeOverlay[rp.id]) : rp.liked,
+        };
+      }),
       ...localMapped,
     ];
     return merged.sort((a, b) => b.createdAt - a.createdAt);
-  }, [remotePosts, localPosts, localOnlyLikes, pendingLikeOverlay, deletedRemoteIds, uid, user?.id, selfDisplayName, selfAvatarUrl]);
+  }, [remotePosts, localPosts, localOnlyLikes, pendingLikeOverlay, pendingDeletedMoments, deletedRemoteIds, uid, selfDisplayName, selfAvatarUrl, friendMetaOverlays]);
 
   const commitLocalPosts = useCallback(
     (updater: (prev: LocalMomentPost[]) => LocalMomentPost[]) => {
       setLocalPosts((prev) => {
         const next = updater(prev);
+        const prevMem = momentsMemoryStore.get(uid);
+        momentsMemoryStore.set(uid, {
+          localPosts: next,
+          remotePosts: prevMem?.remotePosts ?? [],
+          likes: prevMem?.likes ?? {},
+          coverUri: prevMem?.coverUri ?? null,
+        });
         AsyncStorage.setItem(storageKey, JSON.stringify(next)).catch(() => {});
         return next;
       });
     },
-    [storageKey, setLocalPosts],
+    [storageKey, setLocalPosts, uid],
   );
 
   const toggleLike = (post: MomentFeedPost) => {
@@ -419,6 +519,10 @@ export default function MomentsScreen() {
     } else {
       setLocalOnlyLikes((prev) => {
         const next = { ...prev, [post.id]: nextLiked };
+        const prevMem = momentsMemoryStore.get(uid);
+        if (prevMem) {
+          momentsMemoryStore.set(uid, { ...prevMem, likes: next });
+        }
         AsyncStorage.setItem(likesKey, JSON.stringify(next)).catch(() => {});
         return next;
       });
@@ -552,11 +656,31 @@ export default function MomentsScreen() {
   };
 
   const topBarY = Math.max(insets.top + 8, 20);
+  const contentWidth = Math.min(winWidth, 740);
+  const responsiveTileSize = Math.max(
+    72,
+    Math.min(112, Math.floor((contentWidth - 40 - 42 - 12 - 16) / 3)),
+  );
+  const photoTilePlaceholderBg = isDark ? '#25262B' : '#E5E5EA';
+  const showCoverImage = Boolean(
+    !profileOverlay?.clearCover && resolvedCoverUri && failedCoverUri !== resolvedCoverUri,
+  );
 
   return (
     <View style={[styles.root, { backgroundColor: pageBg }]}>
+      <StatusBar style={isDark ? 'light' : 'dark'} />
       {/* 最高层级悬浮 Liquid Glass 顶栏：动态滚动从玻璃背后穿过 */}
-      <View pointerEvents="box-none" style={[styles.floatingHeader, { top: topBarY }]}>
+      <View
+        pointerEvents="box-none"
+        style={[
+          styles.floatingHeader,
+          {
+            top: topBarY,
+            left: Math.max(16, insets.left + 12),
+            right: Math.max(16, insets.right + 12),
+          },
+        ]}
+      >
         <Pressable
           onPress={handleBack}
           accessibilityRole="button"
@@ -604,7 +728,7 @@ export default function MomentsScreen() {
           accessibilityLabel="更换朋友圈封面"
           style={styles.coverWrap}
         >
-          {!profileOverlay?.clearCover && resolvedCoverUri ? (
+          {showCoverImage && resolvedCoverUri ? (
             <Image
               source={{ uri: resolvedCoverUri }}
               contentFit="cover"
@@ -612,6 +736,10 @@ export default function MomentsScreen() {
               transition={0}
               recyclingKey={user?.id ? `moments-cover-${user.id}` : 'moments-cover'}
               style={StyleSheet.absoluteFill}
+              onError={() => {
+                markCoverBroken(resolvedCoverUri);
+                setFailedCoverUri(resolvedCoverUri);
+              }}
             />
           ) : (
             <LinearGradient
@@ -633,6 +761,7 @@ export default function MomentsScreen() {
           <View style={styles.identityRow}>
             <ChatAvatar
               seed={user?.id || selfDisplayName}
+              cacheEntityId={user?.id ?? null}
               name={selfDisplayName}
               avatarUrl={selfAvatarUrl}
               size={54}
@@ -668,7 +797,7 @@ export default function MomentsScreen() {
                 }}
                 style={({ pressed }) => [
                   styles.emptyCta,
-                  { backgroundColor: '#007AFF' },
+                  { backgroundColor: accent },
                   pressed && styles.pressed,
                 ]}
               >
@@ -703,6 +832,7 @@ export default function MomentsScreen() {
                     <Pressable disabled={post.isMe} onPress={openAuthor}>
                       <ChatAvatar
                         seed={post.authorId || post.authorName}
+                        cacheEntityId={post.authorId || null}
                         name={post.authorName}
                         avatarUrl={post.authorAvatarUrl}
                         size={42}
@@ -732,6 +862,11 @@ export default function MomentsScreen() {
                               uri={uri}
                               style={[
                                 styles.photoTile,
+                                {
+                                  width: responsiveTileSize,
+                                  height: responsiveTileSize,
+                                  backgroundColor: photoTilePlaceholderBg,
+                                },
                                 post.imageUris.length === 1 && styles.photoSingle,
                               ]}
                             />
@@ -881,7 +1016,13 @@ export default function MomentsScreen() {
               <View style={styles.draftPhotoGrid}>
                 {draftImages.map((uri, idx) => (
                   <View key={`${uri}_${idx}`} style={styles.draftPhotoWrap}>
-                    <Image source={{ uri }} contentFit="cover" style={StyleSheet.absoluteFill} />
+                    <Image
+                      source={{ uri }}
+                      contentFit="cover"
+                      cachePolicy="memory-disk"
+                      transition={0}
+                      style={StyleSheet.absoluteFill}
+                    />
                     <Pressable
                       onPress={() => setDraftImages((prev) => prev.filter((_, i) => i !== idx))}
                       style={styles.removePhotoBtn}

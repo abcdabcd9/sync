@@ -75,6 +75,7 @@ export const iconRegistry = {
   phone: { ios: 'sf:phone', android: 'call-outline' },
   videocam: { ios: 'sf:video', android: 'videocam-outline' },
   copy: { ios: 'sf:doc.on.doc', android: 'copy-outline' },
+  forward: { ios: 'sf:arrowshape.turn.up.right', android: 'arrow-redo-outline' },
   star: { ios: 'sf:star.fill', android: 'star' },
   starOutline: { ios: 'sf:star', android: 'star-outline' },
   revoke: { ios: 'sf:arrow.uturn.backward', android: 'arrow-undo-outline' },

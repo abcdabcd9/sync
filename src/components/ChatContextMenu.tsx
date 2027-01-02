@@ -25,6 +25,7 @@ import { chatColors } from './chat/chatDesign';
 import {
   buildPartialQuoteSelection,
   isPlainTextBubble,
+  parseLocationMessage,
   parseNudgeMessage,
   splitGraphemes,
   type PartialQuoteSelection,
@@ -49,13 +50,18 @@ interface ChatContextMenuProps {
   temporarilyHidden?: boolean;
   /** 底部输入栏占位高度，用于智能判断功能栏放气泡上方还是下方 */
   bottomInset?: number;
+  /** 聊天消息列表实际可视区顶部 Y（相对容器/窗口，随设备屏幕与刘海自动计算） */
+  viewportTop?: number;
+  /** 聊天消息列表实际可视区底部 Y（相对容器/窗口，随设备屏幕与输入栏高度自动计算） */
+  viewportBottom?: number;
   onClose: () => void;
   onCopy: (text: string | null | undefined) => void;
   onSave: (url: string | null | undefined, msg?: ChatActionMessage | null) => void;
   onQuote?: (msg: ChatActionMessage, selection?: PartialQuoteSelection) => void;
+  onForward?: (msg: ChatActionMessage, selectedText?: string) => void;
   onTranscribeVoice?: (msg: ChatActionMessage) => void;
   isVoiceTranscriptVisible?: boolean;
-  onFavorite: () => void;
+  onFavorite: (selectedText?: string) => void;
   onDelete: (id: string) => void;
   onRecall: (id: string) => void;
 }
@@ -270,6 +276,19 @@ function buildMeasuredLines(
     });
   }
 
+  // 兜底：若底层引擎剥离了末尾空白或截断了尾字，将最后一行延展至全部字素末尾，确保末尾字素可拖动选中
+  if (result.length > 0 && cursor < chars.length) {
+    const last = result[result.length - 1]!;
+    const extraLen = chars.length - last.endIdx;
+    if (extraLen > 0) {
+      const endX = last.xOffsets[last.xOffsets.length - 1] ?? (last.x + last.width);
+      for (let k = 0; k < extraLen; k += 1) {
+        last.xOffsets.push(endX);
+      }
+      last.endIdx = chars.length;
+    }
+  }
+
   return result;
 }
 
@@ -359,17 +378,20 @@ export default function ChatContextMenu({
   actionMessage,
   temporarilyHidden = false,
   bottomInset = 78,
+  viewportTop,
+  viewportBottom,
   onClose,
   onCopy,
   onSave,
   onQuote,
+  onForward,
   onTranscribeVoice,
   isVoiceTranscriptVisible = false,
   onFavorite,
   onDelete,
   onRecall,
 }: ChatContextMenuProps) {
-  const { isDark } = useAppTheme();
+  const { isDark, fontScale = 1 } = useAppTheme();
   const palette = isDark ? chatColors.dark : chatColors.light;
   const font = useSharedTypography();
   const insets = useSafeAreaInsets();
@@ -607,20 +629,33 @@ export default function ChatContextMenu({
   const openedAt = target.openedAt ?? 0;
   const isAudioMsg = target.type === 'audio' || target.subtype === 'SYNC_AUDIO';
   const isSaveable = target.type === 'image' || target.type === 'video';
-  const isCopyable = isInlineTextSelectable;
+  const locationData = (target.type || 'text') === 'text' ? parseLocationMessage(target.text || '') : null;
+  const isCopyable = isInlineTextSelectable || Boolean(locationData);
   const isNudgeMsg =
     (target.type || 'text') === 'text' &&
     !target.subtype &&
     Boolean(parseNudgeMessage(target.text || '', true));
-  const isQuotable =
-    Boolean(onQuote) &&
-    !isNudgeMsg &&
-    target.type !== 'action' &&
-    target.type !== 'system' &&
-    target.subtype !== 'SYNC_SYSTEM' &&
-    target.subtype !== 'SYNC_PARTNER_ACCEPTED' &&
-    target.subtype !== 'SYNC_PARTNER_REJECTED' &&
-    target.subtype !== 'SYNC_PARTNER_UNBOUND';
+  const isSystemOrMetaMsg =
+    isNudgeMsg ||
+    target.type === 'action' ||
+    target.type === 'system' ||
+    target.subtype === 'SYNC_SYSTEM' ||
+    target.subtype === 'SYNC_PARTNER_ACCEPTED' ||
+    target.subtype === 'SYNC_PARTNER_REJECTED' ||
+    target.subtype === 'SYNC_PARTNER_CANCELLED' ||
+    target.subtype === 'SYNC_PARTNER_UNBOUND';
+  const isQuotable = Boolean(onQuote) && !isSystemOrMetaMsg;
+  const isFavoritable = !isSystemOrMetaMsg;
+  const isForwardable =
+    Boolean(onForward) &&
+    !isSystemOrMetaMsg &&
+    target.status !== 'failed' &&
+    target.status !== 'error' &&
+    target.status !== 'sending' &&
+    (isInlineTextSelectable ||
+      target.type === 'image' ||
+      target.type === 'video' ||
+      Boolean(locationData));
   const isTranscribable = Boolean(onTranscribeVoice) && isAudioMsg;
   const isRecallable =
     target.isMe &&
@@ -635,6 +670,9 @@ export default function ChatContextMenu({
   const selEnd = Math.min(chars.length, Math.max(selection.start, selection.end));
 
   const resolveSelectedText = (): string | undefined => {
+    if (locationData && !isInlineTextSelectable) {
+      return `${locationData.label} (${locationData.lat}, ${locationData.lng})`;
+    }
     if (!isInlineTextSelectable) return target.text ?? undefined;
     const s = Math.max(0, Math.min(selectionRef.current.start, selectionRef.current.end, chars.length));
     const e = Math.min(chars.length, Math.max(selectionRef.current.start, selectionRef.current.end));
@@ -651,7 +689,7 @@ export default function ChatContextMenu({
   };
 
   const actions: {
-    key: 'copy' | 'save' | 'transcribe' | 'quote' | 'favorite' | 'recall' | 'delete';
+    key: 'copy' | 'save' | 'transcribe' | 'quote' | 'forward' | 'favorite' | 'recall' | 'delete';
     label: string;
     icon: SemanticIconName;
     danger?: boolean;
@@ -672,14 +710,19 @@ export default function ChatContextMenu({
   if (isQuotable) {
     actions.push({ key: 'quote', label: '引用', icon: 'chatBubbles' });
   }
-  actions.push({ key: 'favorite', label: '收藏', icon: 'star' });
+  if (isForwardable) {
+    actions.push({ key: 'forward', label: '转发', icon: 'forward' });
+  }
+  if (isFavoritable) {
+    actions.push({ key: 'favorite', label: '收藏', icon: 'star' });
+  }
   if (isRecallable) {
     actions.push({ key: 'recall', label: '撤回', icon: 'revoke' });
   }
   actions.push({ key: 'delete', label: '删除', icon: 'trash', danger: true });
 
   const handleActionPress = (
-    key: 'copy' | 'save' | 'transcribe' | 'quote' | 'favorite' | 'recall' | 'delete',
+    key: 'copy' | 'save' | 'transcribe' | 'quote' | 'forward' | 'favorite' | 'recall' | 'delete',
   ) => {
     if (key === 'copy') {
       const text = resolveSelectedText();
@@ -695,8 +738,13 @@ export default function ChatContextMenu({
       const snap = target;
       const quoteSel = resolveQuoteSelection();
       handleCloseImmediate(() => onQuote?.(snap, quoteSel));
+    } else if (key === 'forward') {
+      const snap = target;
+      const selected = isInlineTextSelectable ? resolveSelectedText() : undefined;
+      handleCloseImmediate(() => onForward?.(snap, selected));
     } else if (key === 'favorite') {
-      onFavorite();
+      const selected = isInlineTextSelectable ? resolveSelectedText() : undefined;
+      onFavorite(selected);
       handleCloseImmediate();
     } else if (key === 'recall') {
       const id = target.id;
@@ -708,13 +756,17 @@ export default function ChatContextMenu({
   };
 
   const itemCount = actions.length;
-  const maxCardWidth = Math.max(220, viewWidth - 32);
-  const cellWidth = Math.min(60, Math.floor((maxCardWidth - 16) / Math.max(1, itemCount)));
+  const maxCardWidth = Math.max(220, viewWidth - 24);
+  const cellWidth = Math.min(58, Math.floor((maxCardWidth - 16) / Math.max(1, itemCount)));
   const menuWidth = itemCount * cellWidth + 16;
   const menuHeight = 64;
 
-  const topSafeLimit = insets.top + 56;
-  const bottomSafeLimit = viewHeight - Math.max(bottomInset, insets.bottom + 72) - 8;
+  const topSafeLimit =
+    typeof viewportTop === 'number' && viewportTop > 0 ? viewportTop : insets.top + 56;
+  const bottomSafeLimit =
+    typeof viewportBottom === 'number' && viewportBottom > topSafeLimit + 80
+      ? viewportBottom - 8
+      : viewHeight - Math.max(bottomInset, insets.bottom + 72) - 8;
   const aboveGap = 12;
   const belowGap = isInlineTextSelectable ? 30 : 12;
   const spaceAbove = pageY - topSafeLimit;
@@ -792,9 +844,9 @@ export default function ChatContextMenu({
       ? { borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.16)' }
       : undefined;
 
-  // 将原位选词气泡与浮标裁剪在顶栏与输入栏之间，避免超长消息盖住返回钮或输入框
+  // 将原位选词气泡与浮标裁剪在顶栏与输入栏之间，底部额外预留 28px 给水滴浮标避免贴边被裁切
   const clipTop = Math.max(0, topSafeLimit - 4);
-  const clipBottom = Math.max(0, Math.max(bottomInset, insets.bottom + 64) - 18);
+  const clipBottom = Math.max(0, viewHeight - bottomSafeLimit - 28);
 
   return (
     <View style={styles.overlayRoot} pointerEvents="box-none" onLayout={handleOverlayLayout}>
@@ -803,16 +855,16 @@ export default function ChatContextMenu({
           pointerEvents="box-none"
           style={[styles.selectionClipStage, { top: clipTop, bottom: clipBottom }]}
         >
-          {/* 原位高亮文本气泡 */}
-          <View
-            pointerEvents="none"
+          {/* 原位高亮文本气泡：Pressable 吸收气泡内部轻触避免误关闭，width 向上取整 +0.5 消除亚像素换行错位 */}
+          <Pressable
+            onPress={() => {}}
             style={[
               styles.inlineBubbleShell,
               darkSurfaceBorder,
               {
                 left: pageX,
                 top: pageY - clipTop,
-                width,
+                width: Math.ceil(width) + 0.5,
                 minHeight: height,
                 backgroundColor: bubbleBg,
               },
@@ -820,13 +872,17 @@ export default function ChatContextMenu({
           >
             <Text
               onTextLayout={handleTextLayout}
-              style={[styles.inlineBubbleText, { color: bubbleTextColor }]}
+              style={[
+                styles.inlineBubbleText,
+                fontScale !== 1 && { fontSize: Math.round(16 * fontScale), lineHeight: Math.round(LINE_HEIGHT * fontScale) },
+                { color: bubbleTextColor },
+              ]}
             >
               {beforeText}
               <Text style={{ backgroundColor: bubbleSelectionBg }}>{selectedText}</Text>
               {afterText}
             </Text>
-          </View>
+          </Pressable>
 
           {/* 左浮标：热区严格向光标左侧展开（width 36），与右浮标 0 重叠 */}
           {startCaret ? (
@@ -976,7 +1032,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.12,
     shadowRadius: 12,
-    elevation: 4,
+    elevation: Platform.OS === 'android' ? 2 : 4,
   },
   inlineBubbleText: {
     fontSize: 16,
@@ -1022,7 +1078,7 @@ const styles = StyleSheet.create({
     shadowRadius: 4,
     elevation: 4,
   },
-  anchor: { position: 'absolute', zIndex: 100, elevation: 14 },
+  anchor: { position: 'absolute', zIndex: 100, elevation: Platform.OS === 'android' ? 0 : 14 },
   card: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1033,7 +1089,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 10 },
     shadowOpacity: 0.18,
     shadowRadius: 20,
-    elevation: 14,
+    elevation: Platform.OS === 'android' ? 0 : 14,
   },
   actionCell: {
     height: 52,

@@ -12,98 +12,63 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useAudioRecorderState } from 'expo-audio';
-import { File } from 'expo-file-system';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { useAppTheme } from '../context/ThemeContext';
 import { haptic } from '../constants/haptics';
-import { api } from '../../convex/_generated/api';
-import { convexClient } from '../services/convex';
-import { uploadLocalUriToConvex } from '../services/convexMedia';
+import { transcribeAudioFile } from '../services/voiceTranscribe';
 import GlassSurface from './ui/GlassSurface';
 import SemanticIcon from './ui/SemanticIcon';
 import SpringGlassPressable from './ui/SpringGlassPressable';
 import { chatColors } from './chat/chatDesign';
 import { buildContextFadeSegments } from './chat/chatMessageHelpers';
 
-// 🔒 语音转写由受鉴权的 Convex Action 代理 Groq Whisper：
-//    客户端不持有任何 API Key，服务端负责鉴权与每日配额控制。
-/** 从本地 URI 推断 MIME 类型 */
-const inferAudioMime = (uri: string) => {
-  const clean = String(uri || '').split('?')[0]!.split('#')[0]!;
-  const ext = clean.includes('.') ? clean.split('.').pop()!.toLowerCase() : 'm4a';
-  if (ext === 'aac') return 'audio/aac';
-  if (ext === 'wav') return 'audio/wav';
-  if (ext === 'mp3') return 'audio/mpeg';
-  return 'audio/mp4';
-};
-
-/** 服务端稳定错误码 → 用户可读文案 */
-const TRANSCRIBE_ERROR_TEXT: Partial<Record<string, string>> = {
-  UNAUTHORIZED: '登录状态已失效，请重新登录后再试。',
-  SERVER_CONFIG: '语音识别服务暂未配置密钥，请联系管理员。',
-  NOT_CONFIGURED: '语音识别服务暂未配置，请联系管理员。',
-  INVALID_INPUT: '录音内容不合法，请重新录制。',
-  PAYLOAD_TOO_LARGE: '录音文件过大，请缩短录音时长。',
-  UNSUPPORTED_FORMAT: '不支持的音频格式，请重新录制。',
-  QUOTA_EXCEEDED: '今日识别次数已达上限，请明天再试。',
-  QUOTA_UNAVAILABLE: '识别服务暂时不可用，请稍后再试。',
-  TIMEOUT: '识别超时，请重试。',
-  UPSTREAM_TIMEOUT: '识别超时，请重试。',
-  UPSTREAM_ERROR: '识别失败，请重试。',
-  INTERNAL_ERROR: '服务内部错误，请稍后再试。',
-};
-
 type TranscribeOutcome =
   | { ok: true; text: string }
   | { ok: false; message: string };
 
 const transcribeAudioToText = async (audioUri: string): Promise<TranscribeOutcome> => {
-  try {
-    if (!audioUri) return { ok: false, message: '未获取到录音文件' };
-    if (!convexClient) return { ok: false, message: '转写服务未连接' };
-    if (!convexClient.connectionState().isWebSocketConnected) {
-      return { ok: false, message: '当前离线，无法转文字，录音仍保留' };
-    }
-
-    let safeUri = String(audioUri).trim();
-    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(safeUri)) {
-      safeUri = 'file://' + safeUri;
-    }
-
-    const audioFile = new File(safeUri);
-    if (!audioFile.exists) {
-      return { ok: false, message: '录音文件不存在' };
-    }
-
-    const uploaded = await uploadLocalUriToConvex(safeUri, 'chat', inferAudioMime(safeUri));
-    let timeoutId: ReturnType<typeof setTimeout> | null = null;
-    const data = await Promise.race([
-      convexClient.action(api.transcribe.transcribeAudio, {
-        storageId: uploaded.storageId,
-        language: 'zh',
-      }),
-      new Promise<never>((_, reject) => {
-        timeoutId = setTimeout(() => reject({ data: { code: 'UPSTREAM_TIMEOUT' } }), 28_000);
-      }),
-    ]).finally(() => {
-      if (timeoutId) clearTimeout(timeoutId);
-    });
-
-    const text = data && typeof data.text === 'string' ? data.text.trim() : '';
-    if (!text) {
-      return { ok: false, message: '未识别出文字，录音仍保留' };
-    }
-    return { ok: true, text };
-  } catch (error) {
-    const code = (error as { data?: { code?: string } } | null)?.data?.code ?? '';
-    console.warn('语音识别异常:', code || (error as { message?: unknown } | null)?.message || error);
-    return { ok: false, message: TRANSCRIBE_ERROR_TEXT[code] || '识别失败，录音仍保留' };
-  }
+  if (!audioUri) return { ok: false, message: '未获取到录音文件' };
+  const res = await transcribeAudioFile(audioUri);
+  if (res.ok) return res;
+  return {
+    ok: false,
+    message: res.message.includes('录音仍保留') ? res.message : `${res.message}，录音仍保留`,
+  };
 };
 
 const PANEL_HEIGHT = 268;
 const DRAFT_STORAGE_PREFIX = '@sync_chat_draft_v1_';
+const MAX_MEMORY_DRAFTS = 50;
 const memoryDraftCache = new Map<string, string>();
+
+function setMemoryDraft(key: string, value: string): void {
+  if (!value) {
+    memoryDraftCache.delete(key);
+    return;
+  }
+  if (memoryDraftCache.has(key)) memoryDraftCache.delete(key);
+  memoryDraftCache.set(key, value);
+  while (memoryDraftCache.size > MAX_MEMORY_DRAFTS) {
+    const oldest = memoryDraftCache.keys().next().value;
+    if (oldest === undefined) break;
+    memoryDraftCache.delete(oldest);
+  }
+}
+
+export function clearChatDraft(userId: string | null | undefined, targetId: string | null | undefined): void {
+  if (!userId || !targetId) return;
+  const key = `${DRAFT_STORAGE_PREFIX}${userId}_${targetId}`;
+  memoryDraftCache.delete(key);
+  void AsyncStorage.removeItem(key).catch(() => {});
+}
+
+export function clearAllChatDraftsForUser(userId: string | null | undefined): void {
+  if (!userId) return;
+  const prefix = `${DRAFT_STORAGE_PREFIX}${userId}_`;
+  for (const k of [...memoryDraftCache.keys()]) {
+    if (k.startsWith(prefix)) memoryDraftCache.delete(k);
+  }
+}
 
 function buildDraftStorageKey(sessionKey: string | undefined): string | null {
   if (!sessionKey) return null;
@@ -333,10 +298,11 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   );
   const pendingDraftFlushRef = useRef<{ key: string; text: string } | null>(null);
 
+  const lastEnterSendAtRef = useRef(0);
   const flushDraftNow = useCallback((key: string, text: string) => {
     if (!key) return;
     if (text.length > 0) {
-      memoryDraftCache.set(key, text);
+      setMemoryDraft(key, text);
       void AsyncStorage.setItem(key, text).catch(() => {});
     } else {
       memoryDraftCache.delete(key);
@@ -378,7 +344,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
         if (cancelled || draftKeyRef.current !== draftKey) return;
         hydratedDraftKeyRef.current = draftKey;
         if (saved && saved.length > 0) {
-          memoryDraftCache.set(draftKey, saved);
+          setMemoryDraft(draftKey, saved);
           setInputText((cur) => (cur.length > 0 ? cur : saved));
         }
       })
@@ -398,7 +364,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     if (hydratedDraftKeyRef.current !== draftKey && inputText.length === 0) return;
     hydratedDraftKeyRef.current = draftKey;
     if (inputText.length > 0) {
-      memoryDraftCache.set(draftKey, inputText);
+      setMemoryDraft(draftKey, inputText);
     } else {
       memoryDraftCache.delete(draftKey);
     }
@@ -884,9 +850,10 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   const handleVoiceRelease = () => {
     clearTimers();
     const finalStage = voiceStageRef.current;
+    const elapsedMs = recordStartedAtRef.current > 0 ? Date.now() - recordStartedAtRef.current : 0;
     const durationSec = Math.max(
       1,
-      Math.min(MAX_RECORD_SEC, Math.round((Date.now() - recordStartedAtRef.current) / 1000)),
+      Math.min(MAX_RECORD_SEC, Math.round(elapsedMs / 1000)),
     );
     recordStartedAtRef.current = 0;
 
@@ -895,6 +862,13 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
       setStage('idle');
       callbacksRef.current.onCancelRecord();
     } else if (finalStage === 'toText') {
+      // 上滑转文字同样校验最短录音时长（< 0.6s 误触不上传消耗转写配额）
+      if (elapsedMs < 600) {
+        bumpTranscribeGen();
+        setStage('idle');
+        callbacksRef.current.onCancelRecord();
+        return;
+      }
       haptic.success();
       const gen = bumpTranscribeGen();
       setStage('transcribing');
@@ -1363,12 +1337,31 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                   value={inputText}
                   onChangeText={setInputText}
                   multiline
-                  maxLength={500}
+                  maxLength={4000}
                   returnKeyType={enterToSend ? 'send' : 'default'}
                   submitBehavior={enterToSend ? 'submit' : 'newline'}
                   enablesReturnKeyAutomatically={enterToSend}
                   onSubmitEditing={
-                    enterToSend ? (e) => handleSend(e.nativeEvent.text) : undefined
+                    enterToSend
+                      ? (e) => {
+                          const now = Date.now();
+                          if (now - lastEnterSendAtRef.current < 80) return;
+                          lastEnterSendAtRef.current = now;
+                          handleSend(e.nativeEvent.text);
+                        }
+                      : undefined
+                  }
+                  onKeyPress={
+                    enterToSend && Platform.OS === 'android'
+                      ? (e) => {
+                          if (e.nativeEvent.key === 'Enter') {
+                            const now = Date.now();
+                            if (now - lastEnterSendAtRef.current < 80) return;
+                            lastEnterSendAtRef.current = now;
+                            handleSend();
+                          }
+                        }
+                      : undefined
                   }
                   onFocus={() => {
                     if (activePanelRef.current !== 'none') {
