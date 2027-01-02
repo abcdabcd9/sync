@@ -4,16 +4,24 @@ import { useAppTheme } from '../../context/ThemeContext';
 import type { MealsStatus } from '../../types/health';
 import AppleCard from '../ui/AppleCard';
 import AppleButton from '../ui/AppleButton';
+import ChatAvatar from '../chat/ChatAvatar';
 
 // 搭子状态卡：未绑定 → 引导邀请；已绑定 → 显示对方今日进度
 // 数据契约来自 useHealthData：partnerId（string|null）、partnerData（{ waterAmount, mealsStatus }）
 interface PartnerStatusCardProps {
   partnerId: string | null;
+  partnerName?: string | null;
+  partnerAvatarUrl?: string | null;
   partnerData?: { waterAmount: number; mealsStatus: MealsStatus } | null;
 }
 
-export default function PartnerStatusCard({ partnerId, partnerData }: PartnerStatusCardProps) {
-  const { colors } = useAppTheme();
+export default function PartnerStatusCard({
+  partnerId,
+  partnerName,
+  partnerAvatarUrl,
+  partnerData,
+}: PartnerStatusCardProps) {
+  const { colors, isDark } = useAppTheme();
 
   if (!partnerId) {
     return (
@@ -44,12 +52,17 @@ export default function PartnerStatusCard({ partnerId, partnerData }: PartnerSta
   return (
     <AppleCard style={styles.card}>
       <View style={styles.row}>
-        <View style={[styles.avatar, { backgroundColor: colors.primary }]}>
-          <Text style={styles.avatarText}>搭</Text>
-        </View>
+        <ChatAvatar
+          seed={partnerId}
+          name={partnerName || '搭'}
+          avatarUrl={partnerAvatarUrl ?? null}
+          size={44}
+          radius={22}
+          dark={isDark}
+        />
         <View style={styles.info}>
           <Text style={[styles.name, { color: colors.textPrimary }]}>
-            健康搭子
+            {partnerName || '健康搭子'}
           </Text>
           <Text style={[styles.status, { color: colors.textSecondary }]}>
             水 {water} ml · 饭 {mealsDone}/{mealsTotal}

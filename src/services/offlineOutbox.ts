@@ -9,11 +9,13 @@
  * 4. 当 Convex WebSocket 重连、App 切回前台或指数退避定时器触发时，自动按 FIFO 顺序静默上云。
  */
 import { useEffect, useState } from 'react';
+import { DeviceEventEmitter } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
 import { convexClient } from './convex';
 import { uploadLocalUriToConvex, uploadLocalUriToR2OrConvex } from './convexMedia';
+import { bindAvatarRemoteFingerprint } from './avatarDiskCache';
 
 const OUTBOX_KEY_PREFIX = '@sync_offline_outbox_v1_';
 
@@ -52,6 +54,18 @@ export type ComplaintPayload = {
   targetUserId?: string;
   reason: string;
   detail?: string;
+};
+
+export type ChatMirrorPayload = {
+  peerId: string;
+  clientMsgId: string;
+  type: 'text' | 'image' | 'video' | 'audio' | 'location' | 'cinema_invite';
+  text?: string;
+  mediaUrl?: string;
+  thumbnailUrl?: string;
+  duration?: number;
+  subtype?: string;
+  replyToJson?: string;
 };
 
 export type OutboxOp =
@@ -145,8 +159,8 @@ export type OutboxOp =
     }
   | {
       id: string;
-      kind: 'chat.recallMessage';
-      payload: { peerId: string; clientMsgId: string };
+      kind: 'chat.mirrorSentMessage';
+      payload: ChatMirrorPayload;
       createdAt: number;
       attempts: number;
     }
@@ -194,7 +208,7 @@ export type NewOutboxOp =
     }
   | { kind: 'social.deletePrivateNote'; payload: { noteId: string } }
   | { kind: 'chat.markRead'; payload: { peerId: string } }
-  | { kind: 'chat.recallMessage'; payload: { peerId: string; clientMsgId: string } }
+  | { kind: 'chat.mirrorSentMessage'; payload: ChatMirrorPayload }
   | { kind: 'chat.deleteMessage'; payload: { peerId: string; clientMsgId: string } }
   | { kind: 'chat.clearConversation'; payload: { peerId: string } };
 
@@ -204,16 +218,39 @@ interface OwnerState {
   ops: OutboxOp[];
   flushing: boolean;
   retryTimer: ReturnType<typeof setTimeout> | null;
+  persistChain: Promise<void>;
   cancelledMomentIds: Set<string>;
   cancelledNoteIds: Set<string>;
 }
 
 let activeOwnerId: string | null = null;
 let ownerEpoch = 0;
+let reconnectResetBound = false;
 const ownerStates = new Map<string, OwnerState>();
 const listeners = new Set<() => void>();
 const momentSyncedCallbacks = new Set<(localId: string, cloudId: string) => void>();
 const noteSyncedCallbacks = new Set<(localId: string, cloudId: string) => void>();
+
+function ensureReconnectResetListener(): void {
+  if (reconnectResetBound) return;
+  reconnectResetBound = true;
+  DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+    const uid = activeOwnerId;
+    if (!uid) return;
+    const st = ownerStates.get(uid);
+    if (!st) return;
+    let changed = false;
+    for (const op of st.ops) {
+      if (op.attempts > 0) {
+        op.attempts = 0;
+        changed = true;
+      }
+    }
+    if (changed) {
+      void persistOps(uid);
+    }
+  });
+}
 
 function notifyListeners(): void {
   for (const fn of listeners) {
@@ -228,6 +265,7 @@ function getStorageKey(userId: string): string {
 }
 
 function getOrCreateState(userId: string): OwnerState {
+  ensureReconnectResetListener();
   let st = ownerStates.get(userId);
   if (!st) {
     st = {
@@ -236,6 +274,7 @@ function getOrCreateState(userId: string): OwnerState {
       ops: [],
       flushing: false,
       retryTimer: null,
+      persistChain: Promise.resolve(),
       cancelledMomentIds: new Set<string>(),
       cancelledNoteIds: new Set<string>(),
     };
@@ -244,14 +283,31 @@ function getOrCreateState(userId: string): OwnerState {
   return st;
 }
 
-async function persistOps(userId: string, ops: OutboxOp[]): Promise<void> {
-  try {
-    if (ops.length === 0) {
-      await AsyncStorage.removeItem(getStorageKey(userId));
-    } else {
-      await AsyncStorage.setItem(getStorageKey(userId), JSON.stringify(ops));
-    }
-  } catch {}
+/** 按账号串行持久化，永远落盘当前最新的 `st.ops` 快照，杜绝并发写覆盖 */
+function persistOps(userId: string): Promise<void> {
+  const st = ownerStates.get(userId);
+  if (!st) return Promise.resolve();
+  st.persistChain = st.persistChain
+    .catch(() => {})
+    .then(async () => {
+      const current = ownerStates.get(userId);
+      if (!current) return;
+      const snapshot = current.ops;
+      try {
+        if (snapshot.length === 0) {
+          await AsyncStorage.removeItem(getStorageKey(userId));
+        } else {
+          await AsyncStorage.setItem(getStorageKey(userId), JSON.stringify(snapshot));
+        }
+      } catch {}
+    });
+  return st.persistChain;
+}
+
+/** 供冷启动 Splash 退出前预热指定账号的离线队列与所有乐观覆盖层 */
+export async function preloadOutboxForUser(userId: string | null | undefined): Promise<void> {
+  if (!userId) return;
+  await hydrateOwner(userId);
 }
 
 async function hydrateOwner(userId: string): Promise<OwnerState> {
@@ -262,6 +318,7 @@ async function hydrateOwner(userId: string): Promise<OwnerState> {
     return st;
   }
   st.loadingPromise = (async () => {
+    let needsDiskRewrite = false;
     try {
       const raw = await AsyncStorage.getItem(getStorageKey(userId));
       if (raw) {
@@ -270,6 +327,8 @@ async function hydrateOwner(userId: string): Promise<OwnerState> {
           const diskOps = parsed.filter((x): x is OutboxOp => {
             if (!x || typeof x !== 'object' || typeof (x as OutboxOp).kind !== 'string') return false;
             const op = x as OutboxOp;
+            // 过滤已废弃的 chat.recallMessage 遗留项
+            if ((op as { kind: string }).kind === 'chat.recallMessage') return false;
             if (op.kind === 'social.createMoment' && st.cancelledMomentIds.has(op.payload.localId)) {
               return false;
             }
@@ -282,6 +341,9 @@ async function hydrateOwner(userId: string): Promise<OwnerState> {
             }
             return true;
           });
+          if (diskOps.length !== parsed.length || st.ops.length > 0) {
+            needsDiskRewrite = true;
+          }
           // 保留水合完成前已经入队的新操作，排在磁盘旧操作之后
           const merged = [...diskOps];
           for (const op of st.ops) {
@@ -293,6 +355,9 @@ async function hydrateOwner(userId: string): Promise<OwnerState> {
     } catch {}
     st.loaded = true;
     st.loadingPromise = null;
+    if (needsDiskRewrite) {
+      await persistOps(userId);
+    }
     notifyListeners();
   })();
   await st.loadingPromise;
@@ -383,8 +448,60 @@ function mergeIntoQueue(queue: OutboxOp[], incoming: OutboxOp): void {
       queue[idx] = incoming;
       return;
     }
+  } else if (incoming.kind === 'chat.mirrorSentMessage') {
+    const idx = queue.findIndex(
+      (o) =>
+        o.kind === 'chat.mirrorSentMessage' &&
+        o.payload.clientMsgId === incoming.payload.clientMsgId,
+    );
+    if (idx >= 0) {
+      queue[idx] = incoming;
+      return;
+    }
+  } else if (incoming.kind === 'chat.clearConversation') {
+    for (let i = queue.length - 1; i >= 0; i -= 1) {
+      const o = queue[i];
+      if (
+        (o?.kind === 'chat.clearConversation' ||
+          o?.kind === 'chat.deleteMessage' ||
+          o?.kind === 'chat.markRead') &&
+        o.payload.peerId === incoming.payload.peerId
+      ) {
+        queue.splice(i, 1);
+      }
+    }
   }
   queue.push(incoming);
+}
+
+/** 实体分组键：同一实体内保持严格 FIFO 保序，不同独立实体允许跳过瞬态队头阻塞 */
+function getOpEntityKey(op: OutboxOp): string {
+  switch (op.kind) {
+    case 'profile.update':
+      return 'profile';
+    case 'friend.updateMeta':
+      return `friend:${op.payload.friendId}`;
+    case 'health.patchPlanPrefs':
+      return 'health:prefs';
+    case 'health.setPartnerAuthorization':
+      return `health:auth:${op.payload.granteeId}`;
+    case 'social.submitComplaint':
+      return `complaint:${op.id}`;
+    case 'social.createMoment':
+      return `moment:create:${op.payload.localId}`;
+    case 'social.deleteMoment':
+    case 'social.setMomentLike':
+      return `moment:${op.payload.momentId}`;
+    case 'social.upsertPrivateNote':
+      return `note:${op.payload.noteId || op.payload.localId}`;
+    case 'social.deletePrivateNote':
+      return `note:${op.payload.noteId}`;
+    case 'chat.markRead':
+    case 'chat.mirrorSentMessage':
+    case 'chat.deleteMessage':
+    case 'chat.clearConversation':
+      return `chat:${op.payload.peerId}`;
+  }
 }
 
 function isTerminalServerError(err: unknown): boolean {
@@ -467,16 +584,23 @@ async function executeOp(op: OutboxOp, userId: string, startEpoch: number): Prom
   };
   switch (op.kind) {
     case 'profile.update': {
-      const p = op.payload;
+      // 浅拷贝 payload，避免在途期间被并发编辑合并修改导致状态不一致
+      const p: ProfileUpdatePayload = { ...op.payload };
       let avatarStorageId: Id<'_storage'> | undefined;
+      let avatarRemoteUrl: string | undefined;
       let coverStorageId: Id<'_storage'> | undefined;
+      let coverRemoteUrl: string | undefined;
+      let strippedLocalMedia = false;
       if (p.avatarLocalUri) {
         try {
           const up = await uploadLocalUriToConvex(p.avatarLocalUri, 'avatar', 'image/jpeg');
           avatarStorageId = up.storageId;
+          avatarRemoteUrl = up.url || undefined;
         } catch (err) {
           if (isTerminalLocalMediaError(err)) {
             delete p.avatarLocalUri;
+            delete op.payload.avatarLocalUri;
+            strippedLocalMedia = true;
           } else {
             throw err;
           }
@@ -486,13 +610,19 @@ async function executeOp(op: OutboxOp, userId: string, startEpoch: number): Prom
         try {
           const up = await uploadLocalUriToConvex(p.coverLocalUri, 'cover', 'image/jpeg');
           coverStorageId = up.storageId;
+          coverRemoteUrl = up.url || undefined;
         } catch (err) {
           if (isTerminalLocalMediaError(err)) {
             delete p.coverLocalUri;
+            delete op.payload.coverLocalUri;
+            strippedLocalMedia = true;
           } else {
             throw err;
           }
         }
+      }
+      if (strippedLocalMedia) {
+        void persistOps(userId);
       }
       const hasMutationFields =
         p.nickname !== undefined ||
@@ -517,6 +647,33 @@ async function executeOp(op: OutboxOp, userId: string, startEpoch: number): Prom
         8000,
         'OUTBOX_PROFILE',
       );
+      // 同步回写远端指纹到 avatarDiskCache：云端 liveMe 推回时指纹一致零下载、零闪烁
+      if (avatarRemoteUrl) {
+        bindAvatarRemoteFingerprint(userId, 'avatar', avatarRemoteUrl);
+      }
+      if (coverRemoteUrl) {
+        bindAvatarRemoteFingerprint(userId, 'cover', coverRemoteUrl);
+      }
+      // 若执行期间有并发的新 profile.update 合并进队，剥离本次已成功上传的同源本地媒体 URI，防止重复上传
+      const stNow = ownerStates.get(userId);
+      if (stNow) {
+        const mergedOp = stNow.ops.find(
+          (o): o is Extract<OutboxOp, { kind: 'profile.update' }> =>
+            o.kind === 'profile.update' && o.id !== op.id,
+        );
+        if (mergedOp) {
+          let patched = false;
+          if (avatarStorageId && mergedOp.payload.avatarLocalUri === p.avatarLocalUri) {
+            delete mergedOp.payload.avatarLocalUri;
+            patched = true;
+          }
+          if (coverStorageId && mergedOp.payload.coverLocalUri === p.coverLocalUri) {
+            delete mergedOp.payload.coverLocalUri;
+            patched = true;
+          }
+          if (patched) void persistOps(userId);
+        }
+      }
       return;
     }
     case 'friend.updateMeta': {
@@ -673,15 +830,23 @@ async function executeOp(op: OutboxOp, userId: string, startEpoch: number): Prom
       );
       return;
     }
-    case 'chat.recallMessage': {
+    case 'chat.mirrorSentMessage': {
+      const p = op.payload;
       guardBeforeMutation();
       await runWithTimeout(
-        convexClient.mutation(api.chat.recallMessage, {
-          clientMsgId: op.payload.clientMsgId,
-          targetUserId: op.payload.peerId as Id<'users'>,
+        convexClient.mutation(api.chat.sendMessage, {
+          targetUserId: p.peerId as Id<'users'>,
+          clientMsgId: p.clientMsgId,
+          type: p.type,
+          ...(p.text !== undefined ? { text: p.text } : {}),
+          ...(p.mediaUrl ? { mediaUrl: p.mediaUrl } : {}),
+          ...(p.thumbnailUrl ? { thumbnailUrl: p.thumbnailUrl } : {}),
+          ...(typeof p.duration === 'number' ? { duration: p.duration } : {}),
+          ...(p.subtype ? { subtype: p.subtype } : {}),
+          ...(p.replyToJson ? { replyToJson: p.replyToJson } : {}),
         }),
-        8000,
-        'OUTBOX_RECALL',
+        10000,
+        'OUTBOX_CHAT_MIRROR',
       );
       return;
     }
@@ -726,10 +891,10 @@ function scheduleRetry(userId: string, attempts: number): void {
   }, delayMs);
 }
 
-/** 切换当前登录账号（由 AuthProvider 在 useLayoutEffect 同步调用，防止跨账号污染） */
-export function setOutboxOwner(userId: string | null): void {
+/** 切换当前登录账号（由 AuthProvider 在 useLayoutEffect 同步调用，支持 forceBump 处理同账号重登） */
+export function setOutboxOwner(userId: string | null, forceBump = false): void {
   const next = userId ?? null;
-  if (next === activeOwnerId) return;
+  if (next === activeOwnerId && !forceBump) return;
   if (activeOwnerId) {
     const prev = ownerStates.get(activeOwnerId);
     if (prev?.retryTimer) {
@@ -778,7 +943,7 @@ export function enqueueOutboxOp(userId: string | null | undefined, opInput: NewO
   notifyListeners();
   void (async () => {
     await hydrateOwner(userId);
-    await persistOps(userId, st.ops);
+    await persistOps(userId);
     if (activeOwnerId === userId) {
       void flushOutboxNow(userId);
     }
@@ -801,16 +966,22 @@ export async function flushOutboxNow(targetUserId?: string | null): Promise<void
   }
 
   try {
+    // 记录本轮已遇瞬态失败的实体分组，避免队头阻塞独立实体的后续轻量操作
+    const blockedEntities = new Set<string>();
+    let maxTransientAttempts = 0;
+
     while (st.ops.length > 0) {
       if (activeOwnerId !== userId || ownerEpoch !== startEpoch || !isOutboxOnline()) break;
-      const head = st.ops[0]!;
+      const candidate = st.ops.find((o) => !blockedEntities.has(getOpEntityKey(o)));
+      if (!candidate) break;
+      const entityKey = getOpEntityKey(candidate);
       try {
-        await executeOp(head, userId, startEpoch);
-        // 仅在队列头部仍是同一条 op 时移除（防止执行期间同 key 被新本地编辑覆盖）
-        const idx = st.ops.findIndex((o) => o.id === head.id);
+        await executeOp(candidate, userId, startEpoch);
+        // 仅在队列中仍是同一条 op 时移除（防止执行期间同 key 被新本地编辑覆盖）
+        const idx = st.ops.findIndex((o) => o.id === candidate.id);
         if (idx >= 0) {
           st.ops.splice(idx, 1);
-          await persistOps(userId, st.ops);
+          await persistOps(userId);
           notifyListeners();
         }
       } catch (err) {
@@ -818,21 +989,25 @@ export async function flushOutboxNow(targetUserId?: string | null): Promise<void
         if (msg === 'OWNER_CHANGED' || msg === 'OFFLINE_NO_NETWORK') {
           break;
         }
-        if (isTerminalServerError(err) || isTerminalLocalMediaError(err) || head.attempts >= 8) {
-          const idx = st.ops.findIndex((o) => o.id === head.id);
+        // 仅针对服务端/本地明确不可恢复的终态错误才丢弃，绝不因弱网瞬态超时累计 8 次就静默删数据
+        if (isTerminalServerError(err) || isTerminalLocalMediaError(err)) {
+          const idx = st.ops.findIndex((o) => o.id === candidate.id);
           if (idx >= 0) {
             st.ops.splice(idx, 1);
-            await persistOps(userId, st.ops);
+            await persistOps(userId);
             notifyListeners();
           }
           continue;
         }
-        // 网络断开或瞬态服务端错误：保留队列，等待重连或指数退避重试
-        head.attempts += 1;
-        await persistOps(userId, st.ops);
-        scheduleRetry(userId, head.attempts);
-        break;
+        // 瞬态网络/超时错误：保留该实体并继续尝试其他独立实体的操作
+        candidate.attempts = Math.min(candidate.attempts + 1, 20);
+        maxTransientAttempts = Math.max(maxTransientAttempts, candidate.attempts);
+        blockedEntities.add(entityKey);
+        await persistOps(userId);
       }
+    }
+    if (blockedEntities.size > 0 && activeOwnerId === userId && ownerEpoch === startEpoch) {
+      scheduleRetry(userId, maxTransientAttempts);
     }
   } finally {
     st.flushing = false;
@@ -852,8 +1027,10 @@ export function cancelPendingMomentCreate(
   );
   if (next.length !== st.ops.length) {
     st.ops = next;
-    void persistOps(userId, st.ops);
+    void persistOps(userId);
     notifyListeners();
+  } else if (!st.loaded) {
+    void hydrateOwner(userId);
   }
 }
 
@@ -870,8 +1047,10 @@ export function cancelPendingNoteCreate(
   );
   if (next.length !== st.ops.length) {
     st.ops = next;
-    void persistOps(userId, st.ops);
+    void persistOps(userId);
     notifyListeners();
+  } else if (!st.loaded) {
+    void hydrateOwner(userId);
   }
 }
 
@@ -1012,6 +1191,18 @@ export function useOutboxPartnerAuthOverlay(
       o.kind === 'health.setPartnerAuthorization' && o.payload.granteeId === granteeId,
   );
   return found ? found.payload : null;
+}
+
+/** 响应式待删除远端动态 ID 集合（离线删帖即时隐藏，冷启动水合后自动同步） */
+export function useOutboxDeletedMomentIds(userId: string | null | undefined): Set<string> {
+  const ops = useOutboxOps(userId);
+  const out = new Set<string>();
+  for (const op of ops) {
+    if (op.kind === 'social.deleteMoment') {
+      out.add(op.payload.momentId);
+    }
+  }
+  return out;
 }
 
 /** 当前账号尚未同步上云的操作数 */

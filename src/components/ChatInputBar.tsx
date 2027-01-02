@@ -2,102 +2,83 @@
 import type { ComponentRef } from 'react';
 import type { AudioRecorder } from 'expo-audio';
 import type { ThemeColors } from '../types/settings';
+import type { ChatReplyQuote } from '../types/chat';
 import React, { useState, useRef, useEffect, useCallback, forwardRef, useImperativeHandle } from 'react';
 import {
-  View, Text, TextInput, TouchableOpacity, Animated, Keyboard, Platform,
+  View, Text, TextInput, TouchableOpacity, Animated, Easing, Keyboard, Platform,
   StyleSheet, ScrollView, AppState, Pressable, PanResponder,
   Alert, useWindowDimensions, type GestureResponderEvent, type PanResponderGestureState,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useAudioRecorderState } from 'expo-audio';
-import { File } from 'expo-file-system';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { useAppTheme } from '../context/ThemeContext';
 import { haptic } from '../constants/haptics';
-import { api } from '../../convex/_generated/api';
-import { convexClient } from '../services/convex';
-import { uploadLocalUriToConvex } from '../services/convexMedia';
+import { transcribeAudioFile } from '../services/voiceTranscribe';
 import GlassSurface from './ui/GlassSurface';
 import SemanticIcon from './ui/SemanticIcon';
 import SpringGlassPressable from './ui/SpringGlassPressable';
 import { chatColors } from './chat/chatDesign';
-
-// 🔒 语音转写由受鉴权的 Convex Action 代理 Groq Whisper：
-//    客户端不持有任何 API Key，服务端负责鉴权与每日配额控制。
-/** 从本地 URI 推断 MIME 类型 */
-const inferAudioMime = (uri: string) => {
-  const clean = String(uri || '').split('?')[0]!.split('#')[0]!;
-  const ext = clean.includes('.') ? clean.split('.').pop()!.toLowerCase() : 'm4a';
-  if (ext === 'aac') return 'audio/aac';
-  if (ext === 'wav') return 'audio/wav';
-  if (ext === 'mp3') return 'audio/mpeg';
-  return 'audio/mp4';
-};
-
-/** 服务端稳定错误码 → 用户可读文案 */
-const TRANSCRIBE_ERROR_TEXT: Partial<Record<string, string>> = {
-  UNAUTHORIZED: '登录状态已失效，请重新登录后再试。',
-  SERVER_CONFIG: '语音识别服务暂未配置密钥，请联系管理员。',
-  NOT_CONFIGURED: '语音识别服务暂未配置，请联系管理员。',
-  INVALID_INPUT: '录音内容不合法，请重新录制。',
-  PAYLOAD_TOO_LARGE: '录音文件过大，请缩短录音时长。',
-  UNSUPPORTED_FORMAT: '不支持的音频格式，请重新录制。',
-  QUOTA_EXCEEDED: '今日识别次数已达上限，请明天再试。',
-  QUOTA_UNAVAILABLE: '识别服务暂时不可用，请稍后再试。',
-  UPSTREAM_TIMEOUT: '识别超时，请重试。',
-  UPSTREAM_ERROR: '识别失败，请重试。',
-  INTERNAL_ERROR: '服务内部错误，请稍后再试。',
-};
+import { buildContextFadeSegments } from './chat/chatMessageHelpers';
 
 type TranscribeOutcome =
   | { ok: true; text: string }
   | { ok: false; message: string };
 
 const transcribeAudioToText = async (audioUri: string): Promise<TranscribeOutcome> => {
-  try {
-    if (!audioUri) return { ok: false, message: '未获取到录音文件' };
-    if (!convexClient) return { ok: false, message: '转写服务未连接' };
-    if (!convexClient.connectionState().isWebSocketConnected) {
-      return { ok: false, message: '当前离线，无法转文字，录音仍保留' };
-    }
-
-    let safeUri = String(audioUri).trim();
-    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(safeUri)) {
-      safeUri = 'file://' + safeUri;
-    }
-
-    const audioFile = new File(safeUri);
-    if (!audioFile.exists) {
-      return { ok: false, message: '录音文件不存在' };
-    }
-
-    const uploaded = await uploadLocalUriToConvex(safeUri, 'chat', inferAudioMime(safeUri));
-    let timeoutId: ReturnType<typeof setTimeout> | null = null;
-    const data = await Promise.race([
-      convexClient.action(api.transcribe.transcribeAudio, {
-        storageId: uploaded.storageId,
-        language: 'zh',
-      }),
-      new Promise<never>((_, reject) => {
-        timeoutId = setTimeout(() => reject({ data: { code: 'UPSTREAM_TIMEOUT' } }), 28_000);
-      }),
-    ]).finally(() => {
-      if (timeoutId) clearTimeout(timeoutId);
-    });
-
-    const text = data && typeof data.text === 'string' ? data.text.trim() : '';
-    if (!text) {
-      return { ok: false, message: '未识别出文字，录音仍保留' };
-    }
-    return { ok: true, text };
-  } catch (error) {
-    const code = (error as { data?: { code?: string } } | null)?.data?.code ?? '';
-    console.warn('语音识别异常:', code || (error as { message?: unknown } | null)?.message || error);
-    return { ok: false, message: TRANSCRIBE_ERROR_TEXT[code] || '识别失败，录音仍保留' };
-  }
+  if (!audioUri) return { ok: false, message: '未获取到录音文件' };
+  const res = await transcribeAudioFile(audioUri);
+  if (res.ok) return res;
+  return {
+    ok: false,
+    message: res.message.includes('录音仍保留') ? res.message : `${res.message}，录音仍保留`,
+  };
 };
 
 const PANEL_HEIGHT = 268;
+const DRAFT_STORAGE_PREFIX = '@sync_chat_draft_v1_';
+const MAX_MEMORY_DRAFTS = 50;
+const memoryDraftCache = new Map<string, string>();
+
+function setMemoryDraft(key: string, value: string): void {
+  if (!value) {
+    memoryDraftCache.delete(key);
+    return;
+  }
+  if (memoryDraftCache.has(key)) memoryDraftCache.delete(key);
+  memoryDraftCache.set(key, value);
+  while (memoryDraftCache.size > MAX_MEMORY_DRAFTS) {
+    const oldest = memoryDraftCache.keys().next().value;
+    if (oldest === undefined) break;
+    memoryDraftCache.delete(oldest);
+  }
+}
+
+export function clearChatDraft(userId: string | null | undefined, targetId: string | null | undefined): void {
+  if (!userId || !targetId) return;
+  const key = `${DRAFT_STORAGE_PREFIX}${userId}_${targetId}`;
+  memoryDraftCache.delete(key);
+  void AsyncStorage.removeItem(key).catch(() => {});
+}
+
+export function clearAllChatDraftsForUser(userId: string | null | undefined): void {
+  if (!userId) return;
+  const prefix = `${DRAFT_STORAGE_PREFIX}${userId}_`;
+  for (const k of [...memoryDraftCache.keys()]) {
+    if (k.startsWith(prefix)) memoryDraftCache.delete(k);
+  }
+}
+
+function buildDraftStorageKey(sessionKey: string | undefined): string | null {
+  if (!sessionKey) return null;
+  // sessionKey 形如 `${userId}::${authEpoch}::${targetId}`；持久化草稿按 userId + targetId 隔离，同账号长后台重启仍可恢复
+  const parts = sessionKey.split('::');
+  const userId = parts[0]?.trim();
+  const targetId = parts[parts.length - 1]?.trim();
+  if (!userId || !targetId) return null;
+  return `${DRAFT_STORAGE_PREFIX}${userId}_${targetId}`;
+}
 const TRIGGER_DY_THRESHOLD = -42;
 
 /** Figma `271:541` (`Lucide / smile`, 21×21) 原稿微笑轮廓图标 */
@@ -238,12 +219,18 @@ const ACTION_POPOVER_ITEMS = [
   { id: 'location', label: '发送位置' },
 ] as const;
 
-export interface ChatInputHandle { closePanels: () => void }
+export interface ChatInputHandle {
+  closePanels: () => void;
+  focusInput: () => void;
+}
 
 interface ChatInputBarProps {
   sessionKey?: string;
   palette: ThemeColors;
   isChatLoaded: boolean;
+  enterToSend?: boolean;
+  replyTarget?: ChatReplyQuote | null;
+  onCancelReply?: () => void;
   onSendText: (text: string) => void;
   onStartRecord: () => Promise<boolean> | boolean | void;
   onStopRecord: () => void | Promise<void>;
@@ -273,6 +260,9 @@ type GestureZone = { left: number; right: number; bottom: number };
 const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   sessionKey,
   isChatLoaded,
+  enterToSend = false,
+  replyTarget,
+  onCancelReply,
   onSendText,
   onStartRecord,
   onStopRecord,
@@ -295,7 +285,111 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   const activePadding = 12;
 
   const textInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
-  const [inputText, setInputText] = useState('');
+  const draftKey = buildDraftStorageKey(sessionKey);
+  const [inputText, setInputText] = useState(() => (draftKey ? memoryDraftCache.get(draftKey) ?? '' : ''));
+  const inputTextRef = useRef(inputText);
+  useEffect(() => {
+    inputTextRef.current = inputText;
+  }, [inputText]);
+  const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const draftKeyRef = useRef<string | null>(draftKey);
+  const hydratedDraftKeyRef = useRef<string | null>(
+    draftKey && memoryDraftCache.has(draftKey) ? draftKey : null,
+  );
+  const pendingDraftFlushRef = useRef<{ key: string; text: string } | null>(null);
+
+  const lastEnterSendAtRef = useRef(0);
+  const flushDraftNow = useCallback((key: string, text: string) => {
+    if (!key) return;
+    if (text.length > 0) {
+      setMemoryDraft(key, text);
+      void AsyncStorage.setItem(key, text).catch(() => {});
+    } else {
+      memoryDraftCache.delete(key);
+      void AsyncStorage.removeItem(key).catch(() => {});
+    }
+  }, []);
+
+  // 首帧挂载或切换会话时从本地持久化恢复未发完的草稿（防止水合前误删与跨会话泄漏）
+  useEffect(() => {
+    const prevKey = draftKeyRef.current;
+    if (prevKey && prevKey !== draftKey) {
+      // 切会话前立刻把旧会话草稿同步落盘，杜绝旧文本写入新会话键
+      if (draftSaveTimerRef.current) {
+        clearTimeout(draftSaveTimerRef.current);
+        draftSaveTimerRef.current = null;
+      }
+      if (hydratedDraftKeyRef.current === prevKey) {
+        flushDraftNow(prevKey, inputTextRef.current);
+      }
+      pendingDraftFlushRef.current = null;
+    }
+    draftKeyRef.current = draftKey;
+    if (!draftKey) {
+      hydratedDraftKeyRef.current = null;
+      return;
+    }
+    const inMem = memoryDraftCache.get(draftKey);
+    if (typeof inMem === 'string') {
+      hydratedDraftKeyRef.current = draftKey;
+      queueMicrotask(() => {
+        if (draftKeyRef.current === draftKey) setInputText(inMem);
+      });
+      return;
+    }
+    hydratedDraftKeyRef.current = null;
+    let cancelled = false;
+    void AsyncStorage.getItem(draftKey)
+      .then((saved) => {
+        if (cancelled || draftKeyRef.current !== draftKey) return;
+        hydratedDraftKeyRef.current = draftKey;
+        if (saved && saved.length > 0) {
+          setMemoryDraft(draftKey, saved);
+          setInputText((cur) => (cur.length > 0 ? cur : saved));
+        }
+      })
+      .catch(() => {
+        if (!cancelled && draftKeyRef.current === draftKey) {
+          hydratedDraftKeyRef.current = draftKey;
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [draftKey, flushDraftNow]);
+
+  // 实时记忆当前草稿并防抖落盘；仅在当前 draftKey 水合完成或用户主动输入后才允许写/删，卸载时立即 flush
+  useEffect(() => {
+    if (!draftKey) return;
+    if (hydratedDraftKeyRef.current !== draftKey && inputText.length === 0) return;
+    hydratedDraftKeyRef.current = draftKey;
+    if (inputText.length > 0) {
+      setMemoryDraft(draftKey, inputText);
+    } else {
+      memoryDraftCache.delete(draftKey);
+    }
+    if (draftSaveTimerRef.current) clearTimeout(draftSaveTimerRef.current);
+    const keySnapshot = draftKey;
+    const textSnapshot = inputText;
+    pendingDraftFlushRef.current = { key: keySnapshot, text: textSnapshot };
+    draftSaveTimerRef.current = setTimeout(() => {
+      draftSaveTimerRef.current = null;
+      pendingDraftFlushRef.current = null;
+      flushDraftNow(keySnapshot, textSnapshot);
+    }, 280);
+  }, [draftKey, inputText, flushDraftNow]);
+
+  useEffect(() => () => {
+    if (draftSaveTimerRef.current) {
+      clearTimeout(draftSaveTimerRef.current);
+      draftSaveTimerRef.current = null;
+    }
+    const pending = pendingDraftFlushRef.current;
+    pendingDraftFlushRef.current = null;
+    if (pending) {
+      flushDraftNow(pending.key, pending.text);
+    }
+  }, [flushDraftNow]);
   const [inputMode, setInputMode] = useState<'text' | 'voice'>('text');
   const [voiceStage, setVoiceStage] = useState<VoiceStage>('idle');
   const voiceStageRef = useRef<VoiceStage>('idle');
@@ -341,20 +435,46 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   const activePanelRef = useRef<InputPanel>('none');
   const [bottomPaddingAnim] = useState(() => new Animated.Value(restingPadding));
   const inputRowHeightRef = useRef(44);
+  const replyBarHeightRef = useRef(0);
+  const [replyBarHeight, setReplyBarHeight] = useState(0);
+  const isKeyboardOpenRef = useRef(false);
   const bottomOffsetRef = useRef(restingPadding);
+  const insetRafRef = useRef<number | null>(null);
+  const lastReportedInsetRef = useRef(-1);
 
   const reportBottomInset = useCallback(
     (nextBottomOffset?: number) => {
       if (typeof nextBottomOffset === 'number') {
         bottomOffsetRef.current = nextBottomOffset;
       }
-      onBottomInsetChange?.(inputRowHeightRef.current + bottomOffsetRef.current + 18);
+      if (!onBottomInsetChange) return;
+      if (insetRafRef.current !== null) return;
+      // 合并同一帧内的 replyBar onLayout + keyboardShow，避免连续触发两次整表重排卡顿
+      insetRafRef.current = requestAnimationFrame(() => {
+        insetRafRef.current = null;
+        const nextTotal =
+          inputRowHeightRef.current + replyBarHeightRef.current + bottomOffsetRef.current + 18;
+        if (nextTotal !== lastReportedInsetRef.current) {
+          lastReportedInsetRef.current = nextTotal;
+          onBottomInsetChange(nextTotal);
+        }
+      });
     },
     [onBottomInsetChange],
   );
 
   useEffect(() => {
-    reportBottomInset(restingPadding);
+    if (!replyTarget && replyBarHeightRef.current !== 0) {
+      replyBarHeightRef.current = 0;
+      queueMicrotask(() => setReplyBarHeight(0));
+      reportBottomInset();
+    }
+  }, [replyTarget, reportBottomInset]);
+
+  useEffect(() => {
+    if (!isKeyboardOpenRef.current && activePanelRef.current === 'none') {
+      reportBottomInset(restingPadding);
+    }
   }, [restingPadding, reportBottomInset]);
 
   const callbacksRef = useRef({ onStartRecord, onStopRecord, onCancelRecord, onStopRecordForTranscribe, onMaxRecordReached });
@@ -409,9 +529,49 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     }).start();
   }, [bottomPaddingAnim, restingPadding, onPanelVisibilityChange, reportBottomInset]);
 
+  const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const focusRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inputModeRef = useRef<'text' | 'voice'>(inputMode);
+  useEffect(() => {
+    inputModeRef.current = inputMode;
+  }, [inputMode]);
+
   useImperativeHandle(ref, () => ({
     closePanels: () => {
       if (activePanelRef.current !== 'none') closeAll();
+    },
+    focusInput: () => {
+      if (voiceStageRef.current === 'failed' || voiceStageRef.current === 'transcribing') {
+        bumpTranscribeGen();
+        preservedAudioRef.current = null;
+        voiceStageRef.current = 'idle';
+        setVoiceStage('idle');
+      }
+      if (inputModeRef.current !== 'text') setInputMode('text');
+      if (activePanelRef.current !== 'none') {
+        activePanelRef.current = 'none';
+        setActivePanel('none');
+        onPanelVisibilityChange?.(false);
+      }
+      if (focusTimerRef.current) {
+        clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = null;
+      }
+      if (focusRetryTimerRef.current) {
+        clearTimeout(focusRetryTimerRef.current);
+        focusRetryTimerRef.current = null;
+      }
+      // 同窗菜单关闭后下一帧直接聚焦输入栏（无 Modal 窗口竞争），并在 90ms 兜底检查一次确保键盘稳定弹起
+      focusTimerRef.current = setTimeout(() => {
+        focusTimerRef.current = null;
+        textInputRef.current?.focus();
+        focusRetryTimerRef.current = setTimeout(() => {
+          focusRetryTimerRef.current = null;
+          if (textInputRef.current && !textInputRef.current.isFocused()) {
+            textInputRef.current.focus();
+          }
+        }, 90);
+      }, Platform.OS === 'ios' ? 32 : 24);
     },
   }));
 
@@ -419,7 +579,6 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     activePanelRef.current = activePanel;
   }, [activePanel]);
 
-  const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevSessionKeyRef = useRef(sessionKey);
   useEffect(() => {
     if (prevSessionKeyRef.current === sessionKey) return;
@@ -431,7 +590,8 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     voiceStageRef.current = 'idle';
     activePanelRef.current = 'none';
     queueMicrotask(() => {
-      setInputText('');
+      const nextDraftKey = buildDraftStorageKey(sessionKey);
+      setInputText(nextDraftKey ? memoryDraftCache.get(nextDraftKey) ?? '' : '');
       setVoiceStage('idle');
       setElapsedSec(0);
       setActivePanel('none');
@@ -444,6 +604,14 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     if (focusTimerRef.current) {
       clearTimeout(focusTimerRef.current);
       focusTimerRef.current = null;
+    }
+    if (focusRetryTimerRef.current) {
+      clearTimeout(focusRetryTimerRef.current);
+      focusRetryTimerRef.current = null;
+    }
+    if (insetRafRef.current !== null) {
+      cancelAnimationFrame(insetRafRef.current);
+      insetRafRef.current = null;
     }
   }, [clearTimers]);
 
@@ -467,32 +635,55 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
 
     const keyboardShowListener = Keyboard.addListener(showEvent, (e) => {
+      isKeyboardOpenRef.current = true;
       const kbHeight = e.endCoordinates.height;
-      activePanelRef.current = 'none';
-      setActivePanel('none');
-      if (onPanelVisibilityChange) onPanelVisibilityChange(false);
+      if (activePanelRef.current !== 'none') {
+        activePanelRef.current = 'none';
+        setActivePanel('none');
+        if (onPanelVisibilityChange) onPanelVisibilityChange(false);
+      }
       reportBottomInset(activePadding + kbHeight);
-      Animated.spring(bottomPaddingAnim, {
-        toValue: activePadding + kbHeight,
-        damping: 26,
-        stiffness: 260,
-        mass: 1,
-        overshootClamping: true,
-        useNativeDriver: false,
-      }).start();
-    });
-
-    const keyboardHideListener = Keyboard.addListener(hideEvent, () => {
-      if (activePanelRef.current === 'none') {
-        reportBottomInset(restingPadding);
+      if (Platform.OS === 'android') {
+        // Android keyboardDidShow 在键盘已弹出时才回调：短促缓出对齐，避免长弹簧在 JS 线程反复触发全屏重排掉帧
+        Animated.timing(bottomPaddingAnim, {
+          toValue: activePadding + kbHeight,
+          duration: 95,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: false,
+        }).start();
+      } else {
         Animated.spring(bottomPaddingAnim, {
-          toValue: restingPadding,
+          toValue: activePadding + kbHeight,
           damping: 26,
           stiffness: 260,
           mass: 1,
           overshootClamping: true,
           useNativeDriver: false,
         }).start();
+      }
+    });
+
+    const keyboardHideListener = Keyboard.addListener(hideEvent, () => {
+      isKeyboardOpenRef.current = false;
+      if (activePanelRef.current === 'none') {
+        reportBottomInset(restingPadding);
+        if (Platform.OS === 'android') {
+          Animated.timing(bottomPaddingAnim, {
+            toValue: restingPadding,
+            duration: 95,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: false,
+          }).start();
+        } else {
+          Animated.spring(bottomPaddingAnim, {
+            toValue: restingPadding,
+            damping: 26,
+            stiffness: 260,
+            mass: 1,
+            overshootClamping: true,
+            useNativeDriver: false,
+          }).start();
+        }
       }
     });
     return () => {
@@ -522,9 +713,11 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
     }
   };
 
-  const handleSend = () => {
-    if (!inputText.trim()) return;
-    onSendText(inputText.trim());
+  const handleSend = (overrideText?: string) => {
+    const raw = typeof overrideText === 'string' ? overrideText : inputText;
+    const trimmed = raw.trim();
+    if (!isChatLoaded || !trimmed) return;
+    onSendText(trimmed);
     setInputText('');
   };
 
@@ -657,9 +850,10 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   const handleVoiceRelease = () => {
     clearTimers();
     const finalStage = voiceStageRef.current;
+    const elapsedMs = recordStartedAtRef.current > 0 ? Date.now() - recordStartedAtRef.current : 0;
     const durationSec = Math.max(
       1,
-      Math.min(MAX_RECORD_SEC, Math.round((Date.now() - recordStartedAtRef.current) / 1000)),
+      Math.min(MAX_RECORD_SEC, Math.round(elapsedMs / 1000)),
     );
     recordStartedAtRef.current = 0;
 
@@ -668,6 +862,13 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
       setStage('idle');
       callbacksRef.current.onCancelRecord();
     } else if (finalStage === 'toText') {
+      // 上滑转文字同样校验最短录音时长（< 0.6s 误触不上传消耗转写配额）
+      if (elapsedMs < 600) {
+        bumpTranscribeGen();
+        setStage('idle');
+        callbacksRef.current.onCancelRecord();
+        return;
+      }
       haptic.success();
       const gen = bumpTranscribeGen();
       setStage('transcribing');
@@ -778,7 +979,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
   return (
     <>
       {activePanel === 'action' && (
-        <View style={[styles.actionPopoverWrap, { bottom: restingPadding + 56 }]} pointerEvents="box-none">
+        <View style={[styles.actionPopoverWrap, { bottom: restingPadding + 56 + replyBarHeight }]} pointerEvents="box-none">
           <GlassSurface dark={isDark} radius={20} style={[styles.actionPopoverCard, darkPillBorder]}>
             {visibleActionItems.map((item, idx) => (
               <Pressable
@@ -948,6 +1149,72 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
           </View>
         )}
 
+        {/* ── 引用预览条（长按消息点「引用」后显示于输入框正上方，局部引用前后文淡化过渡） ── */}
+        {replyTarget && !isActiveRecording && voiceStage === 'idle' ? (
+          <View
+            style={styles.replyBarWrap}
+            onLayout={(e) => {
+              const h = Math.round(e.nativeEvent.layout.height) + 6;
+              if (h !== replyBarHeightRef.current) {
+                replyBarHeightRef.current = h;
+                setReplyBarHeight(h);
+                reportBottomInset();
+              }
+            }}
+          >
+            <GlassSurface dark={isDark} radius={16} style={[styles.replyBarPill, darkPillBorder]}>
+              <View style={[styles.replyBarAccent, { backgroundColor: accentColor }]} />
+              <View style={styles.replyBarTextCol}>
+                <Text
+                  numberOfLines={4}
+                  style={[styles.replyBarLabel, { color: chatTheme.secondaryText }]}
+                >
+                  {replyTarget.senderName ? (
+                    <Text style={[styles.replyBarSender, { color: chatTheme.primaryText }]}>
+                      {replyTarget.senderName}：
+                    </Text>
+                  ) : null}
+                  {replyTarget.contextBefore
+                    ? buildContextFadeSegments(replyTarget.contextBefore, 'in', isDark).map((seg, idx) => (
+                        <Text key={`rb-${idx}`} style={{ color: seg.color }}>
+                          {seg.text}
+                        </Text>
+                      ))
+                    : null}
+                  <Text
+                    style={
+                      replyTarget.contextBefore || replyTarget.contextAfter
+                        ? [styles.replyBarExcerpt, { color: chatTheme.primaryText }]
+                        : undefined
+                    }
+                  >
+                    {replyTarget.preview}
+                  </Text>
+                  {replyTarget.contextAfter
+                    ? buildContextFadeSegments(replyTarget.contextAfter, 'out', isDark).map((seg, idx) => (
+                        <Text key={`ra-${idx}`} style={{ color: seg.color }}>
+                          {seg.text}
+                        </Text>
+                      ))
+                    : null}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => {
+                  haptic.light();
+                  onCancelReply?.();
+                }}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel="取消引用"
+                style={({ pressed }) => [styles.replyCloseBtn, pressed && styles.pressed]}
+              >
+                <SemanticIcon name="close" size={14} color={chatTheme.mutedText} />
+              </Pressable>
+            </GlassSurface>
+          </View>
+        ) : null}
+
         {/* ── 底部主输入栏（+ 圆形玻璃按钮 + Liquid Glass 胶囊，悬浮穿透背景） ── */}
         <View
           style={styles.inputBarRow}
@@ -1070,11 +1337,38 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                   value={inputText}
                   onChangeText={setInputText}
                   multiline
-                  maxLength={500}
+                  maxLength={4000}
+                  returnKeyType={enterToSend ? 'send' : 'default'}
+                  submitBehavior={enterToSend ? 'submit' : 'newline'}
+                  enablesReturnKeyAutomatically={enterToSend}
+                  onSubmitEditing={
+                    enterToSend
+                      ? (e) => {
+                          const now = Date.now();
+                          if (now - lastEnterSendAtRef.current < 80) return;
+                          lastEnterSendAtRef.current = now;
+                          handleSend(e.nativeEvent.text);
+                        }
+                      : undefined
+                  }
+                  onKeyPress={
+                    enterToSend && Platform.OS === 'android'
+                      ? (e) => {
+                          if (e.nativeEvent.key === 'Enter') {
+                            const now = Date.now();
+                            if (now - lastEnterSendAtRef.current < 80) return;
+                            lastEnterSendAtRef.current = now;
+                            handleSend();
+                          }
+                        }
+                      : undefined
+                  }
                   onFocus={() => {
-                    activePanelRef.current = 'none';
-                    setActivePanel('none');
-                    if (onPanelVisibilityChange) onPanelVisibilityChange(false);
+                    if (activePanelRef.current !== 'none') {
+                      activePanelRef.current = 'none';
+                      setActivePanel('none');
+                      if (onPanelVisibilityChange) onPanelVisibilityChange(false);
+                    }
                   }}
                 />
 
@@ -1099,7 +1393,7 @@ const ChatInputBar = forwardRef<ChatInputHandle, ChatInputBarProps>(({
                         styles.sendButton,
                         { backgroundColor: isChatLoaded ? chatTheme.bubbleOutBg : chatTheme.divider },
                       ]}
-                      onPress={handleSend}
+                      onPress={() => handleSend()}
                       disabled={!isChatLoaded}
                       accessibilityRole="button"
                       accessibilityLabel="发送消息"
@@ -1373,5 +1667,49 @@ const styles = StyleSheet.create({
   emojiVerticalGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-start' },
   emojiItemVertical: { height: 48, justifyContent: 'center', alignItems: 'center' },
   emojiText: { fontSize: 27 },
+  replyBarWrap: {
+    paddingLeft: 0,
+    paddingBottom: 8,
+  },
+  replyBarPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 13,
+    gap: 9,
+  },
+  replyBarAccent: {
+    width: 3,
+    alignSelf: 'stretch',
+    minHeight: 16,
+    borderRadius: 1.5,
+    flexShrink: 0,
+    marginVertical: 2,
+  },
+  replyBarTextCol: {
+    flex: 1,
+    minWidth: 0,
+    justifyContent: 'center',
+  },
+  replyBarSender: {
+    fontWeight: '600',
+  },
+  replyBarExcerpt: {
+    fontWeight: '500',
+  },
+  replyBarLabel: {
+    fontSize: 13,
+    lineHeight: 20,
+    includeFontPadding: false,
+    textAlignVertical: 'center',
+  },
+  replyCloseBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
 });
 // --- END OF FILE src/components/ChatInputBar.tsx ---

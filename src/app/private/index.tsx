@@ -22,6 +22,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
+import { registerColdStartUserHydrator } from '../../services/coldStartHydration';
 import {
   cancelPendingNoteCreate,
   enqueueOutboxOp,
@@ -56,6 +57,56 @@ interface PrivateVaultData {
   notes: PrivateNote[];
   photos: PrivatePhoto[];
 }
+
+type CachedCloudNote = {
+  _id: Id<'privateNotes'>;
+  title: string;
+  content: string;
+  updatedAt: number;
+};
+
+interface PrivateSpaceMemoryEntry {
+  vault: PrivateVaultData;
+  cloudNotes: CachedCloudNote[];
+  lastTab: 'notes' | 'photos';
+}
+
+const privateSpaceMemory = new Map<string, PrivateSpaceMemoryEntry>();
+
+export function clearPrivateSpaceMemoryForUser(uid: string | null | undefined): void {
+  if (!uid) return;
+  privateSpaceMemory.delete(uid);
+}
+
+registerColdStartUserHydrator('private_space', async (uid: string) => {
+  if (privateSpaceMemory.has(uid)) return;
+  try {
+    const [rawVault, rawCloud, rawTab] = await Promise.all([
+      AsyncStorage.getItem(`@sync_private_vault_v1_${uid}`).catch(() => null),
+      AsyncStorage.getItem(`@sync_private_cloud_notes_v1_${uid}`).catch(() => null),
+      AsyncStorage.getItem(`@sync_private_tab_v1_${uid}`).catch(() => null),
+    ]);
+    let vault: PrivateVaultData = { notes: [], photos: [] };
+    if (rawVault) {
+      try {
+        const parsed = JSON.parse(rawVault) as Partial<PrivateVaultData>;
+        vault = {
+          notes: Array.isArray(parsed?.notes) ? parsed.notes : [],
+          photos: Array.isArray(parsed?.photos) ? parsed.photos : [],
+        };
+      } catch {}
+    }
+    let cloudNotes: CachedCloudNote[] = [];
+    if (rawCloud) {
+      try {
+        const parsed = JSON.parse(rawCloud);
+        if (Array.isArray(parsed)) cloudNotes = parsed as CachedCloudNote[];
+      } catch {}
+    }
+    const lastTab: 'notes' | 'photos' = rawTab === 'photos' ? 'photos' : 'notes';
+    privateSpaceMemory.set(uid, { vault, cloudNotes, lastTab });
+  } catch {}
+});
 
 function formatDate(ts: number): string {
   const d = new Date(ts);
@@ -241,16 +292,17 @@ export default function PrivateSpaceScreen() {
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const insets = useSafeAreaInsets();
-  const { user } = useAuth()!;
+  const { user, isConvexAuthenticated } = useAuth()!;
 
   const uid = user?.id || 'guest';
   const storageKey = `@sync_private_vault_v1_${uid}`;
   const cloudCacheKey = `@sync_private_cloud_notes_v1_${uid}`;
-  const [tab, setTab] = useState<'notes' | 'photos'>('notes');
-  const [vaultState, setVaultState] = useState<{ owner: string; data: PrivateVaultData }>({
+  const initialMem = privateSpaceMemory.get(uid);
+  const [tab, setTab] = useState<'notes' | 'photos'>(() => initialMem?.lastTab ?? 'notes');
+  const [vaultState, setVaultState] = useState<{ owner: string; data: PrivateVaultData }>(() => ({
     owner: uid,
-    data: { notes: [], photos: [] },
-  });
+    data: initialMem?.vault ?? { notes: [], photos: [] },
+  }));
   const vault = useMemo<PrivateVaultData>(
     () => (vaultState.owner === uid ? vaultState.data : { notes: [], photos: [] }),
     [vaultState, uid],
@@ -260,24 +312,33 @@ export default function PrivateSpaceScreen() {
       setVaultState((prev) => {
         const base = prev.owner === uid ? prev.data : { notes: [], photos: [] };
         const next = typeof updater === 'function' ? updater(base) : updater;
+        const prevMem = privateSpaceMemory.get(uid);
+        privateSpaceMemory.set(uid, {
+          vault: next,
+          cloudNotes: prevMem?.cloudNotes ?? [],
+          lastTab: prevMem?.lastTab ?? 'notes',
+        });
         return { owner: uid, data: next };
       });
     },
     [uid],
   );
 
-  type CachedCloudNote = { _id: Id<'privateNotes'>; title: string; content: string; updatedAt: number };
-  const [cachedCloudState, setCachedCloudState] = useState<{ owner: string; notes: CachedCloudNote[] }>({
+  const [cachedCloudState, setCachedCloudState] = useState<{ owner: string; notes: CachedCloudNote[] }>(() => ({
     owner: uid,
-    notes: [],
-  });
+    notes: initialMem?.cloudNotes ?? [],
+  }));
+  const [hydratedOwner, setHydratedOwner] = useState<string | null>(() => (initialMem ? uid : null));
   const cachedCloudNotes = useMemo(
     () => (cachedCloudState.owner === uid ? cachedCloudState.notes : []),
     [cachedCloudState, uid],
   );
   const [swipedNoteId, setSwipedNoteId] = useState<string | null>(null);
 
-  const cloudNotes = useQuery(api.social.listPrivateNotes, user ? {} : 'skip');
+  const cloudNotes = useQuery(
+    api.social.listPrivateNotes,
+    user && isConvexAuthenticated ? {} : 'skip',
+  );
 
   const [editingNote, setEditingNote] = useState<PrivateNote | null>(null);
   const [noteModalOpen, setNoteModalOpen] = useState(false);
@@ -319,13 +380,21 @@ export default function PrivateSpaceScreen() {
             if (Array.isArray(parsed)) nextCloud = parsed;
           } catch {}
         }
+        const prevMem = privateSpaceMemory.get(uid);
+        privateSpaceMemory.set(uid, {
+          vault: nextVault,
+          cloudNotes: nextCloud,
+          lastTab: prevMem?.lastTab ?? 'notes',
+        });
         setVaultState({ owner: uid, data: nextVault });
         setCachedCloudState({ owner: uid, notes: nextCloud });
+        setHydratedOwner(uid);
       })
       .catch(() => {
         if (!cancelled) {
           setVaultState({ owner: uid, data: { notes: [], photos: [] } });
           setCachedCloudState({ owner: uid, notes: [] });
+          setHydratedOwner(uid);
         }
       });
     return () => {
@@ -341,8 +410,14 @@ export default function PrivateSpaceScreen() {
       content: cn.content,
       updatedAt: cn.updatedAt,
     }));
+    const prevMem = privateSpaceMemory.get(uid);
+    privateSpaceMemory.set(uid, {
+      vault: prevMem?.vault ?? { notes: [], photos: [] },
+      cloudNotes: slim,
+      lastTab: prevMem?.lastTab ?? 'notes',
+    });
     AsyncStorage.setItem(cloudCacheKey, JSON.stringify(slim)).catch(() => {});
-  }, [cloudNotes, user?.id, cloudCacheKey]);
+  }, [cloudNotes, user?.id, uid, cloudCacheKey]);
 
   const noteOverlay = useOutboxPrivateNoteOverlay(user?.id);
 
@@ -566,6 +641,12 @@ export default function PrivateSpaceScreen() {
               onPress={() => {
                 haptic.selection();
                 setTab(item.key);
+                const prevMem = privateSpaceMemory.get(uid);
+                privateSpaceMemory.set(uid, {
+                  vault: prevMem?.vault ?? vault,
+                  cloudNotes: prevMem?.cloudNotes ?? cachedCloudNotes,
+                  lastTab: item.key,
+                });
               }}
               style={[
                 styles.segmentItem,
@@ -588,6 +669,7 @@ export default function PrivateSpaceScreen() {
 
       {tab === 'notes' ? (
         visibleNotes.length === 0 ? (
+          hydratedOwner !== uid && cloudNotes === undefined ? null : (
           <View style={styles.emptyOpenWrap}>
             <SemanticIcon name="lock" size={38} color={palette.mutedText} />
             <Text style={[profileType.tileTitle, font('500'), styles.title, { color: palette.primaryText }]}>
@@ -600,13 +682,14 @@ export default function PrivateSpaceScreen() {
               onPress={openNewNote}
               style={({ pressed }) => [
                 styles.emptyBtn,
-                { backgroundColor: '#007AFF' },
+                { backgroundColor: palette.accent },
                 pressed && styles.pressed,
               ]}
             >
               <Text style={[styles.emptyBtnText, font('500')]}>写第一条笔记</Text>
             </Pressable>
           </View>
+          )
         ) : (
           <View style={styles.noteListOpen}>
             {visibleNotes.map((note, index) => (
@@ -624,6 +707,7 @@ export default function PrivateSpaceScreen() {
           </View>
         )
       ) : vault.photos.length === 0 ? (
+        hydratedOwner !== uid ? null : (
         <View style={styles.emptyOpenWrap}>
           <SemanticIcon name="photo" size={38} color={palette.mutedText} />
           <Text style={[profileType.tileTitle, font('500'), styles.title, { color: palette.primaryText }]}>
@@ -636,13 +720,14 @@ export default function PrivateSpaceScreen() {
             onPress={handleImportPhotos}
             style={({ pressed }) => [
               styles.emptyBtn,
-              { backgroundColor: '#007AFF' },
+              { backgroundColor: palette.accent },
               pressed && styles.pressed,
             ]}
           >
             <Text style={[styles.emptyBtnText, font('500')]}>导入照片</Text>
           </Pressable>
         </View>
+        )
       ) : (
         <View style={styles.photoGrid}>
           {vault.photos.map((photo) => (
@@ -652,9 +737,19 @@ export default function PrivateSpaceScreen() {
                 haptic.light();
                 setPreviewPhoto(photo);
               }}
-              style={styles.photoCell}
+              style={[
+                styles.photoCell,
+                { backgroundColor: isDark ? '#1c1c20' : '#E5E5EA' },
+              ]}
             >
-              <Image source={{ uri: photo.uri }} contentFit="cover" style={StyleSheet.absoluteFill} />
+              <Image
+                source={{ uri: photo.uri }}
+                contentFit="cover"
+                cachePolicy="memory-disk"
+                transition={0}
+                recyclingKey={photo.id}
+                style={StyleSheet.absoluteFill}
+              />
             </Pressable>
           ))}
         </View>
@@ -665,16 +760,26 @@ export default function PrivateSpaceScreen() {
         visible={noteModalOpen}
         transparent={false}
         animationType="slide"
+        statusBarTranslucent
+        navigationBarTranslucent
+        supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
         onRequestClose={() => setNoteModalOpen(false)}
       >
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={[styles.editorRoot, { backgroundColor: palette.pageBg }]}
         >
           <View
             style={[
               styles.editorBar,
-              { paddingTop: Math.max(insets.top + 8, 16) },
+              {
+                paddingTop: Math.max(insets.top + 8, 16),
+                paddingLeft: Math.max(16, insets.left + 12),
+                paddingRight: Math.max(16, insets.right + 12),
+                maxWidth: 720,
+                width: '100%',
+                alignSelf: 'center',
+              },
             ]}
           >
             <Pressable
@@ -702,7 +807,20 @@ export default function PrivateSpaceScreen() {
               </GlassSurface>
             </Pressable>
           </View>
-          <ScrollView contentContainerStyle={styles.editorBody} keyboardShouldPersistTaps="handled">
+          <ScrollView
+            contentContainerStyle={[
+              styles.editorBody,
+              {
+                paddingLeft: Math.max(20, insets.left + 16),
+                paddingRight: Math.max(20, insets.right + 16),
+                paddingBottom: Math.max(insets.bottom + 40, 60),
+                maxWidth: 720,
+                width: '100%',
+                alignSelf: 'center',
+              },
+            ]}
+            keyboardShouldPersistTaps="handled"
+          >
             <TextInput
               style={[styles.titleInput, font('700'), { color: palette.primaryText }]}
               placeholder="标题"
@@ -729,6 +847,9 @@ export default function PrivateSpaceScreen() {
         visible={previewPhoto !== null}
         transparent={false}
         animationType="fade"
+        statusBarTranslucent
+        navigationBarTranslucent
+        supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
         onRequestClose={() => setPreviewPhoto(null)}
       >
         <View style={styles.previewRoot}>
@@ -736,6 +857,8 @@ export default function PrivateSpaceScreen() {
             <Image
               source={{ uri: previewPhoto.uri }}
               contentFit="contain"
+              cachePolicy="memory-disk"
+              transition={0}
               style={StyleSheet.absoluteFill}
             />
           ) : null}

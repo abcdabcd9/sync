@@ -26,7 +26,7 @@ export default function ChatSettingsScreen() {
     <SettingsPage
       title="聊天设置"
       subtitle="管理聊天的显示与使用偏好。"
-      footer="听筒模式与消息预览已保存偏好，聊天背景实时生效。"
+      footer="聊天背景与输入法键盘发送实时生效，听筒模式与消息预览已保存偏好。"
     >
       <GroupTitle style={styles.firstTitle}>聊天外观</GroupTitle>
       <Group>
@@ -60,6 +60,12 @@ export default function ChatSettingsScreen() {
           value={settings.earpieceMode}
           onValueChange={(v) => updateSetting('earpieceMode', v)}
           isFirst
+        />
+        <SwitchRow
+          title="输入法键盘发送消息"
+          desc="开启后可使用输入法键盘的发送键发送，同时保留输入框发送按钮"
+          value={settings.enterToSend}
+          onValueChange={(v) => updateSetting('enterToSend', v)}
         />
         <SwitchRow
           title="消息预览"

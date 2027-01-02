@@ -23,6 +23,86 @@ import type { ChatMessage, MessageRow, MessageType, MessageSubtype } from '../..
 
 const CACHE_LIMIT = 300;
 const FETCH_LIMIT = 50;
+const MEMORY_LRU_LIMIT = 20;
+
+// ⚡ 聊天室消息模块级 LRU 内存缓存（按 userId::targetId 隔离，最多常驻 20 个会话）：
+//    进任意最近聊天室第 0 帧直接渲染本地消息，零白屏、零骨架屏闪烁。
+const chatMessagesMemoryLRU = new Map<string, LocalChatMessage[]>();
+
+function chatConvMemKey(userId: string | null | undefined, targetId: string | null | undefined): string | null {
+  if (!userId || !targetId) return null;
+  return `${userId}::${targetId}`;
+}
+
+function setChatMessagesMemory(key: string | null, list: LocalChatMessage[]): void {
+  if (!key) return;
+  if (chatMessagesMemoryLRU.has(key)) chatMessagesMemoryLRU.delete(key);
+  chatMessagesMemoryLRU.set(key, list);
+  while (chatMessagesMemoryLRU.size > MEMORY_LRU_LIMIT) {
+    const oldest = chatMessagesMemoryLRU.keys().next().value;
+    if (oldest === undefined) break;
+    chatMessagesMemoryLRU.delete(oldest);
+  }
+}
+
+export function getChatMessagesMemory(
+  userId: string | null | undefined,
+  targetId: string | null | undefined,
+): LocalChatMessage[] | null {
+  const key = chatConvMemKey(userId, targetId);
+  if (!key) return null;
+  return chatMessagesMemoryLRU.get(key) ?? null;
+}
+
+export function upsertChatMessagesMemory(
+  userId: string | null | undefined,
+  targetId: string | null | undefined,
+  list: LocalChatMessage[],
+): void {
+  setChatMessagesMemory(chatConvMemKey(userId, targetId), list);
+}
+
+/** 删除/清空指定会话或删除好友时同步移除 LRU 内存缓存，彻底消除重进聊天室幽灵消息闪回 */
+export function clearChatMessagesMemory(
+  userId: string | null | undefined,
+  targetId: string | null | undefined,
+): void {
+  const key = chatConvMemKey(userId, targetId);
+  if (key) chatMessagesMemoryLRU.delete(key);
+}
+
+/** 注销账号 / 清除缓存时清空该账号全部会话 LRU 内存 */
+export function clearAllChatMessagesMemoryForUser(userId: string | null | undefined): void {
+  if (!userId) return;
+  const prefix = `${userId}::`;
+  for (const k of [...chatMessagesMemoryLRU.keys()]) {
+    if (k.startsWith(prefix)) chatMessagesMemoryLRU.delete(k);
+  }
+}
+
+export async function preheatTopChatConversations(
+  userId: string | null | undefined,
+  peerIds: readonly string[],
+): Promise<void> {
+  if (!userId || peerIds.length === 0) return;
+  const topIds = peerIds.slice(0, 3);
+  await Promise.allSettled(
+    topIds.map(async (tid) => {
+      const memKey = chatConvMemKey(userId, tid);
+      if (!memKey || chatMessagesMemoryLRU.has(memKey)) return;
+      const [cachedStr, deletedStr] = await Promise.all([
+        AsyncStorage.getItem(`@chatMessages_${userId}_${tid}`),
+        AsyncStorage.getItem(`@deletedMsgIds_${userId}_${tid}`),
+      ]);
+      if (!cachedStr) return;
+      const cachedMsgs = JSON.parse(cachedStr);
+      if (!Array.isArray(cachedMsgs)) return;
+      const deletedSet = new Set<string>(deletedStr ? JSON.parse(deletedStr) : []);
+      const visible = (cachedMsgs as LocalChatMessage[]).filter((m) => !deletedSet.has(m.id));
+      setChatMessagesMemory(memKey, visible);
+    }),
+  );
+}
 
 export interface LocalChatMessage
   extends Omit<ChatMessage, 'subtype' | 'text' | 'mediaUrl' | 'thumbnailUrl' | 'duration'> {
@@ -42,6 +122,7 @@ export interface LocalChatMessage
   mediaHeight?: number;
   localUri?: string | null;
   localThumbUri?: string | null;
+  replyTo?: ChatMessage['replyTo'];
   status?: string;
   isRead?: boolean;
   resendBlocked?: unknown;
@@ -137,8 +218,13 @@ export function useChatMessages(
   targetId: string | null | undefined,
   user: ChatMessagesUser | null | undefined,
 ): ChatMessagesApi {
-  const [messages, setMessages] = useState<LocalChatMessage[]>([]);
-  const [loading, setLoading] = useState(Boolean(user && targetId));
+  const convKey = chatConvMemKey(user?.id, targetId);
+  const [messages, setMessages] = useState<LocalChatMessage[]>(() =>
+    convKey ? (chatMessagesMemoryLRU.get(convKey) ?? []) : [],
+  );
+  const [loading, setLoading] = useState(() =>
+    Boolean(convKey && !chatMessagesMemoryLRU.has(convKey)),
+  );
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const loadingMoreRef = useRef(false);
@@ -146,14 +232,17 @@ export function useChatMessages(
   const { ownerKey, isOwnerKeyCurrent } = useOwnerKey();
   const [dataOwnerKey, setDataOwnerKey] = useState(ownerKey);
 
-  const prevOwnerKeyRef = useRef(ownerKey);
+  const scopeKey = `${ownerKey}::${targetId ?? ''}`;
+  const prevScopeKeyRef = useRef(scopeKey);
   useEffect(() => {
-    if (prevOwnerKeyRef.current === ownerKey) return;
-    prevOwnerKeyRef.current = ownerKey;
-    setMessages([]);
+    if (prevScopeKeyRef.current === scopeKey) return;
+    prevScopeKeyRef.current = scopeKey;
+    const mem = convKey ? chatMessagesMemoryLRU.get(convKey) : undefined;
+    setMessages(mem ?? []);
+    setLoading(Boolean(convKey && !mem));
     setHasMore(false);
     setDataOwnerKey(ownerKey);
-  }, [ownerKey]);
+  }, [scopeKey, convKey, ownerKey]);
 
   const messagesRef = useRef<LocalChatMessage[]>([]);
   useEffect(() => {
@@ -168,6 +257,7 @@ export function useChatMessages(
 
     let cancelled = false;
     const ownerKeySnapshot = ownerKey;
+    const activeConvKey = chatConvMemKey(user.id, targetId);
     const targetAgoraId = toAgoraUserId(targetId);
     const isStale = (): boolean => cancelled || !isOwnerKeyCurrent(ownerKeySnapshot);
 
@@ -177,33 +267,40 @@ export function useChatMessages(
     const loadCachedMessages = async (): Promise<void> => {
       if (isStale()) return;
       try {
-        const cachedStr = await AsyncStorage.getItem(CACHE_MSG_KEY);
+        const [cachedStr, deletedStr] = await Promise.all([
+          AsyncStorage.getItem(CACHE_MSG_KEY),
+          AsyncStorage.getItem(CACHE_DEL_KEY),
+        ]);
         if (isStale()) return;
         if (!cachedStr) {
-          // 首次进入无缓存会话时不清空首帧乐观消息，且立即解除阻塞态避免骨架/白屏卡死
+          setChatMessagesMemory(activeConvKey, []);
           setLoading(false);
           return;
         }
         const cachedMsgs = JSON.parse(cachedStr);
         if (!Array.isArray(cachedMsgs) || cachedMsgs.length === 0) {
+          setChatMessagesMemory(activeConvKey, []);
           setLoading(false);
           return;
         }
 
-        const deletedStr = await AsyncStorage.getItem(CACHE_DEL_KEY);
         const deletedSet = new Set<string>(deletedStr ? JSON.parse(deletedStr) : []);
         const visible = (cachedMsgs as LocalChatMessage[]).filter((m) => !deletedSet.has(m.id));
 
         if (isStale()) return;
-        // 函数式合并而非直接覆盖，保护首帧写入的乐观消息（如位置分享回调）
         setMessages((prev) => {
           if (!isOwnerKeyCurrent(ownerKeySnapshot)) return prev;
-          if (prev.length === 0) return visible;
-          const prevIds = new Set(prev.map((m) => m.id));
-          const merged = [...prev, ...visible.filter((m) => !prevIds.has(m.id))].sort(
-            (a, b) => (b.timestamp || 0) - (a.timestamp || 0),
-          );
-          return merged;
+          const next =
+            prev.length === 0
+              ? visible
+              : (() => {
+                  const prevIds = new Set(prev.map((m) => m.id));
+                  return [...prev, ...visible.filter((m) => !prevIds.has(m.id))].sort(
+                    (a, b) => (b.timestamp || 0) - (a.timestamp || 0),
+                  );
+                })();
+          setChatMessagesMemory(activeConvKey, next);
+          return next;
         });
         setLoading(false);
       } catch {
@@ -257,6 +354,7 @@ export function useChatMessages(
               localThumbUri: localMatch?.localThumbUri || null,
               remotePath: localMatch?.remotePath ?? null,
               remoteThumbPath: localMatch?.remoteThumbPath ?? null,
+              replyTo: remoteMsg.replyTo ?? localMatch?.replyTo ?? null,
               isRead: Boolean(remoteMsg.isRead || localMatch?.isRead),
               ...(localMatch?.status === 'failed' ? { status: 'failed' } : {}),
               ...(localMatch?.resendBlocked ? { resendBlocked: localMatch.resendBlocked } : {}),
@@ -266,6 +364,7 @@ export function useChatMessages(
           const merged = [...localOnly, ...remoteMessages]
             .filter((m) => !deletedSet.has(m.id))
             .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+          setChatMessagesMemory(activeConvKey, merged);
           AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(merged.slice(0, CACHE_LIMIT))).catch(
             () => {},
           );
@@ -306,6 +405,7 @@ export function useChatMessages(
             .map((m) => ({ ...m, clientKey: m.clientKey || m.id }));
           if (fresh.length === 0) return prev;
           const next = [...fresh, ...prev].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+          setChatMessagesMemory(activeConvKey, next);
           AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(next.slice(0, CACHE_LIMIT))).catch(
             () => {},
           );
@@ -328,9 +428,11 @@ export function useChatMessages(
                   text: m.isMe ? '你撤回了一条消息' : '对方撤回了一条消息',
                   mediaUrl: null,
                   thumbnailUrl: null,
+                  replyTo: null,
                 }
               : m,
           );
+          setChatMessagesMemory(activeConvKey, next);
           AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(next.slice(0, CACHE_LIMIT))).catch(
             () => {},
           );
@@ -339,6 +441,7 @@ export function useChatMessages(
       },
       onConversationCleared(clearedTargetId) {
         if (isStale() || clearedTargetId !== targetId) return;
+        setChatMessagesMemory(activeConvKey, []);
         setMessages([]);
         AsyncStorage.multiRemove([CACHE_MSG_KEY, CACHE_DEL_KEY]).catch(() => {});
       },
@@ -356,6 +459,7 @@ export function useChatMessages(
             return m;
           });
           if (!changed) return prev;
+          setChatMessagesMemory(activeConvKey, next);
           AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(next.slice(0, CACHE_LIMIT))).catch(
             () => {},
           );
@@ -375,6 +479,7 @@ export function useChatMessages(
             return m;
           });
           if (!changed) return prev;
+          setChatMessagesMemory(activeConvKey, next);
           AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(next.slice(0, CACHE_LIMIT))).catch(
             () => {},
           );
@@ -404,13 +509,14 @@ export function useChatMessages(
         const next = [normalized, ...prev.filter((m) => m.id !== normalized.id)].sort(
           (a, b) => (b.timestamp || 0) - (a.timestamp || 0),
         );
+        setChatMessagesMemory(convKey, next);
         AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(next.slice(0, CACHE_LIMIT))).catch(
           () => {},
         );
         return next;
       });
     },
-    [CACHE_MSG_KEY, ownerKey, isOwnerKeyCurrent],
+    [CACHE_MSG_KEY, convKey, ownerKey, isOwnerKeyCurrent],
   );
 
   const patchMessage = useCallback(
@@ -422,13 +528,14 @@ export function useChatMessages(
         const next = prev.map((m) =>
           m.id === id ? { ...m, ...patch, clientKey: m.clientKey || m.id } : m,
         );
+        setChatMessagesMemory(convKey, next);
         AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(next.slice(0, CACHE_LIMIT))).catch(
           () => {},
         );
         return next;
       });
     },
-    [CACHE_MSG_KEY, ownerKey, isOwnerKeyCurrent],
+    [CACHE_MSG_KEY, convKey, ownerKey, isOwnerKeyCurrent],
   );
 
   const revokeMessage = useCallback(
@@ -449,9 +556,11 @@ export function useChatMessages(
                 text: '你撤回了一条消息',
                 mediaUrl: null,
                 thumbnailUrl: null,
+                replyTo: null,
               }
             : m,
         );
+        setChatMessagesMemory(convKey, next);
         AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(next.slice(0, CACHE_LIMIT))).catch(
           () => {},
         );
@@ -465,6 +574,7 @@ export function useChatMessages(
           setMessages((prev) => {
             if (!isOwnerKeyCurrent(ownerKeySnapshot)) return prev;
             const rolled = prev.map((m) => (m.id === id ? snap : m));
+            setChatMessagesMemory(convKey, rolled);
             AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(rolled.slice(0, CACHE_LIMIT))).catch(
               () => {},
             );
@@ -475,7 +585,7 @@ export function useChatMessages(
       }
       return { ok: true };
     },
-    [user?.id, targetId, CACHE_MSG_KEY, ownerKey, isOwnerKeyCurrent],
+    [user?.id, targetId, CACHE_MSG_KEY, convKey, ownerKey, isOwnerKeyCurrent],
   );
 
   const deleteMessage = useCallback(
@@ -485,6 +595,7 @@ export function useChatMessages(
       setMessages((prev) => {
         if (!isOwnerKeyCurrent(ownerKeySnapshot)) return prev;
         const next = prev.filter((m) => m.id !== id);
+        setChatMessagesMemory(convKey, next);
         AsyncStorage.setItem(CACHE_MSG_KEY, JSON.stringify(next.slice(0, CACHE_LIMIT))).catch(
           () => {},
         );
@@ -505,7 +616,7 @@ export function useChatMessages(
         await deleteAgoraSingleMessage(targetId, id, user?.id);
       }
     },
-    [CACHE_MSG_KEY, CACHE_DEL_KEY, targetId, user?.id, ownerKey, isOwnerKeyCurrent],
+    [CACHE_MSG_KEY, CACHE_DEL_KEY, convKey, targetId, user?.id, ownerKey, isOwnerKeyCurrent],
   );
 
   const loadMoreMessages = useCallback(async (): Promise<void> => {
@@ -544,7 +655,9 @@ export function useChatMessages(
           .filter((m) => !existingIds.has(m.id))
           .map((m) => ({ ...m, clientKey: m.clientKey || m.id }));
         if (toAdd.length === 0) return prev;
-        return [...prev, ...toAdd].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        const next = [...prev, ...toAdd].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        setChatMessagesMemory(convKey, next);
+        return next;
       });
     } catch {
       // 离线静默保留现有消息
@@ -552,7 +665,7 @@ export function useChatMessages(
       loadingMoreRef.current = false;
       setLoadingMore(false);
     }
-  }, [user, targetId, hasMore, ownerKey, isOwnerKeyCurrent, CACHE_DEL_KEY]);
+  }, [user, targetId, hasMore, ownerKey, isOwnerKeyCurrent, CACHE_DEL_KEY, convKey]);
 
   return {
     messages,

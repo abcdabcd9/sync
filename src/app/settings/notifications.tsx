@@ -1,30 +1,36 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, AppState, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Notifications from 'expo-notifications';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
 import { useAppSettings } from '../../hooks/useAppSettings';
+import {
+  getCachedNotificationPermissionSync,
+  setCachedNotificationPermissionSync,
+} from '../../services/coldStartHydration';
+import { getActiveDevicePushToken } from '../../hooks/usePushNotifications';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
 import SwitchRow from '../../components/settings/SwitchRow';
 import SemanticIcon from '../../components/ui/SemanticIcon';
-import { useSharedTypography } from '../../components/ui/sharedTypography';
+import { scaleTextStyle, useSharedTypography } from '../../components/ui/sharedTypography';
 import { profileColors, profileType } from '../../components/profile/profileDesign';
 
-const VIBRATE_PREF_KEY = '@app_settings_notify_vibrate';
-
 export default function NotificationSettingsScreen() {
-  const { isDark } = useAppTheme();
+  const { isDark, fontScale = 1 } = useAppTheme();
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const { settings, updateSetting } = useAppSettings();
+  const isAndroid = Platform.OS === 'android';
+  const hasRemotePushToken = Boolean(getActiveDevicePushToken());
 
-  const [permission, setPermission] = useState('undetermined');
-  const [notifyVibrate, setNotifyVibrate] = useState(true);
+  const [permission, setPermission] = useState(
+    () => getCachedNotificationPermissionSync() ?? 'undetermined',
+  );
 
   const refreshPermission = useCallback(async () => {
     try {
       const res = await Notifications.getPermissionsAsync();
+      setCachedNotificationPermissionSync(res.status);
       setPermission(res.status);
     } catch (e) {
       console.warn('⚠️ 读取通知权限失败:', (e as { message?: string } | null)?.message ?? e);
@@ -32,36 +38,27 @@ export default function NotificationSettingsScreen() {
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      await refreshPermission();
-      try {
-        const saved = await AsyncStorage.getItem(VIBRATE_PREF_KEY);
-        if (!cancelled && saved !== null) {
-          setNotifyVibrate(saved !== 'false');
-        }
-      } catch {
-        // 忽略本地读取异常
-      }
-    })();
+    const t = setTimeout(() => {
+      void refreshPermission();
+    }, 0);
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') void refreshPermission();
     });
     return () => {
-      cancelled = true;
+      clearTimeout(t);
       sub.remove();
     };
   }, [refreshPermission]);
 
   const handleToggleVibrate = (next: boolean) => {
-    setNotifyVibrate(next);
-    AsyncStorage.setItem(VIBRATE_PREF_KEY, next ? 'true' : 'false').catch(() => {});
+    updateSetting('notifyVibrate', next);
   };
 
   const handleRequestPermission = async () => {
     haptic.light();
     try {
       const res = await Notifications.requestPermissionsAsync();
+      setCachedNotificationPermissionSync(res.status);
       setPermission(res.status);
       if (res.status === 'granted') {
         haptic.success();
@@ -107,14 +104,50 @@ export default function NotificationSettingsScreen() {
             accessibilityRole="button"
             accessibilityLabel={`通知权限，${permissionLabel}`}
           >
-            <Text style={[profileType.rowTitle, font('400'), styles.textWrap, { color: palette.primaryText }]}>
+            <Text style={[scaleTextStyle(profileType.rowTitle, fontScale), font('400'), styles.textWrap, { color: palette.primaryText }]}>
               通知权限
             </Text>
-            <Text style={[profileType.rowValue, font('500'), { color: permissionColor }]}>
+            <Text style={[scaleTextStyle(profileType.rowValue, fontScale), font('500'), { color: permissionColor }]}>
               {permissionLabel}
             </Text>
           </Pressable>
         </View>
+        {isAndroid && (
+          <View style={styles.rowWrap}>
+            <Pressable
+              style={({ pressed }) => [
+                styles.row,
+                { borderBottomWidth: 1, borderBottomColor: palette.separator },
+                pressed && styles.pressed,
+              ]}
+              onPress={() => {
+                haptic.light();
+                void Linking.openSettings();
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="后台运行与省电设置"
+            >
+              <View style={styles.textWrap}>
+                <Text style={[scaleTextStyle(profileType.rowTitle, fontScale), font('400'), { color: palette.primaryText }]}>
+                  后台运行与省电
+                </Text>
+                <Text
+                  style={[
+                    scaleTextStyle(profileType.tileSubtitle, fontScale),
+                    font('400'),
+                    styles.rowDesc,
+                    { color: palette.secondaryText },
+                  ]}
+                >
+                  {hasRemotePushToken
+                    ? '设为「电池无限制」可提升后台消息到达率'
+                    : '建议设为「允许后台 / 电池无限制」以持续接收提醒'}
+                </Text>
+              </View>
+              <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
+            </Pressable>
+          </View>
+        )}
         <View style={styles.rowWrap}>
           <Pressable
             style={({ pressed }) => [styles.row, pressed && styles.pressed]}
@@ -125,7 +158,7 @@ export default function NotificationSettingsScreen() {
             accessibilityRole="button"
             accessibilityLabel="打开系统设置"
           >
-            <Text style={[profileType.rowTitle, font('400'), styles.textWrap, { color: palette.accent }]}>
+            <Text style={[scaleTextStyle(profileType.rowTitle, fontScale), font('400'), styles.textWrap, { color: palette.accent }]}>
               打开系统设置
             </Text>
             <SemanticIcon name="chevronRight" size={13} color={palette.mutedText} />
@@ -157,7 +190,7 @@ export default function NotificationSettingsScreen() {
         <SwitchRow
           title="振动"
           desc="提醒时触发设备振动"
-          value={notifyVibrate}
+          value={settings.notifyVibrate !== false}
           onValueChange={handleToggleVibrate}
           isLast
         />
@@ -183,6 +216,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   textWrap: { flex: 1 },
+  rowDesc: { marginTop: 3 },
   hint: { fontSize: 12, lineHeight: 18, marginTop: 14, paddingHorizontal: 8 },
   pressed: Platform.OS === 'ios' ? { opacity: 0.68 } : {},
 });

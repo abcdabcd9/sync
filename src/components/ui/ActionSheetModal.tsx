@@ -49,7 +49,21 @@ export default function ActionSheetModal({
     fn?.();
   }, []);
 
-  const sheetBg = isDark ? 'rgba(42, 43, 48, 0.96)' : 'rgba(255, 255, 255, 0.96)';
+  const sheetBg =
+    Platform.OS === 'android'
+      ? isDark
+        ? '#2A2B30'
+        : '#FFFFFF'
+      : isDark
+        ? 'rgba(42, 43, 48, 0.96)'
+        : 'rgba(255, 255, 255, 0.96)';
+  const androidSurfaceBorder =
+    Platform.OS === 'android'
+      ? {
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.08)',
+        }
+      : undefined;
   const pressedBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(23, 23, 26, 0.05)';
   const separator = isDark ? '#34353A' : '#E2E2E8';
   const primaryText = isDark ? '#F5F5F7' : '#17171A';
@@ -76,7 +90,7 @@ export default function ActionSheetModal({
           { paddingBottom: Math.max(insets.bottom, 12) },
         ]}
       >
-        <View style={[styles.groupCard, { backgroundColor: sheetBg }]}>
+        <View style={[styles.groupCard, androidSurfaceBorder, { backgroundColor: sheetBg }]}>
           {title ? (
             <View style={[styles.headerRow, { borderBottomColor: separator }]}>
               <Text
@@ -140,6 +154,7 @@ export default function ActionSheetModal({
           }}
           style={({ pressed }) => [
             styles.cancelCard,
+            androidSurfaceBorder,
             { backgroundColor: sheetBg },
             pressed && { backgroundColor: pressedBg },
           ]}
@@ -171,7 +186,7 @@ const styles = StyleSheet.create({
         shadowOpacity: 0.14,
         shadowRadius: 24,
       },
-      default: { elevation: 8 },
+      default: { elevation: 0 },
     }),
   },
   headerRow: {
@@ -208,7 +223,7 @@ const styles = StyleSheet.create({
         shadowOpacity: 0.12,
         shadowRadius: 18,
       },
-      default: { elevation: 6 },
+      default: { elevation: 0 },
     }),
   },
   cancelText: {

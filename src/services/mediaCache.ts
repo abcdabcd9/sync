@@ -86,6 +86,9 @@ export function setMediaCacheOwner(ownerId: string | null, forceBump = false): n
     currentOwnerId = next;
     currentEpoch += 1;
   }
+  if (next) {
+    void initIndex();
+  }
   return currentEpoch;
 }
 
@@ -221,10 +224,26 @@ const initIndex = async (): Promise<void> => {
   return initIndexPromise;
 };
 
-const saveIndex = async (): Promise<void> => {
+export const preloadMediaCacheIndex = (): Promise<void> => initIndex();
+
+let saveIndexTimer: ReturnType<typeof setTimeout> | null = null;
+
+export const flushMediaCacheIndex = async (): Promise<void> => {
+  if (saveIndexTimer) {
+    clearTimeout(saveIndexTimer);
+    saveIndexTimer = null;
+  }
   try {
     await AsyncStorage.setItem(INDEX_KEY, JSON.stringify(mediaIndex));
   } catch {}
+};
+
+const saveIndex = async (): Promise<void> => {
+  if (saveIndexTimer) return;
+  saveIndexTimer = setTimeout(() => {
+    saveIndexTimer = null;
+    void AsyncStorage.setItem(INDEX_KEY, JSON.stringify(mediaIndex)).catch(() => {});
+  }, 300);
 };
 
 /**

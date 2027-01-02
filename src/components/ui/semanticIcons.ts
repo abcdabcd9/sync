@@ -75,6 +75,7 @@ export const iconRegistry = {
   phone: { ios: 'sf:phone', android: 'call-outline' },
   videocam: { ios: 'sf:video', android: 'videocam-outline' },
   copy: { ios: 'sf:doc.on.doc', android: 'copy-outline' },
+  forward: { ios: 'sf:arrowshape.turn.up.right', android: 'arrow-redo-outline' },
   star: { ios: 'sf:star.fill', android: 'star' },
   starOutline: { ios: 'sf:star', android: 'star-outline' },
   revoke: { ios: 'sf:arrow.uturn.backward', android: 'arrow-undo-outline' },
@@ -85,6 +86,7 @@ export const iconRegistry = {
   folder: { ios: 'sf:folder', android: 'folder-outline' },
   personCircle: { ios: 'sf:person.circle', android: 'person-circle-outline' },
   chatBubbles: { ios: 'sf:bubble.left.and.bubble.right', android: 'chatbubbles-outline' },
+  textCursor: { ios: 'sf:text.cursor', android: 'text-outline' },
 } as const satisfies Record<string, IconDefinition>;
 
 export type SemanticIconName = keyof typeof iconRegistry;

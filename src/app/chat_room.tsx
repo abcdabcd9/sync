@@ -1,6 +1,6 @@
 // --- START OF FILE src/app/chat_room.tsx ---
 import type { ChatRoomParams } from '../types/navigation';
-import React, { useState, useEffect, useCallback, useSyncExternalStore } from 'react';
+import React, { useCallback, useSyncExternalStore } from 'react';
 import { View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery } from 'convex/react';
@@ -9,7 +9,8 @@ import { useAuth } from '../hooks/useAuth';
 import { StatusBar } from 'expo-status-bar';
 import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
-import { convexClient } from '../services/convex';
+import { getCachedFriendSync } from '../hooks/chat/useChatList';
+import { useOutboxFriendMetaOverlay } from '../services/offlineOutbox';
 import {
   clearPendingChatLocation,
   getPendingChatLocation,
@@ -44,20 +45,31 @@ export default function ChatRoomScreen() {
   const { isDark } = useAppTheme();
   const chatTheme = isDark ? chatColors.dark : chatColors.light;
   const router = useRouter();
-  const { user } = useAuth()!;
-  const { targetId, targetName, locLat, locLng, locLabel } = useLocalSearchParams<
-    Partial<ChatRoomParams> & { locLat?: string; locLng?: string; locLabel?: string }
+  const { user, isConvexAuthenticated } = useAuth()!;
+  const { targetId, targetName, jumpMsgId, locLat, locLng, locLabel } = useLocalSearchParams<
+    Partial<ChatRoomParams> & { jumpMsgId?: string; locLat?: string; locLng?: string; locLabel?: string }
   >();
 
-  // 实时订阅好友列表，修改备注/对方改昵称后聊天室顶部标题无需返回立即生效
-  const liveFriends = useQuery(api.friends.listFriends, user && targetId ? {} : 'skip');
+  // 实时订阅好友列表 + 叠加离线备注覆盖层，离线改备注后回到聊天室顶部标题零延迟生效
+  const liveFriends = useQuery(
+    api.friends.listFriends,
+    user && isConvexAuthenticated && targetId ? {} : 'skip',
+  );
   const liveFriend = liveFriends?.find((f) => f.id === targetId) ?? null;
-  const liveFriendUsername = liveFriend?.username?.trim() || '';
+  const cachedFriend = getCachedFriendSync(user?.id, targetId);
+  const friendMetaOverlay = useOutboxFriendMetaOverlay(user?.id, targetId);
+  const liveFriendUsername = (liveFriend?.username ?? cachedFriend?.username ?? '').trim();
   const cleanLiveUsername = liveFriendUsername.includes('@')
     ? liveFriendUsername.split('@')[0]!
     : liveFriendUsername;
   const liveFriendTitle =
-    liveFriend?.remark?.trim() || liveFriend?.nickname?.trim() || cleanLiveUsername || '';
+    (friendMetaOverlay?.remark !== undefined ? friendMetaOverlay.remark.trim() : '') ||
+    liveFriend?.remark?.trim() ||
+    liveFriend?.nickname?.trim() ||
+    cachedFriend?.remark?.trim() ||
+    cachedFriend?.nickname?.trim() ||
+    cleanLiveUsername ||
+    '';
 
   // 订阅来自 /chat/location 的一次性内存位置回传（校验当前账号归属 + router.back() 零压栈重复）
   const slotLocation = useSyncExternalStore(
@@ -69,56 +81,21 @@ export default function ChatRoomScreen() {
     if (targetId) clearPendingChatLocation(targetId);
   }, [targetId]);
 
-  // 标题自我修复：路由参数无效时，按 targetId 反查 profiles 拿真实昵称
-  const [fetchedTitle, setFetchedTitle] = useState<{ id: string; name: string } | null>(null);
+  // 标题自我修复：改用响应式 useQuery，离线进页后联网自动补齐无需重进
+  const fallbackProfiles = useQuery(
+    api.users.getProfilesByIds,
+    user && isConvexAuthenticated && targetId && !liveFriendTitle && isInvalidTitle(targetName)
+      ? { ids: [targetId as Id<'users'>] }
+      : 'skip',
+  );
+  const fallbackProfileTitle = fallbackProfiles?.[0] ? pickDisplayName(fallbackProfiles[0]) || '' : '';
 
-  useEffect(() => {
-    if (!isInvalidTitle(targetName) || !targetId || !user) {
-      return undefined;
-    }
-
-    let cancelled = false;
-    (async () => {
-      let timer: ReturnType<typeof setTimeout> | null = null;
-      try {
-        if (!convexClient || !convexClient.connectionState().isWebSocketConnected) {
-          if (!cancelled) setFetchedTitle({ id: targetId, name: '' });
-          return;
-        }
-        const rows = await Promise.race([
-          convexClient.query(api.users.getProfilesByIds, {
-            ids: [targetId as Id<'users'>],
-          }),
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error('TITLE_LOOKUP_TIMEOUT')), 6000);
-          }),
-        ]);
-        const data = rows?.[0] ?? null;
-
-        if (cancelled) return;
-        if (!data) {
-          setFetchedTitle({ id: targetId, name: '' });
-          return;
-        }
-        setFetchedTitle({ id: targetId, name: pickDisplayName(data) || '' });
-      } catch {
-        if (!cancelled) setFetchedTitle({ id: targetId, name: '' });
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
-    })();
-
-    return () => { cancelled = true; };
-  }, [targetId, targetName, user]);
-
-  // 最终展示名：实时好友备注/昵称优先，其次参数与异步反查，仍为空则用中性占位
+  // 最终展示名：离线备注/实时好友备注优先，其次路由参数与响应式反查，仍为空则用中性占位
   const resolvedName = liveFriendTitle
     ? liveFriendTitle
     : !isInvalidTitle(targetName)
       ? targetName!
-      : fetchedTitle && fetchedTitle.id === targetId
-        ? fetchedTitle.name
-        : '';
+      : fallbackProfileTitle;
   const displayName = resolvedName || '好友';
 
   return (
@@ -128,6 +105,7 @@ export default function ChatRoomScreen() {
         targetId={targetId!}
         targetName={displayName}
         isTabletMode={false}
+        initialJumpMsgId={typeof jumpMsgId === 'string' && jumpMsgId ? jumpMsgId : undefined}
         pendingLocation={
           slotLocation
             ? {

@@ -146,6 +146,22 @@ export interface BrowserSessionProviderProps {
 const BrowserSessionContext = createContext<BrowserSessionContextValue | null>(null);
 const BrowserSettingsContext = createContext<BrowserSettingsContextValue | null>(null);
 
+const browserLastUrlMemory = new Map<string, string | null>();
+
+export async function preloadBrowserLastUrl(userId: string | null | undefined): Promise<void> {
+  const key = buildLastUrlKey(userId ?? null);
+  if (!key || !userId) return;
+  try {
+    const cached = await AsyncStorage.getItem(key);
+    browserLastUrlMemory.set(userId, cached && isSafeUrl(cached) ? cached : null);
+  } catch {}
+}
+
+export function clearBrowserLastUrlMemory(userId: string | null | undefined): void {
+  if (!userId) return;
+  browserLastUrlMemory.delete(userId);
+}
+
 export function BrowserSessionProvider({
   children,
   userId: userIdProp = null,
@@ -172,9 +188,11 @@ export function BrowserSessionProvider({
   useEffect(() => {
     pendingResumeRef.current = pendingResume;
   }, [pendingResume]);
-  // 🕘 上次访问网址（持久化到 AsyncStorage）
-  const [lastUrl, setLastUrlState] = useState<string | null>(null);
-  const lastUrlRef = useRef<string | null>(null);
+  // 🕘 上次访问网址（持久化到 AsyncStorage，第 0 帧同步命中冷启动内存镜像）
+  const [lastUrl, setLastUrlState] = useState<string | null>(() =>
+    userId ? browserLastUrlMemory.get(userId) ?? null : null,
+  );
+  const lastUrlRef = useRef<string | null>(lastUrl);
   useEffect(() => {
     lastUrlRef.current = lastUrl;
   }, [lastUrl]);
@@ -211,7 +229,7 @@ export function BrowserSessionProvider({
   //    避免「旧账号网址泄漏给新账号」的中间帧。
   if (stateOwner !== userId) {
     setStateOwner(userId);
-    setLastUrlState(null);
+    setLastUrlState(userId ? browserLastUrlMemory.get(userId) ?? null : null);
     setPendingUrlState(null);
     // 🎬 账号切换：必须清空待续播任务，避免 A 的续播请求作用到 B 的播放器
     setPendingResumeState(null);
@@ -256,7 +274,8 @@ export function BrowserSessionProvider({
       try {
         const cached = await AsyncStorage.getItem(key);
         // 🛡️ 读取期间账号已切换 → 丢弃
-        if (alive && lastUrlOwnerRef.current === userId && cached && isSafeUrl(cached)) {
+        if (alive && userId && lastUrlOwnerRef.current === userId && cached && isSafeUrl(cached)) {
+          browserLastUrlMemory.set(userId, cached);
           setLastUrlState(cached);
         }
       } catch {}
@@ -410,6 +429,7 @@ export function BrowserSessionProvider({
         return;
       if (lastUrlRef.current === url) return;
       lastUrlRef.current = url;
+      if (ownerAtCreate) browserLastUrlMemory.set(ownerAtCreate, url);
       setLastUrlState(url);
       AsyncStorage.setItem(key, url).catch(() => {});
     },

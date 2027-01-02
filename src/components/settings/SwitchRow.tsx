@@ -3,7 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
 import FigmaSwitch from '../ui/FigmaSwitch';
-import { useSharedTypography } from '../ui/sharedTypography';
+import { scaleTextStyle, useSharedTypography } from '../ui/sharedTypography';
 import { profileColors, profileType } from '../profile/profileDesign';
 
 /**
@@ -27,7 +27,7 @@ export default function SwitchRow({
   isLast = false,
   disabled = false,
 }: SwitchRowProps) {
-  const { isDark } = useAppTheme();
+  const { isDark, fontScale = 1 } = useAppTheme();
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
 
@@ -48,11 +48,11 @@ export default function SwitchRow({
         ]}
       >
         <View style={styles.textWrap}>
-          <Text style={[profileType.rowTitle, font('400'), { color: palette.primaryText }]}>
+          <Text style={[scaleTextStyle(profileType.rowTitle, fontScale), font('400'), { color: palette.primaryText }]}>
             {title}
           </Text>
           {desc ? (
-            <Text style={[profileType.tileSubtitle, font('400'), styles.desc, { color: palette.secondaryText }]}>
+            <Text style={[scaleTextStyle(profileType.tileSubtitle, fontScale), font('400'), styles.desc, { color: palette.secondaryText }]}>
               {desc}
             </Text>
           ) : null}

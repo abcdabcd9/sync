@@ -2,9 +2,11 @@
 import type { AuthContextValue } from '../types/auth';
 import type { ThemeColors } from '../types/settings';
 import React, { useEffect } from 'react';
-import { AppState, DeviceEventEmitter, View, Text, StyleSheet, Platform, Pressable } from 'react-native';
+import { ActivityIndicator, AppState, DeviceEventEmitter, View, Text, StyleSheet, Platform, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, useRouter, useSegments } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
+import * as SplashScreen from 'expo-splash-screen';
 import { HealthProvider, useHealthData } from '../hooks/useHealthData';
 import { CinemaProvider } from '../hooks/useCinema';
 import { BrowserSessionProvider } from '../context/BrowserSessionContext';
@@ -21,20 +23,41 @@ import {
   convexClient,
   convexSecureStorage,
   isConvexConfigured,
+  nudgeConvexOnForeground,
 } from '../services/convex';
 import { isRtcCallActive } from '../services/agoraRtc';
 import { flushOutboxNow } from '../services/offlineOutbox';
 import { reconnectAgoraChatIfNeeded } from '../services/agoraChat';
 import { retryHealthV2PendingSync } from '../hooks/health/useHealthV2Store';
 import { triggerSignedUrlRetry } from '../hooks/chat/useSignedMediaUrl';
+import { flushMediaCacheIndex } from '../services/mediaCache';
+import { flushAvatarDiskCacheIndex } from '../services/avatarDiskCache';
+import {
+  getLastActiveTabSync,
+  hydrateColdStartBase,
+  hydrateColdStartForUser,
+  isColdStartHydratedForUser,
+  isInitialTabSettled,
+  subscribeInitialTabSettled,
+} from '../services/coldStartHydration';
 import ChatCallOverlay from '../components/chat/ChatCallOverlay';
 import InAppNotificationBanner from '../components/ui/InAppNotificationBanner';
+import {
+  consumePendingNotificationNav,
+  peekPendingNotificationNav,
+  subscribePendingNotificationNav,
+} from '../services/inAppNotificationBus';
 import { useAccountSwitcher } from '../hooks/useAccountSwitcher';
 import { subscribeAccountVault } from '../services/accountSessionVault';
 import {
+  nudgeSecondaryWatchersOnForeground,
   stopAllSecondaryWatchers,
   syncSecondaryAccountWatchers,
 } from '../services/multiAccountWatcher';
+
+// 原生启动屏保持覆盖直至本地持久化缓存全部水合到内存，消除冷启动白屏/骨架屏/头像刷新闪烁
+void SplashScreen.preventAutoHideAsync().catch(() => {});
+void hydrateColdStartBase();
 
 // 🔒 安全审计 #10：无需登录即可访问的公开路由白名单
 const PUBLIC_ROUTES = new Set<string | undefined>(['auth']);
@@ -95,15 +118,34 @@ export function computeAuthRedirect({
 function RootNavigation() {
   const { isInitialized } = useHealthData()!; // RootLayout installs HealthProvider before RootNavigation.
   // 🎨 统一主题控制权：跟随系统 / 强制浅色 / 强制深色
-  const { colors: palette } = useAppTheme();
+  const { colors: palette, isDark, isThemeLoaded } = useAppTheme();
 
   // 🔒 安全审计 #10：全局登录态守卫
   const { user, isAuthLoading, authError, retrySession, isIdentityTransitioning } = useAuth()!; // RootLayout installs AuthProvider before RootNavigation.
   const router = useRouter();
   const segments = useSegments();
   const [hasMountedStack, setHasMountedStack] = React.useState(false);
+  const [hydratedUid, setHydratedUid] = React.useState<string | null>(() =>
+    user?.id && isColdStartHydratedForUser(user.id) ? user.id : null,
+  );
+  const splashHiddenRef = React.useRef(false);
 
   usePushNotifications();
+
+  // 在原生 Splash 退出前把当前账号的全部本地持久化缓存一次性水合到内存
+  useEffect(() => {
+    const uid = user?.id ?? null;
+    if (!uid || isColdStartHydratedForUser(uid)) {
+      return;
+    }
+    let cancelled = false;
+    void hydrateColdStartForUser(uid).finally(() => {
+      if (!cancelled) setHydratedUid(uid);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
 
   // 全局基线放开横竖屏自适应（ALL_BUT_UPSIDE_DOWN），避免离开影院后全软件被强制锁死竖屏
   useEffect(() => claimCinemaOrientation('adaptive'), []);
@@ -113,54 +155,137 @@ function RootNavigation() {
   const isPrivacyPolicyRoute =
     currentRoute === 'settings' && (segments as string[])[1] === 'privacy-policy';
 
-  // 🛡️ P0.3 iOS-02 修复：路由决策统一由纯函数 computeAuthRedirect 给出。
-  //    关键点：未登录（!user）时**不再**受 isInitialized 阻塞，直接跳 /auth，
-  //    从而打破「白屏占位」与「跳转守卫」共用 isInitialized 造成的死锁。
+  const isColdHydratingUser =
+    Boolean(user?.id) && hydratedUid !== user?.id && !isColdStartHydratedForUser(user?.id);
+
   const redirectTarget = isPrivacyPolicyRoute
     ? null
     : computeAuthRedirect({
         user,
         isAuthLoading,
         authError,
-        isInitialized,
+        isInitialized: isInitialized && !isColdHydratingUser,
         isPublicRoute,
         isIdentityTransitioning,
       });
 
-  const isOverlayMasking = isIdentityTransitioning || isAuthLoading || (Boolean(user) && !isInitialized);
+  const isOverlayMasking =
+    isIdentityTransitioning ||
+    !isThemeLoaded ||
+    isAuthLoading ||
+    (Boolean(user) && (!isInitialized || isColdHydratingUser));
 
   if (!authError && !isOverlayMasking && !hasMountedStack) {
     setHasMountedStack(true);
   }
 
+  const [pendingNavTick, setPendingNavTick] = React.useState(0);
   useEffect(() => {
-    // 仅在确有跳转目标时执行；此时下方渲染分支保证 Stack（导航器）已挂载，
-    // 满足「不得在导航器未挂载时调用 router.replace()」的约束。
-    if (redirectTarget) {
+    return subscribePendingNotificationNav(() => setPendingNavTick((t) => t + 1));
+  }, []);
+
+  const [tabSettled, setTabSettled] = React.useState(() => isInitialTabSettled());
+  useEffect(() => {
+    if (tabSettled) return;
+    return subscribeInitialTabSettled(() => setTabSettled(true));
+  }, [tabSettled]);
+
+  // 仅当已登录且上次退出不在首页时，等待 TabsLayout 落位到目标 Tab 后再隐藏原生 Splash，彻底消除首页↔目标页闪烁
+  const needsWaitInitialTab =
+    Boolean(user?.id) &&
+    !isPublicRoute &&
+    !redirectTarget &&
+    getLastActiveTabSync(user?.id) !== 'index' &&
+    !tabSettled;
+
+  // 所有本地缓存、主题与首屏目标 Tab 全部落位后再隐藏原生 Splash（避免未登录闪主页、或上次 Tab 闪首页）
+  useEffect(() => {
+    if (splashHiddenRef.current) return;
+    if (authError || (!isOverlayMasking && !redirectTarget && !needsWaitInitialTab)) {
+      splashHiddenRef.current = true;
+      let raf2: number | null = null;
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => {
+          void SplashScreen.hideAsync().catch(() => {});
+        });
+      });
+      return () => {
+        cancelAnimationFrame(raf1);
+        if (raf2 !== null) cancelAnimationFrame(raf2);
+      };
+    }
+    const safety = setTimeout(() => {
+      if (!splashHiddenRef.current) {
+        splashHiddenRef.current = true;
+        void SplashScreen.hideAsync().catch(() => {});
+      }
+    }, 1200);
+    return () => clearTimeout(safety);
+  }, [authError, isOverlayMasking, redirectTarget, needsWaitInitialTab]);
+
+  useEffect(() => {
+    if (redirectTarget && hasMountedStack) {
       router.replace(redirectTarget);
     }
-  }, [redirectTarget, router]);
+  }, [redirectTarget, router, hasMountedStack]);
+
+  // 切号完成且遮罩撤除后，原子消费待跳转的推送/通知目标，彻底根治被根路由守卫覆盖的竞态
+  useEffect(() => {
+    if (!hasMountedStack || isOverlayMasking || redirectTarget) return;
+    const target = peekPendingNotificationNav();
+    if (!target) return;
+    if (target.recipientId && user?.id !== target.recipientId) return;
+    const consumed = consumePendingNotificationNav();
+    if (!consumed) return;
+    if (router.canDismiss()) {
+      try {
+        router.dismissAll();
+      } catch {}
+    }
+    const raf = requestAnimationFrame(() => {
+      if (consumed.type === 'chat' && consumed.targetId) {
+        router.push({
+          pathname: '/chat_room',
+          params: { targetId: consumed.targetId, targetName: consumed.targetName || '' },
+        });
+      } else if (consumed.type === 'friend_request') {
+        router.push('/chat/contacts');
+      } else if (consumed.type === 'cinema') {
+        if (consumed.roomId) {
+          router.push({ pathname: '/cinema', params: { roomId: consumed.roomId } });
+        } else {
+          router.push('/cinema');
+        }
+      } else if (consumed.type === 'health') {
+        router.push('/health');
+      } else if (consumed.type === 'call') {
+        router.push('/(tabs)/chat');
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [hasMountedStack, isOverlayMasking, redirectTarget, user?.id, router, pendingNavTick]);
 
   // 🔒 Batch C：安全存储不可用 → 显式失败页（冻结会话使用，提供重试）。
-  //    此分支 redirectTarget 恒为 null（computeAuthRedirect 已对 authError 返回 null），
-  //    故不会在错误页状态下触发跳转。
   if (authError) {
     return <AuthStorageErrorView code={authError.code} onRetry={retrySession} palette={palette} />;
   }
 
-  // 首次冷启动尚未挂载 Stack 前保持占位；一旦 Stack 已挂载，切号/重载本地存储期间改用顶层遮罩覆盖，
-  // 绝不卸载整棵 Stack / InAppNotificationBanner，彻底避免跨账号通知跳转被吞掉！
+  // 首次冷启动尚未挂载 Stack 前保持占位（此时原生 Splash 正在盖着，用户零感知）；
+  // 一旦 Stack 已挂载，切号期间改用顶层遮罩覆盖，绝不卸载整棵 Stack / InAppNotificationBanner。
   if (!hasMountedStack && isOverlayMasking) {
     return <View style={{ flex: 1, backgroundColor: palette.background }} />;
   }
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
+      <StatusBar style={isDark ? 'light' : 'dark'} />
       <Stack
         screenOptions={{
           headerShown: false,
           gestureEnabled: true,
           gestureDirection: 'horizontal',
+          // 高内存机型策略：保持已挂载的二级页面（聊天室/放映厅/浏览器）渲染树鲜活不冻结，切回零卡顿
+          freezeOnBlur: false,
           // iOS 保留系统原生贝塞尔推拉与跟手右滑（不人为压缩时长）；Android 使用 280ms ios_from_right，
           // 搭配不透明页面底色，彻底消除淡入淡出造成的「减弱动态效果」错觉。
           animation: Platform.OS === 'android' ? 'ios_from_right' : 'default',
@@ -188,8 +313,26 @@ function RootNavigation() {
       {hasMountedStack && isOverlayMasking ? (
         <View
           pointerEvents="auto"
-          style={[StyleSheet.absoluteFill, { backgroundColor: palette.background, zIndex: 99999 }]}
-        />
+          style={[
+            StyleSheet.absoluteFill,
+            {
+              backgroundColor: palette.background,
+              zIndex: 99999,
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 12,
+            },
+          ]}
+        >
+          {isIdentityTransitioning ? (
+            <>
+              <ActivityIndicator size="small" color={isDark ? '#0A84FF' : '#007AFF'} />
+              <Text style={{ fontSize: 14, fontWeight: '500', color: palette.textSecondary }}>
+                正在切换账号…
+              </Text>
+            </>
+          ) : null}
+        </View>
       ) : null}
     </View>
   );
@@ -236,41 +379,92 @@ function MultiAccountBridge() {
 
 /**
  * 全局断网重连 & 前后台切换静默同步桥：
- * - Convex WebSocket 重连或 App 回到前台时，后台静默回放离线队列、补传健康 V2 快照、重签离线失败的媒体 URL，
- *   并广播 `SYNC_NETWORK_RECONNECTED` 通知聊天室静默补发离线消息——全程零弹窗、零闪回、不打断当前页面。
+ * - 回前台首帧仅轻量唤醒可能处于长退避中的 Convex WebSocket（零主线程阻塞）；
+ * - 其余后台补传/重连统一延后至转场动画与首屏渲染完成后分批执行，并在 2.5s 窗口内合并
+ *   `AppState active` 与 `WebSocket reconnected` 双事件，彻底消除切回前台瞬间的卡顿与惊群效应。
  */
 function OfflineSyncBridge() {
   const { user } = useAuth()!;
   const conn = useConvexConnectionState();
   const prevConnectedRef = React.useRef<boolean>(false);
+  const lastBackgroundAtRef = React.useRef<number | null>(null);
+  const lastSyncBurstAtRef = React.useRef<number>(0);
+  const deferredTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rafRef = React.useRef<number | null>(null);
+
+  const cancelDeferredSync = React.useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (deferredTimerRef.current) {
+      clearTimeout(deferredTimerRef.current);
+      deferredTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleDeferredSyncBurst = React.useCallback(
+    (uid: string, opts?: { force?: boolean; bgDurationMs?: number }) => {
+      const now = Date.now();
+      if (!opts?.force && now - lastSyncBurstAtRef.current < 2500) return;
+
+      cancelDeferredSync();
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null;
+        deferredTimerRef.current = setTimeout(() => {
+          deferredTimerRef.current = null;
+          if (AppState.currentState !== 'active') return;
+          const wsOnline = Boolean(convexClient?.connectionState().isWebSocketConnected);
+          nudgeSecondaryWatchersOnForeground(opts?.bgDurationMs ?? 0);
+          void reconnectAgoraChatIfNeeded(uid);
+          // 若此时主 WS 正在半开重连途中尚未连通，跳过本次空跑广播，交由随后真实 WS 重连边沿一次性触发（消除双次惊群）
+          if (!wsOnline) return;
+          lastSyncBurstAtRef.current = Date.now();
+          void flushOutboxNow(uid);
+          retryHealthV2PendingSync();
+          triggerSignedUrlRetry();
+          DeviceEventEmitter.emit('SYNC_NETWORK_RECONNECTED');
+        }, 320);
+      });
+    },
+    [cancelDeferredSync],
+  );
+
+  useEffect(() => () => cancelDeferredSync(), [cancelDeferredSync]);
 
   useEffect(() => {
     const isNowConnected = Boolean(conn.isWebSocketConnected);
     if (isNowConnected && !prevConnectedRef.current && user?.id) {
-      void flushOutboxNow(user.id);
-      void reconnectAgoraChatIfNeeded(user.id);
-      retryHealthV2PendingSync();
-      triggerSignedUrlRetry();
-      DeviceEventEmitter.emit('SYNC_NETWORK_RECONNECTED');
+      // 真实 WS 重连边沿强制放行，绝不被 2.5s 前的离线回前台空跑节流吞掉
+      scheduleDeferredSyncBurst(user.id, { force: true });
     }
     prevConnectedRef.current = isNowConnected;
-  }, [conn.isWebSocketConnected, user?.id]);
+  }, [conn.isWebSocketConnected, user?.id, scheduleDeferredSyncBurst]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
       if (!user?.id) return;
       if (state === 'active') {
-        void flushOutboxNow(user.id);
-        void reconnectAgoraChatIfNeeded(user.id);
-        retryHealthV2PendingSync();
-        triggerSignedUrlRetry();
-        DeviceEventEmitter.emit('SYNC_NETWORK_RECONNECTED');
+        const bgDurationMs =
+          lastBackgroundAtRef.current !== null
+            ? Math.max(0, Date.now() - lastBackgroundAtRef.current)
+            : 0;
+        lastBackgroundAtRef.current = null;
+        // 立刻唤醒后台可能已进入长退避或半开态的 Convex WebSocket
+        nudgeConvexOnForeground(bgDurationMs);
+        scheduleDeferredSyncBurst(user.id, { bgDurationMs });
       } else if (state === 'background' || state === 'inactive') {
+        if (lastBackgroundAtRef.current === null) {
+          lastBackgroundAtRef.current = Date.now();
+        }
+        cancelDeferredSync();
         retryHealthV2PendingSync();
+        void flushMediaCacheIndex();
+        void flushAvatarDiskCacheIndex();
       }
     });
     return () => sub.remove();
-  }, [user?.id]);
+  }, [user?.id, scheduleDeferredSyncBurst, cancelDeferredSync]);
 
   return null;
 }
@@ -281,8 +475,8 @@ function OfflineSyncBridge() {
  * - 锁存当前已接听来电（`!latchedCall && !isRtcCallActive()`），防止通话中被第三方来电劫持或外呼冲突。
  */
 function GlobalIncomingCallOverlay() {
-  const { user } = useAuth()!;
-  const incoming = useQuery(api.calls.getIncomingCall, user ? {} : 'skip');
+  const { user, isConvexAuthenticated } = useAuth()!;
+  const incoming = useQuery(api.calls.getIncomingCall, user && isConvexAuthenticated ? {} : 'skip');
   const [dismissedCallId, setDismissedCallId] = React.useState<string | null>(null);
   const [latchedCall, setLatchedCall] = React.useState<NonNullable<typeof incoming> | null>(null);
   const [prevUserId, setPrevUserId] = React.useState<string | null>(user?.id ?? null);

@@ -256,6 +256,7 @@ export default function AppleSpringModal({
       supportedOrientations={ALL_MODAL_ORIENTATIONS}
       animationType="none"
       statusBarTranslucent
+      navigationBarTranslucent
       onDismiss={finalizeAfterNativeDismiss}
       onRequestClose={onClose}
     >

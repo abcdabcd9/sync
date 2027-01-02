@@ -64,7 +64,8 @@
             "extraProguardRules": "-keep class io.agora.** { *; }\n-keep class com.hyphenate.** { *; }\n-keep class com.chatsdk.** { *; }\n-dontwarn com.heytap.**\n-dontwarn com.meizu.cloud.**\n-dontwarn com.vivo.push.**\n-dontwarn com.xiaomi.mipush.**\n-dontwarn com.hyphenate.push.**"
           }
         }
-      ]
+      ],
+      "./plugins/withBackgroundRetention"
     ],
     "ios": {
       "supportsTablet": true,
@@ -93,6 +94,7 @@
         "android.permission.MODIFY_AUDIO_SETTINGS",
         "android.permission.BLUETOOTH",
         "android.permission.BLUETOOTH_CONNECT",
+        "android.permission.WAKE_LOCK",
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
         "android.permission.ACCESS_COARSE_LOCATION",

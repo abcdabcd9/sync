@@ -3,6 +3,7 @@ import {
   Platform,
   ActivityIndicator,
   Alert,
+  DeviceEventEmitter,
   Pressable,
   StyleSheet,
   Text,
@@ -13,6 +14,7 @@ import {
 import { Image } from 'expo-image';
 import * as Haptics from 'expo-haptics';
 import { useRouter, useFocusEffect } from 'expo-router';
+import { useQuery } from 'convex/react';
 import { pickSingleSystemPhoto, saveNormalizedProfileImage } from '../utils/profileImage';
 import * as Clipboard from 'expo-clipboard';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -25,7 +27,15 @@ import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
 import { convexClient } from '../services/convex';
 import { enqueueOutboxOp, useOutboxProfileOverlay } from '../services/offlineOutbox';
+import { getHomePartnerCardSync } from '../services/coldStartHydration';
 import {
+  getLocalProfileMediaSync,
+  setLocalAvatarImmediate,
+  setLocalProfileMediaSync,
+  useLocalAvatarUri,
+} from '../services/avatarDiskCache';
+import {
+  getCachedProfileSync,
   readProfileCache,
   writeProfileCache,
   normalizeProfile,
@@ -88,7 +98,7 @@ export default function AccountInfoScreen() {
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const router = useRouter();
-  const { user } = useAuth()!;
+  const { user, isConvexAuthenticated } = useAuth()!;
   const health = useHealthData();
   const profileOverlay = useOutboxProfileOverlay(user?.id);
   const currentUid = user?.id ?? null;
@@ -97,16 +107,17 @@ export default function AccountInfoScreen() {
     activeUserIdRef.current = currentUid;
   }, [currentUid]);
 
-  const [profileState, setProfileState] = useState<{ owner: string | null; data: ProfileCacheRecord | null }>({
+  const initialProfileSync = getCachedProfileSync(currentUid);
+  const [profileState, setProfileState] = useState<{ owner: string | null; data: ProfileCacheRecord | null }>(() => ({
     owner: currentUid,
-    data: null,
-  });
+    data: initialProfileSync,
+  }));
   const profile = profileState.owner === currentUid ? profileState.data : null;
   const setProfile = useCallback(
     (next: ProfileCacheRecord | null) => setProfileState({ owner: currentUid, data: next }),
     [currentUid],
   );
-  const [loadingProfile, setLoadingProfile] = useState(true);
+  const [loadingProfile, setLoadingProfile] = useState(() => Boolean(currentUid && !initialProfileSync));
 
   const [activeModal, setActiveModal] = useState<'nickname' | 'syncId' | 'bio' | null>(null);
   const [avatarSheetVisible, setAvatarSheetVisible] = useState(false);
@@ -133,34 +144,64 @@ export default function AccountInfoScreen() {
     owner: string | null;
     avatarUri: string | null;
     coverUri: string | null;
-  }>({ owner: currentUid, avatarUri: null, coverUri: null });
-  const localAvatarUri = localMediaState.owner === currentUid ? localMediaState.avatarUri : null;
-  const localCoverUri = localMediaState.owner === currentUid ? localMediaState.coverUri : null;
+  }>(() => ({
+    owner: currentUid,
+    avatarUri: getLocalProfileMediaSync(currentUid, 'avatar'),
+    coverUri: getLocalProfileMediaSync(currentUid, 'cover'),
+  }));
+  const localAvatarUri =
+    localMediaState.owner === currentUid
+      ? localMediaState.avatarUri
+      : getLocalProfileMediaSync(currentUid, 'avatar');
+  const localCoverUri =
+    localMediaState.owner === currentUid
+      ? localMediaState.coverUri
+      : getLocalProfileMediaSync(currentUid, 'cover');
   const setLocalAvatarUri = useCallback(
-    (uri: string | null) =>
+    (uri: string | null) => {
+      setLocalProfileMediaSync(currentUid, 'avatar', uri);
       setLocalMediaState((prev) => ({
         owner: currentUid,
         avatarUri: uri,
-        coverUri: prev.owner === currentUid ? prev.coverUri : null,
-      })),
+        coverUri: prev.owner === currentUid ? prev.coverUri : getLocalProfileMediaSync(currentUid, 'cover'),
+      }));
+    },
     [currentUid],
   );
   const setLocalCoverUri = useCallback(
-    (uri: string | null) =>
+    (uri: string | null) => {
+      setLocalProfileMediaSync(currentUid, 'cover', uri);
       setLocalMediaState((prev) => ({
         owner: currentUid,
-        avatarUri: prev.owner === currentUid ? prev.avatarUri : null,
+        avatarUri: prev.owner === currentUid ? prev.avatarUri : getLocalProfileMediaSync(currentUid, 'avatar'),
         coverUri: uri,
-      })),
+      }));
+    },
     [currentUid],
   );
+  const [failedAvatarUri, setFailedAvatarUri] = useState<string | null>(null);
+  const [failedCoverUri, setFailedCoverUri] = useState<string | null>(null);
+
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      setFailedAvatarUri(null);
+      setFailedCoverUri(null);
+    });
+    return () => sub.remove();
+  }, []);
+
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [editValue, setEditValue] = useState<string | null | undefined>('');
   const [isSaving, setIsSaving] = useState(false);
 
-  const [partnerNameState, setPartnerNameState] = useState<{ owner: string | null; name: string }>({
-    owner: currentUid,
-    name: '未绑定',
+  const [partnerNameState, setPartnerNameState] = useState<{ owner: string | null; name: string }>(() => {
+    const snap = getHomePartnerCardSync(currentUid);
+    const cachedName = snap?.partnerName || initialProfileSync?.bound_partner_nickname || null;
+    const hasPartner = Boolean(snap?.partnerId || initialProfileSync?.bound_partner_id);
+    return {
+      owner: currentUid,
+      name: cachedName || (hasPartner ? '守护伴侣' : '未绑定'),
+    };
   });
   const boundPartnerName = partnerNameState.owner === currentUid ? partnerNameState.name : '未绑定';
   const setBoundPartnerName = useCallback(
@@ -177,9 +218,59 @@ export default function AccountInfoScreen() {
     profileRef.current = profile;
   }, [profile]);
 
+  // 响应式实时订阅本人与搭子资料：另一端改昵称/头像/封面/解绑搭子毫秒级同步，零轮询
+  const liveMe = useQuery(api.users.getMe, user && isConvexAuthenticated ? {} : 'skip');
+  const livePartnerId = liveMe !== undefined ? (liveMe?.partnerId ?? null) : (profile?.bound_partner_id ?? null);
+  const livePartnerProfiles = useQuery(
+    api.users.getProfilesByIds,
+    user && isConvexAuthenticated && livePartnerId ? { ids: [livePartnerId as Id<'users'>] } : 'skip',
+  );
+  const livePartnerRow = livePartnerProfiles?.[0] ?? null;
+
+  useEffect(() => {
+    if (!currentUid || !liveMe || liveMe.id !== currentUid) return;
+    const prevPartnerNick = profileRef.current?.bound_partner_nickname ?? null;
+    const nextProfile = normalizeProfile({
+      id: liveMe.id,
+      username: liveMe.username,
+      sync_id: liveMe.syncId,
+      nickname: liveMe.nickname,
+      motto: liveMe.bio ?? null,
+      avatar_url: liveMe.avatarUrl ?? null,
+      cover_url: liveMe.coverUrl ?? null,
+      bound_partner_id: liveMe.partnerId ?? null,
+      bound_partner_nickname:
+        liveMe.partnerId && profileRef.current?.bound_partner_id === liveMe.partnerId
+          ? prevPartnerNick
+          : null,
+      last_id_modified_at: liveMe.syncIdUpdatedAt
+        ? new Date(liveMe.syncIdUpdatedAt).toISOString()
+        : null,
+    });
+    if (nextProfile) {
+      queueMicrotask(() => {
+        setProfile(nextProfile);
+        setLoadingProfile(false);
+      });
+      void writeProfileCache(nextProfile);
+    }
+  }, [currentUid, liveMe, setProfile]);
+
+  useEffect(() => {
+    if (!currentUid) return;
+    if (liveMe !== undefined && !liveMe?.partnerId) {
+      queueMicrotask(() => setBoundPartnerName('未绑定'));
+      return;
+    }
+    if (livePartnerRow) {
+      const nextName = livePartnerRow.nickname || livePartnerRow.username || '守护伴侣';
+      queueMicrotask(() => setBoundPartnerName(nextName));
+    }
+  }, [currentUid, liveMe, livePartnerRow, setBoundPartnerName]);
+
   useEffect(() => {
     let isMounted = true;
-    const uid = user?.id ?? null;
+    const uid = currentUid;
     queueMicrotask(() => {
       if (!isMounted) return;
       setActiveModal(null);
@@ -189,7 +280,7 @@ export default function AccountInfoScreen() {
       setCoverPickerVisible(false);
     });
     const fetchProfileData = async () => {
-      if (!user || !uid) {
+      if (!uid) {
         if (isMounted) setLoadingProfile(false);
         return;
       }
@@ -303,7 +394,7 @@ export default function AccountInfoScreen() {
     return () => {
       isMounted = false;
     };
-  }, [user, setProfile, setBoundPartnerName]);
+  }, [currentUid, setProfile, setBoundPartnerName]);
 
   const syncPartner = useCallback(async () => {
     const uid = user?.id ?? null;
@@ -567,6 +658,7 @@ export default function AccountInfoScreen() {
     try {
       const savedUri = await saveNormalizedProfileImage(sourceUri, 'profile_avatar', user.id, 640);
       setLocalAvatarUri(savedUri);
+      void setLocalAvatarImmediate(user.id, 'avatar', savedUri);
       await AsyncStorage.setItem(`@profile_avatar_${user.id}`, savedUri);
       const nextProfile = normalizeProfile({ ...profileRef.current, avatar_url: savedUri });
       setProfile(nextProfile);
@@ -613,6 +705,7 @@ export default function AccountInfoScreen() {
     try {
       const savedUri = await saveNormalizedProfileImage(sourceUri, 'profile_cover', user.id, 1920);
       setLocalCoverUri(savedUri);
+      void setLocalAvatarImmediate(user.id, 'cover', savedUri);
       await AsyncStorage.setItem(`@profile_cover_${user.id}`, savedUri);
       const nextProfile = normalizeProfile({ ...profileRef.current, cover_url: savedUri });
       setProfile(nextProfile);
@@ -645,6 +738,7 @@ export default function AccountInfoScreen() {
     setCoverSheetVisible(false);
     if (!user?.id) return;
     setLocalCoverUri(null);
+    void setLocalAvatarImmediate(user.id, 'cover', null);
     await AsyncStorage.removeItem(`@profile_cover_${user.id}`).catch(() => {});
     const nextProfile = normalizeProfile({ ...(profileRef.current || {}), id: user.id, cover_url: null });
     setProfile(nextProfile);
@@ -658,15 +752,31 @@ export default function AccountInfoScreen() {
 
   const displayNickname = profileOverlay?.nickname ?? profile?.nickname ?? '我的昵称';
   const avatarChar = getInitialChar(displayNickname || profile?.sync_id, 'S');
-  const avatarUri = profileOverlay?.avatarLocalUri || localAvatarUri || profile?.avatar_url || null;
-  const coverUri = profileOverlay?.clearCover
+  const rawAvatarUri = profileOverlay?.avatarLocalUri || localAvatarUri || profile?.avatar_url || null;
+  const coverExplicitlyCleared = Boolean(
+    profileOverlay?.clearCover ||
+      (liveMe !== undefined && !liveMe?.coverUrl && !profileOverlay?.coverLocalUri && !localCoverUri),
+  );
+  const rawCoverUri = coverExplicitlyCleared
     ? null
-    : profileOverlay?.coverLocalUri || localCoverUri || profile?.cover_url || null;
+    : profileOverlay?.coverLocalUri || localCoverUri || profile?.cover_url || undefined;
+  const { uri: avatarUri, markBroken: markAvatarBroken } = useLocalAvatarUri(
+    currentUid,
+    rawAvatarUri,
+    'avatar',
+  );
+  const { uri: coverUri, markBroken: markCoverBroken } = useLocalAvatarUri(
+    currentUid,
+    rawCoverUri,
+    'cover',
+    { allowFallbackWhenNull: false },
+  );
+  const showAvatarImg = Boolean(avatarUri && failedAvatarUri !== avatarUri);
+  const showCoverImg = Boolean(coverUri && failedCoverUri !== coverUri);
   const bioText =
-    (profileOverlay?.bio !== undefined ? profileOverlay.bio : null) ||
-    profile?.motto ||
-    health?.motto ||
-    '记录生活中的每一个瞬间。';
+    profileOverlay?.bio !== undefined
+      ? profileOverlay.bio.trim() || '记录生活中的每一个瞬间。'
+      : profile?.motto || health?.motto || '记录生活中的每一个瞬间。';
 
   return (
     <SettingsPage
@@ -704,12 +814,26 @@ export default function AccountInfoScreen() {
             >
               {uploadingAvatar ? (
                 <ActivityIndicator color={palette.avatarText} />
-              ) : avatarUri ? (
-                <Image source={{ uri: avatarUri }} style={styles.avatarImage} />
               ) : (
-                <Text style={[styles.avatarText, font('700'), { color: palette.avatarText }]}>
-                  {avatarChar}
-                </Text>
+                <>
+                  <Text style={[styles.avatarText, font('700'), { color: palette.avatarText }]}>
+                    {avatarChar}
+                  </Text>
+                  {showAvatarImg && avatarUri ? (
+                    <Image
+                      source={{ uri: avatarUri }}
+                      style={[StyleSheet.absoluteFill, styles.avatarImage]}
+                      contentFit="cover"
+                      cachePolicy="memory-disk"
+                      transition={0}
+                      recyclingKey={currentUid || 'self-avatar'}
+                      onError={() => {
+                        markAvatarBroken(avatarUri);
+                        setFailedAvatarUri(avatarUri);
+                      }}
+                    />
+                  ) : null}
+                </>
               )}
             </Pressable>
             <Text
@@ -738,8 +862,19 @@ export default function AccountInfoScreen() {
                 主页背景
               </Text>
               <View style={styles.rowRight}>
-                {coverUri ? (
-                  <Image source={{ uri: coverUri }} style={styles.coverThumb} resizeMode="cover" />
+                {showCoverImg && coverUri ? (
+                  <Image
+                    source={{ uri: coverUri }}
+                    style={styles.coverThumb}
+                    contentFit="cover"
+                    cachePolicy="memory-disk"
+                    transition={0}
+                    recyclingKey={`${currentUid || 'self'}-cover`}
+                    onError={() => {
+                      markCoverBroken(coverUri);
+                      setFailedCoverUri(coverUri);
+                    }}
+                  />
                 ) : (
                   <Text
                     numberOfLines={1}

@@ -3,6 +3,7 @@ import { resolveEpisodeLabel } from './browser/watchHistoryLogic';
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { Platform, AppState, DeviceEventEmitter } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useVideoPlayer } from 'expo-video';
 import type { VideoPlayer } from 'expo-video';
 import { setAudioModeAsync } from 'expo-audio';
@@ -150,6 +151,53 @@ const CinemaContext = createContext<CinemaContextValue | undefined>(undefined);
 //    → 已提取到 ./cinema/videoSource（P1.4 R4 有界解耦），调用表达式保持不变。
 
 const PRE_SNIFF_TTL_MS = 15 * 60 * 1000;
+const CINEMA_SESSION_STORAGE_PREFIX = '@sync_cinema_session_v1_';
+const CINEMA_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface PersistedCinemaSession {
+  url: string;
+  pageUrl: string | null;
+  title: string | null;
+  episodeLabel: string | null;
+  episodeIndex?: number;
+  time: number;
+  isLocal: boolean;
+  roomId: string | null;
+  savedAt: number;
+}
+
+function buildCinemaSessionKey(ownerKey: string | null | undefined): string | null {
+  const uid = typeof ownerKey === 'string' ? ownerKey.split('::')[0]?.trim() : '';
+  return uid && uid !== 'anon' ? `${CINEMA_SESSION_STORAGE_PREFIX}${uid}` : null;
+}
+
+let sessionPersistChain: Promise<void> = Promise.resolve();
+let sessionPersistEpoch = 0;
+
+function persistCinemaSession(
+  ownerKey: string | null | undefined,
+  snap: PersistedCinemaSession | null,
+  options?: { bumpEpoch?: boolean },
+): Promise<void> {
+  const key = buildCinemaSessionKey(ownerKey);
+  if (!key) return Promise.resolve();
+  if (options?.bumpEpoch) {
+    sessionPersistEpoch += 1;
+  }
+  const capturedEpoch = sessionPersistEpoch;
+  sessionPersistChain = sessionPersistChain
+    .then(async () => {
+      // 跳过已被 closePlayer/登出作废的陈旧写请求，防止 15s 定时持久化反写覆盖清空
+      if (snap !== null && capturedEpoch !== sessionPersistEpoch) return;
+      if (!snap) {
+        await AsyncStorage.removeItem(key);
+      } else {
+        await AsyncStorage.setItem(key, JSON.stringify(snap));
+      }
+    })
+    .catch(() => {});
+  return sessionPersistChain;
+}
 const STALL_NUDGE_MS = 7000;
 const STALL_REBUILD_MS = 16000;
 const STALL_REBUILD_COOLDOWN_MS = 30000;
@@ -216,6 +264,9 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
   // 🆔 C2：身份作用域令牌（当前渲染身份）。切号时清空放映厅全部内存态。
   //    注意：清理 effect 必须用「当前身份」检测切换，不能用 dataOwnerKey（它滞后一帧）。
   const { ownerKey } = useOwnerKey() as OwnerKeyLike;
+  const ownerKeyRef = useRef(ownerKey);
+  useEffect(() => { ownerKeyRef.current = ownerKey; }, [ownerKey]);
+  const restoredSessionUidRef = useRef<string | null>(null);
 
   const player = useVideoPlayer(null, (p) => {
     p.loop = false;
@@ -259,7 +310,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
             shouldPlayInBackground: true,
             interruptionMode: 'mixWithOthers',
             shouldRouteThroughEarpiece: false,
-            allowsRecording: true,
+            allowsRecording: false,
           });
         }
       } catch {
@@ -341,31 +392,36 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     nudged: boolean;
     lastRebuildAt: number;
   }>({ stuckSince: null, lastPos: -1, nudged: false, lastRebuildAt: 0 });
-  const publishLocalLoad = useCallback((next: LocalLoad) => {
-    if (localLoadRef.current.generation !== next.generation) {
-      if (Platform.OS === 'ios') cancelIOSRateTransition(player, true);
-      if (silenceTimer.current) clearTimeout(silenceTimer.current);
-      silenceTimer.current = null;
-      isHandlingRemote.current = false;
-      manualPauseRef.current = false;
-      if (next.status === 'loading') {
-        localSwitchLockUntilRef.current = Date.now() + 6000;
-        setRemoteEpisodeLabel(null);
+  const publishLocalLoad = useCallback(
+    (next: LocalLoad, opts?: { preserveManualPause?: boolean }) => {
+      if (localLoadRef.current.generation !== next.generation) {
+        if (Platform.OS === 'ios') cancelIOSRateTransition(player, true);
+        if (silenceTimer.current) clearTimeout(silenceTimer.current);
+        silenceTimer.current = null;
+        isHandlingRemote.current = false;
+        if (!opts?.preserveManualPause) {
+          manualPauseRef.current = false;
+        }
+        if (next.status === 'loading') {
+          localSwitchLockUntilRef.current = Date.now() + 6000;
+          setRemoteEpisodeLabel(null);
+        }
+        stallStateRef.current.stuckSince = null;
+        stallStateRef.current.nudged = false;
       }
-      stallStateRef.current.stuckSince = null;
-      stallStateRef.current.nudged = false;
-    }
-    localLoadRef.current = next;
-    setLocalLoad(next);
-    if (next.status === 'ready' && next.url && !isLocalMediaRef.current) {
-      const rawTime = player?.currentTime;
-      const startPos = typeof rawTime === 'number' && Number.isFinite(rawTime) && rawTime > 0 ? rawTime : 0;
-      emitCommandRef.current('PLAY', startPos, next.url, {
-        pageUrl: next.pageUrl ?? episodePageUrlRef.current ?? null,
-        title: customTitleRef.current ?? null,
-      });
-    }
-  }, [player]);
+      localLoadRef.current = next;
+      setLocalLoad(next);
+      if (next.status === 'ready' && next.url && !isLocalMediaRef.current) {
+        const rawTime = player?.currentTime;
+        const startPos = typeof rawTime === 'number' && Number.isFinite(rawTime) && rawTime > 0 ? rawTime : 0;
+        emitCommandRef.current('PLAY', startPos, next.url, {
+          pageUrl: next.pageUrl ?? episodePageUrlRef.current ?? null,
+          title: customTitleRef.current ?? null,
+        });
+      }
+    },
+    [player],
+  );
   const isLocalLoadCurrent = useCallback((generation: number, url: string) => {
     const active = localLoadRef.current;
     return active.generation === generation && active.status === 'ready' && active.url === url;
@@ -565,20 +621,105 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     return () => stopPolling();
   }, [player, currentUrl, startPolling, stopPolling]);
 
-  // 2️⃣ 监听前后台切换：
-  //    - 后台保留进度与播放意图快照；
-  //    - 回前台优先直接续播（readyToPlay / 本地视频秒播，不做无谓 replaceAsync）；
-  //    - 延迟 900ms 复检错误态，避开与 iOS 原生 VideoManager.onAppForegrounded() 的双重重载竞争；
-  //    - 若回前台后因后台断连卡在 loading 超 4.5s，先轻推续播，仍卡住再重建源。
+  // 2️⃣ 监听前后台切换（强后台留存 & 毫秒级回前台续播）：
+  //    - 仅在从 active 切走的首帧锁存进度与播放意图，防止 iOS/Android 依次派发 inactive → background
+  //      时第二帧把 wasPlaying 误覆写为 false；
+  //    - 回前台优先零重载秒播（readyToPlay / 本地视频立刻 play()）；同时为长后台（≥15s）挂载
+  //      2.2s 进度推进探针：若底层 TCP 已假活/MediaCodec 表面被回收，2.2s 内自动无感重建源，不再干等 16s；
+  //    - 补齐 idle 态（系统回收播放器资源）瞬时恢复，压缩 error（300ms）与长后台 loading（1.0s 轻推 / 2.6s 重建）恢复窗口；
+  //    - replaceAsync 完成后附带一次性 readyToPlay 断点校验，杜绝 HLS 播放列表未解析完导致 seek 归零。
   const foregroundRecoveryRef = useRef<{ lastAt: number; inFlight: boolean }>({ lastAt: 0, inFlight: false });
+  const recoverySeekSubRef = useRef<{ remove: () => void } | null>(null);
+  const clearRecoverySeekSub = useCallback(() => {
+    try {
+      recoverySeekSubRef.current?.remove();
+    } catch {}
+    recoverySeekSubRef.current = null;
+  }, []);
+
+  // 🎯 统一可靠定位器：兼容 HLS 清单未解析完时初次 seek 被原生忽略的情况，
+  //    readyToPlay 到达时做一次精准断点校验，统一服务于 recoverCurrentSource / 冷启动恢复 / loadUrl(initialSeek) / 远端换源。
+  const applyReliableSeek = useCallback(
+    (
+      targetTime: number,
+      generation: number,
+      targetUrl: string,
+      shouldPlay: boolean,
+      onSettled?: () => void,
+    ) => {
+      if (!player) return;
+      clearRecoverySeekSub();
+      const safeTarget = Number.isFinite(targetTime) && targetTime > 0 ? targetTime : 0;
+      if (safeTarget > 0) {
+        try {
+          setPlayerCurrentTime(player, safeTarget);
+        } catch {}
+      }
+      const applyPlayState = () => {
+        if (shouldPlay && !manualPauseRef.current) {
+          if (!player.playing) {
+            player.play();
+            setIsPlaying(true);
+            lastPlayingState.current = true;
+          }
+        } else if (!shouldPlay) {
+          player.pause();
+          setIsPlaying(false);
+          lastPlayingState.current = false;
+        }
+      };
+      if (player.status === 'readyToPlay' || typeof player.addListener !== 'function') {
+        try {
+          applyPlayState();
+        } catch {}
+        onSettled?.();
+        return;
+      }
+      // 先按期望立即发出 play/pause 意图，待 readyToPlay 到达时校验是否被 HLS 重置回 0
+      try {
+        applyPlayState();
+      } catch {}
+      let settled = false;
+      const sub = player.addListener('statusChange', ({ status }) => {
+        if (settled) return;
+        if (localLoadRef.current.generation !== generation || currentUrlRef.current !== targetUrl) {
+          settled = true;
+          clearRecoverySeekSub();
+          return;
+        }
+        if (status === 'readyToPlay') {
+          settled = true;
+          clearRecoverySeekSub();
+          try {
+            if (
+              safeTarget > 1.5 &&
+              (!Number.isFinite(player.currentTime) || Math.abs(player.currentTime - safeTarget) > 2.5)
+            ) {
+              setPlayerCurrentTime(player, safeTarget);
+            }
+            applyPlayState();
+          } catch {}
+          onSettled?.();
+        } else if (status === 'error') {
+          settled = true;
+          clearRecoverySeekSub();
+          onSettled?.();
+        }
+      });
+      recoverySeekSubRef.current = sub;
+    },
+    [player, clearRecoverySeekSub],
+  );
+
   const recoverCurrentSource = useCallback((resumeTimeOverride?: number, shouldPlayOverride?: boolean) => {
     const url = currentUrlRef.current;
     if (!player || !url) return;
     const now = Date.now();
     const guard = foregroundRecoveryRef.current;
-    if (guard.inFlight || now - guard.lastAt < 3000) return;
+    if (guard.inFlight || now - guard.lastAt < 2200) return;
     guard.inFlight = true;
     guard.lastAt = now;
+    clearRecoverySeekSub();
     const rawTime = typeof resumeTimeOverride === 'number' && isFinite(resumeTimeOverride) && resumeTimeOverride > 0
       ? resumeTimeOverride
       : (player.currentTime > 0 ? player.currentTime : lastGoodTimeRef.current);
@@ -590,24 +731,20 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       try {
         await player.replaceAsync(source);
         if (localLoadRef.current.generation !== generation || currentUrlRef.current !== url) return;
-        if (resumeTime > 0) {
-          setPlayerCurrentTime(player, resumeTime);
-        }
-        if (wasPlaying) {
-          player.play();
-          setIsPlaying(true);
-        }
+        applyReliableSeek(resumeTime, generation, url, wasPlaying);
       } catch {
         // 重载失败：保持错误态，交由用户手动点击重试，不自动死循环
       } finally {
         guard.inFlight = false;
       }
     })();
-  }, [player]);
+  }, [player, clearRecoverySeekSub, applyReliableSeek]);
 
   useEffect(() => {
     recoverCurrentSourceRef.current = recoverCurrentSource;
   }, [recoverCurrentSource]);
+
+  useEffect(() => () => clearRecoverySeekSub(), [clearRecoverySeekSub]);
 
   const retryPlayback = useCallback(() => {
     foregroundRecoveryRef.current.lastAt = 0;
@@ -620,7 +757,58 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     setSyncReconnectSignal((n) => n + 1);
   }, []);
 
+  // 🌐 全局网络重连事件：若正在放映厅内自动续签并恢复断流播放器
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      if (cinemaRoomIdRef.current) {
+        needsPullAfterReconnectRef.current = true;
+        setSyncReconnectSignal((n) => n + 1);
+      }
+      if (
+        AppState.currentState === 'active' &&
+        player &&
+        currentUrlRef.current &&
+        !isLocalMediaRef.current &&
+        (player.status === 'error' || player.status === 'idle')
+      ) {
+        recoverCurrentSource(undefined, !manualPauseRef.current);
+      }
+    });
+    return () => sub.remove();
+  }, [player, recoverCurrentSource]);
+
+  // 📞 全局实时通话协同（同时覆盖影院页与最小化悬浮窗）：通话接通自动暂停，挂断按需恢复
+  const pausedByCallRef = useRef(false);
+  useEffect(() => {
+    const connSub = DeviceEventEmitter.addListener('SYNC_CALL_CONNECTED', () => {
+      if (!player || !currentUrlRef.current) return;
+      try {
+        if (player.playing) {
+          pausedByCallRef.current = true;
+          player.pause();
+          setIsPlaying(false);
+        }
+      } catch {}
+    });
+    const endSub = DeviceEventEmitter.addListener('SYNC_CALL_ENDED', () => {
+      if (!pausedByCallRef.current) return;
+      pausedByCallRef.current = false;
+      if (!player || !currentUrlRef.current || manualPauseRef.current) return;
+      try {
+        if (!player.playing) {
+          player.play();
+          setIsPlaying(true);
+        }
+      } catch {}
+    });
+    return () => {
+      connSub.remove();
+      endSub.remove();
+    };
+  }, [player]);
+
   const backgroundSnapshotRef = useRef<{ url: string | null; time: number; wasPlaying: boolean; at: number } | null>(null);
+  const prevAppStateRef = useRef(AppState.currentState);
   const foregroundTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const clearForegroundTimers = useCallback(() => {
     foregroundTimersRef.current.forEach((t) => clearTimeout(t));
@@ -629,79 +817,154 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
+      const prevState = prevAppStateRef.current;
+      prevAppStateRef.current = nextState;
       clearForegroundTimers();
+
       if (nextState === 'active') {
         startPolling();
-        // 🔄 P2.3：回前台时若房间 Realtime 处于断线态，触发一次安全重连并标记重连后拉取权威进度
-        if (cinemaRoomIdRef.current && partnerStatusRef.current.includes('已断开')) {
-          needsPullAfterReconnectRef.current = true;
-          setSyncReconnectSignal((n) => n + 1);
+        const snap = backgroundSnapshotRef.current;
+        const bgDurationMs = snap ? Math.max(0, Date.now() - snap.at) : 0;
+
+        // 🔄 回前台时若房间处于断线态，或后台驻留超过 20s，静默续签一次房间在线状态（绝不退房、不打断播放）；
+        //    仅在真实断线态才标记 needsPullAfterReconnectRef，避免独享观影后伙伴首次加入时被误拉回旧进度
+        if (cinemaRoomIdRef.current) {
+          const isRoomDisconnected = partnerStatusRef.current.includes('已断开');
+          if (isRoomDisconnected) {
+            needsPullAfterReconnectRef.current = true;
+            setSyncReconnectSignal((n) => n + 1);
+          } else if (bgDurationMs >= 20_000) {
+            setSyncReconnectSignal((n) => n + 1);
+          }
         }
+
         const url = currentUrlRef.current;
         if (!player || !url) return;
-        const snap = backgroundSnapshotRef.current;
         const resumeTime = snap && snap.url === url && snap.time > 0
           ? snap.time
           : (player.currentTime > 0 ? player.currentTime : lastGoodTimeRef.current);
         const shouldResume = snap && snap.url === url ? snap.wasPlaying : lastPlayingState.current;
+        const currentStatus = player.status;
 
-        // 快速路径：本地文件或缓冲仍就绪 → 立即恢复播放，零重载
-        if (player.status === 'readyToPlay') {
-          if (shouldResume && !player.playing) {
+        // ① 快速路径：本地文件或远程缓冲仍就绪 → 立即恢复播放，零重载
+        if (currentStatus === 'readyToPlay') {
+          const probeStartPos =
+            typeof player.currentTime === 'number' && Number.isFinite(player.currentTime)
+              ? player.currentTime
+              : resumeTime;
+          if (shouldResume && !manualPauseRef.current && !player.playing) {
             try {
               player.play();
               setIsPlaying(true);
             } catch {}
+          }
+          // 长后台（≥15s）远程流挂载 2.2s 进度推进探针：正常秒播时零干扰；若底层 TCP 已假活/表面脱离，2.2s 内秒重建
+          if (!isLocalMediaRef.current && shouldResume && !manualPauseRef.current && bgDurationMs >= 15_000) {
+            const tProbe = setTimeout(() => {
+              if (AppState.currentState !== 'active' || currentUrlRef.current !== url || manualPauseRef.current) return;
+              const posNow =
+                typeof player.currentTime === 'number' && Number.isFinite(player.currentTime)
+                  ? player.currentTime
+                  : probeStartPos;
+              const stalledOnResume =
+                player.status === 'error' ||
+                player.status === 'idle' ||
+                (player.status === 'loading' && Math.abs(posNow - probeStartPos) < 0.15) ||
+                (!player.playing && Math.abs(posNow - probeStartPos) < 0.15);
+              if (stalledOnResume) {
+                recoverCurrentSource(Math.max(resumeTime, posNow), true);
+              }
+            }, 2200);
+            foregroundTimersRef.current.push(tProbe);
           }
           return;
         }
 
-        // 延迟 900ms 复检 error：给 iOS 原生 reloadIfFailed 先完成机会，避免双重 replaceAsync
+        // ② 播放器因长后台被系统重置回 idle：立刻无感重建并跳回原进度
+        if (currentStatus === 'idle') {
+          const tIdle = setTimeout(() => {
+            if (AppState.currentState !== 'active' || currentUrlRef.current !== url) return;
+            if (player.status === 'idle' || player.status === 'error') {
+              recoverCurrentSource(resumeTime, shouldResume);
+            } else if (player.status === 'readyToPlay' && shouldResume && !manualPauseRef.current && !player.playing) {
+              try {
+                player.play();
+                setIsPlaying(true);
+              } catch {}
+            }
+          }, 150);
+          foregroundTimersRef.current.push(tIdle);
+          return;
+        }
+
+        // ③ 错误态：延迟 300ms 复检（避开 iOS 原生瞬态 reloadIfFailed），仍为 error 立即重建
         const tError = setTimeout(() => {
           if (AppState.currentState !== 'active' || currentUrlRef.current !== url) return;
-          if (player.status === 'error') {
+          if (player.status === 'error' || player.status === 'idle') {
             recoverCurrentSource(resumeTime, shouldResume);
-          } else if (player.status === 'readyToPlay' && shouldResume && !player.playing) {
+          } else if (player.status === 'readyToPlay' && shouldResume && !manualPauseRef.current && !player.playing) {
             try {
               player.play();
               setIsPlaying(true);
             } catch {}
           }
-        }, 900);
+        }, 300);
         foregroundTimersRef.current.push(tError);
 
-        // 远程流后台断连卡在 loading：4.5s 轻推一次，9.5s 仍卡住则单次重建连接
+        // ④ 远程流回前台卡在 loading：长后台（≥45s）TCP 大概率已断开，1.0s 轻推、2.6s 立即重建（大幅缩短旧版 9.5s 干等）
         if (!isLocalMediaRef.current) {
+          const nudgeDelayMs = bgDurationMs >= 45_000 ? 1000 : 1800;
+          const rebuildDelayMs = bgDurationMs >= 45_000 ? 2600 : 4200;
           const tNudge = setTimeout(() => {
             if (AppState.currentState !== 'active' || currentUrlRef.current !== url) return;
             if (player.status === 'loading') {
               try {
                 if (resumeTime > 0) setPlayerCurrentTime(player, resumeTime);
-                if (shouldResume) {
+                if (shouldResume && !manualPauseRef.current) {
                   player.play();
                   setIsPlaying(true);
                 }
               } catch {}
             }
-          }, 4500);
+          }, nudgeDelayMs);
           const tRebuild = setTimeout(() => {
             if (AppState.currentState !== 'active' || currentUrlRef.current !== url) return;
-            if (player.status === 'loading' || player.status === 'error') {
+            if (player.status === 'loading' || player.status === 'error' || player.status === 'idle') {
               recoverCurrentSource(resumeTime, shouldResume);
             }
-          }, 9500);
+          }, rebuildDelayMs);
           foregroundTimersRef.current.push(tNudge, tRebuild);
         }
       } else {
         // 'background' | 'inactive'（iOS 切屏/来电/下拉通知中心）
+        // 仅在刚离开 active（或尚无快照/换片源）时记录快照，避免 inactive → background 二次触发覆盖 wasPlaying
         if (player && currentUrlRef.current) {
+          const existing = backgroundSnapshotRef.current;
+          const isSecondBgEvent =
+            prevState !== 'active' &&
+            existing !== null &&
+            existing.url === currentUrlRef.current;
           const curTime = player.currentTime > 0 ? player.currentTime : lastGoodTimeRef.current;
+          const safeTime = isFinite(curTime) && curTime > 0 ? curTime : (existing?.time ?? 0);
           backgroundSnapshotRef.current = {
             url: currentUrlRef.current,
-            time: isFinite(curTime) ? curTime : 0,
-            wasPlaying: manualPauseRef.current ? false : (player.playing || lastPlayingState.current),
-            at: Date.now(),
+            time: safeTime,
+            wasPlaying: isSecondBgEvent
+              ? existing.wasPlaying
+              : (manualPauseRef.current ? false : (player.playing || lastPlayingState.current)),
+            at: isSecondBgEvent ? existing.at : Date.now(),
           };
+          // 持久化断点快照：即使系统在极端内存压力下回收进程，重新打开仍保留未关闭的观影悬浮会话
+          void persistCinemaSession(ownerKeyRef.current, {
+            url: currentUrlRef.current,
+            pageUrl: episodePageUrlRef.current ?? null,
+            title: customTitleRef.current ?? null,
+            episodeLabel: currentEpisodeLabelRef.current ?? null,
+            time: safeTime,
+            isLocal: isLocalMediaRef.current,
+            roomId: cinemaRoomIdRef.current ?? null,
+            savedAt: Date.now(),
+          });
         }
         if (Platform.OS === 'ios' && player) cancelIOSRateTransition(player);
         stopPolling();
@@ -714,12 +977,189 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     };
   }, [startPolling, stopPolling, player, recoverCurrentSource, clearForegroundTimers]);
 
+  const handledRemoteCommandRef = useRef<SyncRoomLike['remoteCommand']>(null);
+
+  // 🆔 C2-①：身份切换清理（置于冷启动断点恢复之前，避免冷启动 anon→u1 反向删掉新账号断点）
+  const prevOwnerKeyRef = useRef(ownerKey);
+  useEffect(() => {
+    const prevOwnerKey = prevOwnerKeyRef.current;
+    if (prevOwnerKey === ownerKey) return;
+    prevOwnerKeyRef.current = ownerKey;
+    const prevUid = typeof prevOwnerKey === 'string' ? prevOwnerKey.split('::')[0]?.trim() ?? '' : '';
+    const nextUid = typeof ownerKey === 'string' ? ownerKey.split('::')[0]?.trim() ?? '' : '';
+    // 仅从真实登录账号登出时清理旧账号磁盘断点；切号时保留各自账号断点、冷启动 anon→u1 直接放行恢复
+    const isTrueSignOut = Boolean(prevUid && prevUid !== 'anon' && (!nextUid || nextUid === 'anon'));
+    const isRuntimeAccountSwitch = Boolean(prevUid && prevUid !== 'anon' && nextUid && nextUid !== 'anon' && prevUid !== nextUid);
+    if (isTrueSignOut) {
+      restoredSessionUidRef.current = null;
+      void persistCinemaSession(prevOwnerKey, null, { bumpEpoch: true });
+    } else if (isRuntimeAccountSwitch) {
+      // 运行中 A→B 切号不自动弹出 B 历史悬浮窗，避免切号后意外出现旧片源
+      restoredSessionUidRef.current = nextUid;
+    }
+    if (!prevUid || prevUid === 'anon') {
+      return;
+    }
+    clearRecoverySeekSub();
+    clearForegroundTimers();
+    const closed: LocalLoad = { generation: localLoadRef.current.generation + 1, status: 'idle', url: null };
+    publishLocalLoad(closed);
+    currentUrlRef.current = null;
+    isLocalMediaRef.current = false;
+    lastGoodTimeRef.current = 0;
+    episodePageUrlRef.current = null;
+    backgroundSnapshotRef.current = null;
+    preSniffedEpisodesRef.current.clear();
+    if (player) {
+      try { player.pause(); } catch {}
+      void (async () => {
+        if (localLoadRef.current.generation !== closed.generation) return;
+        try { await player.replaceAsync(null); } catch {}
+      })();
+    }
+    queueMicrotask(() => {
+      setMediaPageUrl(null);
+      setCurrentUrl(null);
+      setCustomTitle(null);
+      setIsLocalMedia(false);
+      setIsMinimized(false);
+      setIsPlaying(false);
+      setIsSwitchingEpisode(false);
+      setEpisodeList([]);
+      setEpisodePageUrl(null);
+      setCurrentEpisodeIndex(-1);
+      setRemoteEpisodeLabel(null);
+      setEpisodeSwitchRequest(null);
+      setEpisodeListRequested(false);
+      setEpisodeListRequest(null);
+      setCinemaRoomId(null);
+    });
+    // 重置同步基准，避免新账号首帧误判漂移
+    lastVideoTime.current = null;
+    lastPlayingState.current = false;
+    lastForceSyncTime.current = 0;
+    lastSyncActivityAtRef.current = 0;
+    lastStallEndedAtRef.current = 0;
+    localSwitchLockUntilRef.current = 0;
+    seekLockTimer.current = 0;
+    manualPauseRef.current = false;
+    needsPullAfterReconnectRef.current = false;
+    stallStateRef.current.stuckSince = null;
+    stallStateRef.current.nudged = false;
+    stallStateRef.current.lastPos = -1;
+    lastPartnerBroadcastRef.current = null;
+    handledRemoteCommandRef.current = null;
+  }, [ownerKey, player, publishLocalLoad, clearRecoverySeekSub, clearForegroundTimers]);
+
+  // 🧊 进程被系统意外回收后的断点自愈：冷启动时若该账号存在 24h 内未关闭的观影快照，
+  //    以最小化暂停态静默挂载原视频断点（不自动出声打扰），点开悬浮窗即从原秒数续播。
+  useEffect(() => {
+    const uid = ownerKey ? ownerKey.split('::')[0]?.trim() : '';
+    if (!uid || uid === 'anon' || !player || restoredSessionUidRef.current === uid) return;
+    const key = buildCinemaSessionKey(ownerKey);
+    if (!key) return;
+    let cancelled = false;
+    void AsyncStorage.getItem(key)
+      .then(async (raw) => {
+        if (cancelled) return;
+        restoredSessionUidRef.current = uid;
+        if (!raw || currentUrlRef.current) return;
+        const parsed = JSON.parse(raw) as Partial<PersistedCinemaSession> | null;
+        if (
+          !parsed ||
+          typeof parsed.url !== 'string' ||
+          !parsed.url ||
+          typeof parsed.savedAt !== 'number' ||
+          Date.now() - parsed.savedAt > CINEMA_SESSION_TTL_MS
+        ) {
+          void AsyncStorage.removeItem(key).catch(() => {});
+          return;
+        }
+        const safeTime = typeof parsed.time === 'number' && Number.isFinite(parsed.time) && parsed.time > 0
+          ? parsed.time
+          : 0;
+        const isLocal = Boolean(parsed.isLocal);
+        const pageUrl = isLocal ? null : (typeof parsed.pageUrl === 'string' ? parsed.pageUrl : null);
+        const title = typeof parsed.title === 'string' ? parsed.title : null;
+        const epLabel = typeof parsed.episodeLabel === 'string' ? parsed.episodeLabel : null;
+        const roomId = !isLocal && typeof parsed.roomId === 'string' ? parsed.roomId : null;
+
+        currentUrlRef.current = parsed.url;
+        isLocalMediaRef.current = isLocal;
+        episodePageUrlRef.current = pageUrl;
+        customTitleRef.current = title;
+        lastGoodTimeRef.current = safeTime;
+        manualPauseRef.current = true;
+        lastPlayingState.current = false;
+
+        setCurrentUrl(parsed.url);
+        setIsLocalMedia(isLocal);
+        setCustomTitle(title);
+        setEpisodePageUrl(pageUrl);
+        setMediaPageUrl(pageUrl);
+        if (epLabel) setRemoteEpisodeLabel(epLabel);
+        if (roomId) setCinemaRoomId(roomId);
+        setIsPlaying(false);
+        setIsMinimized(true);
+
+        const generation = localLoadRef.current.generation + 1;
+        publishLocalLoad(
+          { generation, status: 'loading', url: parsed.url, pageUrl },
+          { preserveManualPause: true },
+        );
+        if (pageUrl) {
+          setEpisodeListRequested(true);
+          setEpisodeListRequest({ url: pageUrl, nonce: Date.now() });
+        }
+        const source = buildPlaybackSource(parsed.url, pageUrl, Platform.OS);
+        try {
+          await player.replaceAsync(source);
+          if (cancelled || localLoadRef.current.generation !== generation || currentUrlRef.current !== parsed.url) {
+            return;
+          }
+          applyReliableSeek(safeTime, generation, parsed.url, false);
+          const readyLoad: LocalLoad = { generation, status: 'ready', url: parsed.url, pageUrl };
+          localLoadRef.current = readyLoad;
+          setLocalLoad(readyLoad);
+        } catch {
+          if (cancelled || localLoadRef.current.generation !== generation) return;
+          const errLoad: LocalLoad = { generation, status: 'error', url: parsed.url, pageUrl };
+          localLoadRef.current = errLoad;
+          setLocalLoad(errLoad);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [ownerKey, player, publishLocalLoad, applyReliableSeek]);
+
+  // 播放期间每 15 秒静默刷新断点快照（仅在前台 active 时写入，避免后台无谓唤醒磁盘）
+  useEffect(() => {
+    if (!currentUrl || !player) return undefined;
+    const interval = setInterval(() => {
+      if (AppState.currentState !== 'active' || !currentUrlRef.current) return;
+      const curTime = player.currentTime > 0 ? player.currentTime : lastGoodTimeRef.current;
+      const safeTime = isFinite(curTime) && curTime > 0 ? curTime : 0;
+      void persistCinemaSession(ownerKeyRef.current, {
+        url: currentUrlRef.current,
+        pageUrl: episodePageUrlRef.current ?? null,
+        title: customTitleRef.current ?? null,
+        episodeLabel: currentEpisodeLabelRef.current ?? null,
+        time: safeTime,
+        isLocal: isLocalMediaRef.current,
+        roomId: cinemaRoomIdRef.current ?? null,
+        savedAt: Date.now(),
+      });
+    }, 15_000);
+    return () => clearInterval(interval);
+  }, [currentUrl, player]);
+
   // 🐞 修复「最小化后点悬浮窗/影院卡回到影院，视频从 0 秒重播」：
   //    remoteCommand 由 useSyncRoom 持有（CinemaProvider 内），影院页卸载后仍残留。
   //    影院页重新挂载时本 effect 会以「同一条旧指令」再次执行，若其 url 与当前
   //    播放源不一致就会 replaceAsync → 从 0:00 重播。
   //    这里用「指令对象引用」去重：同一条指令只处理一次，重新挂载后不会重放。
-  const handledRemoteCommandRef = useRef<SyncRoomLike['remoteCommand']>(null);
 
   useEffect(() => {
     if (!remoteCommand) return;
@@ -906,6 +1346,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
 
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       const isLocalRemote = isLocalMediaUri(url);
+      currentUrlRef.current = url;
       isLocalMediaRef.current = isLocalRemote;
       queueMicrotask(() => {
         setCurrentUrl(url);
@@ -927,27 +1368,25 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         if (resolvedRemotePage) {
           setMediaPageUrl(resolvedRemotePage);
         }
-        silenceTimer.current = setTimeout(() => {
-          if (localLoadRef.current.generation !== generation) return;
-          const baseTime = isNaN(time) ? 0 : time;
-          const shouldPlayAfterSync =
-            type === 'PLAY' ||
-            (type === 'FORCE_SYNC' && remotePlaying !== false);
-          const safeTime = compensateCrossOceanTime(baseTime, remoteSentAt, shouldPlayAfterSync);
-          safeSeek(safeTime);
-          if (shouldPlayAfterSync) {
-            manualPauseRef.current = false;
-            player.play();
-            setIsPlaying(true);
-          } else if (type === 'PAUSE' || (type === 'FORCE_SYNC' && remotePlaying === false)) {
-            manualPauseRef.current = true;
-            player.pause();
-            setIsPlaying(false);
+        const baseTime = isNaN(time) ? 0 : time;
+        const shouldPlayAfterSync =
+          type === 'PLAY' ||
+          (type === 'FORCE_SYNC' && remotePlaying !== false);
+        const safeTime = compensateCrossOceanTime(baseTime, remoteSentAt, shouldPlayAfterSync);
+        manualPauseRef.current = !shouldPlayAfterSync;
+        lastVideoTime.current = safeTime;
+        seekLockTimer.current = Date.now();
+        applyReliableSeek(safeTime, generation, url, shouldPlayAfterSync, () => {
+          if (localLoadRef.current.generation === generation) {
+            isHandlingRemote.current = false;
           }
-          lastVideoTime.current = safeTime;
-          isHandlingRemote.current = false;
-          seekLockTimer.current = Date.now();
-        }, 1000);
+        });
+        // 兜底释放远端静音锁，避免异常流长时间不触发 readyToPlay 锁死本地控制
+        silenceTimer.current = setTimeout(() => {
+          if (localLoadRef.current.generation === generation) {
+            isHandlingRemote.current = false;
+          }
+        }, REMOTE_SILENCE_MS);
       })();
       return;
     }
@@ -994,7 +1433,7 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
       if (needsSync && !isSeekLocked) { safeSeek(safeTime); lastVideoTime.current = safeTime; seekLockTimer.current = now; }
     }
     silenceTimer.current = setTimeout(() => { isHandlingRemote.current = false; }, REMOTE_SILENCE_MS);
-  }, [remoteCommand, player, publishLocalLoad]);
+  }, [remoteCommand, player, publishLocalLoad, applyReliableSeek]);
 
   // 📺 loadUrl(url, pageUrl?, options?)
   //    pageUrl：该 m3u8 对应的「剧集播放页」URL（如 /play/392563-36-700596.html）
@@ -1066,11 +1505,12 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         if (localLoadRef.current.generation !== request.generation) return;
         const seekTarget = options?.initialSeek;
         if (typeof seekTarget === 'number' && Number.isFinite(seekTarget) && seekTarget > 0) {
-          try { setPlayerCurrentTime(player, seekTarget); } catch {}
+          applyReliableSeek(seekTarget, request.generation, url, true);
+        } else {
+          player.play();
+          setIsPlaying(true);
+          lastPlayingState.current = true;
         }
-        player.play();
-        setIsPlaying(true);
-        lastPlayingState.current = true;
         setMediaPageUrl(resolvedPage);
         publishLocalLoad({ ...request, status: 'ready' });
       } catch {
@@ -1080,11 +1520,14 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
         publishLocalLoad({ ...request, status: 'error' });
       }
     })();
-  }, [player, publishLocalLoad]);
+  }, [player, publishLocalLoad, applyReliableSeek]);
 
   const closePlayer = useCallback(async () => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     const closed: LocalLoad = { generation: localLoadRef.current.generation + 1, status: 'idle', url: null };
+    clearRecoverySeekSub();
+    clearForegroundTimers();
+    void persistCinemaSession(ownerKeyRef.current, null, { bumpEpoch: true });
     publishLocalLoad(closed);
     currentUrlRef.current = null;
     isLocalMediaRef.current = false;
@@ -1167,77 +1610,37 @@ export function CinemaProvider({ children }: CinemaProviderProps) {
     }
     setCinemaRoomId(null);
     DeviceEventEmitter.emit('cinemaRoomClosed');
-  }, [player, cinemaRoomId, publishLocalLoad]);
+  }, [player, cinemaRoomId, publishLocalLoad, clearRecoverySeekSub, clearForegroundTimers]);
 
-  // 🆔 C2-①：身份切换清理 —— ownerKey 变化（切号 / 同账号重新登录）时，
-  //    立即关闭播放器并清空放映厅全部内存态，避免 B 看到 A 的片源/弹幕/房间。
-  //    注意：closePlayer 内部会调用 end_cinema_invites_by_room RPC，
-  //    切号瞬间旧会话可能已失效，因此这里只做本地状态清理，不依赖 RPC 成功。
-  const prevOwnerKeyRef = useRef(ownerKey);
-  useEffect(() => {
-    if (prevOwnerKeyRef.current === ownerKey) return;
-    prevOwnerKeyRef.current = ownerKey;
-    // 本地强制清理（不等待 RPC）
-    const closed: LocalLoad = { generation: localLoadRef.current.generation + 1, status: 'idle', url: null };
-    publishLocalLoad(closed);
-    currentUrlRef.current = null;
-    isLocalMediaRef.current = false;
-    lastGoodTimeRef.current = 0;
-    episodePageUrlRef.current = null;
-    backgroundSnapshotRef.current = null;
-    preSniffedEpisodesRef.current.clear();
-    if (player) {
-      try { player.pause(); } catch {}
-      void (async () => {
-        if (localLoadRef.current.generation !== closed.generation) return;
-        try { await player.replaceAsync(null); } catch {}
-      })();
-    }
-    setMediaPageUrl(null);
-    setCurrentUrl(null);
-    setCustomTitle(null);
-    setIsLocalMedia(false);
-    setIsMinimized(false);
-    setIsPlaying(false);
-    setIsSwitchingEpisode(false);
-    setEpisodeList([]);
-    setEpisodePageUrl(null);
-    setCurrentEpisodeIndex(-1);
-    setRemoteEpisodeLabel(null);
-    setEpisodeSwitchRequest(null);
-    setEpisodeListRequested(false);
-    setEpisodeListRequest(null);
-    setCinemaRoomId(null);
-    // 重置同步基准，避免新账号首帧误判漂移
-    lastVideoTime.current = null;
-    lastPlayingState.current = false;
-    lastForceSyncTime.current = 0;
-    lastSyncActivityAtRef.current = 0;
-    lastStallEndedAtRef.current = 0;
-    localSwitchLockUntilRef.current = 0;
-    seekLockTimer.current = 0;
-    manualPauseRef.current = false;
-    needsPullAfterReconnectRef.current = false;
-    stallStateRef.current.stuckSince = null;
-    stallStateRef.current.nudged = false;
-    stallStateRef.current.lastPos = -1;
-    lastPartnerBroadcastRef.current = null;
-    handledRemoteCommandRef.current = null;
-  }, [ownerKey, player, publishLocalLoad]);
+  // （身份切换清理已前移至冷启动断点恢复之前，避免冷启动 anon→u1 反向删掉新账号断点）
 
   const togglePlay = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     if (!player) return;
+    const pos =
+      typeof player.currentTime === 'number' && Number.isFinite(player.currentTime) && player.currentTime >= 0
+        ? player.currentTime
+        : lastGoodTimeRef.current;
     if (player.playing || (Platform.OS === 'ios' && isIOSRateTransitionActive(player))) {
-          if (Platform.OS === 'ios') cancelIOSRateTransition(player);
-          manualPauseRef.current = true;
-          stallStateRef.current.stuckSince = null;
-          stallStateRef.current.nudged = false;
-          player.pause(); setIsPlaying(false);
-        } else {
-          manualPauseRef.current = false;
-          player.play(); setIsPlaying(true);
-        }
+      if (Platform.OS === 'ios') cancelIOSRateTransition(player);
+      manualPauseRef.current = true;
+      stallStateRef.current.stuckSince = null;
+      stallStateRef.current.nudged = false;
+      player.pause();
+      lastPlayingState.current = false;
+      setIsPlaying(false);
+      if (!isLocalMediaRef.current && currentUrlRef.current) {
+        emitCommandRef.current('PAUSE', pos, currentUrlRef.current, { playing: false });
+      }
+    } else {
+      manualPauseRef.current = false;
+      player.play();
+      lastPlayingState.current = true;
+      setIsPlaying(true);
+      if (!isLocalMediaRef.current && currentUrlRef.current) {
+        emitCommandRef.current('PLAY', pos, currentUrlRef.current, { playing: true });
+      }
+    }
   }, [player]);
 
   // 📺 写入选集列表（隐藏 WebView 抓取完成后调用）

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { DeviceEventEmitter } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MOBILE_USER_AGENT } from '../../constants/browser';
 import {
@@ -883,18 +884,52 @@ export async function resolveWebPosterForRecord(
  * - 并发上限 4，兼顾影院首页与完整观看历史页的速度与稳定性；
  * - 提供 retryRecordPoster 供图片加载失败时自动绕过旧链接重试。
  */
+export function preloadWebPosterCache(): Promise<void> {
+  return ensureCacheLoaded();
+}
+
 export function useCinemaRecordMedia(records: readonly (WatchRecord | undefined)[]): {
   posters: Record<string, string>;
   titles: Record<string, string>;
   retryRecordPoster: (record: WatchRecord) => void;
 } {
-  const [posters, setPosters] = useState<Record<string, string>>({});
-  const [titles, setTitles] = useState<Record<string, string>>({});
+  const [posters, setPosters] = useState<Record<string, string>>(() => {
+    const initial: Record<string, string> = {};
+    for (const rec of records) {
+      if (!rec) continue;
+      const targetPage = rec.episodePageUrl || rec.pageUrl || '';
+      const cached = getCachedWebMediaMeta(targetPage);
+      const usable =
+        cached.posterUrl ||
+        (isUsablePosterUrl(rec.posterUrl, targetPage) ? sanitizePosterUrl(rec.posterUrl) : '');
+      if (usable) initial[rec.id] = usable;
+    }
+    return initial;
+  });
+  const [titles, setTitles] = useState<Record<string, string>>(() => {
+    const initial: Record<string, string> = {};
+    for (const rec of records) {
+      if (!rec) continue;
+      const targetPage = rec.episodePageUrl || rec.pageUrl || '';
+      const cached = getCachedWebMediaMeta(targetPage);
+      if (cached.title) initial[rec.id] = cached.title;
+    }
+    return initial;
+  });
 
   const signature = records
     .filter((r): r is WatchRecord => Boolean(r))
     .map((r) => `${r.id}:${r.title || ''}:${r.posterUrl || ''}:${r.episodePageUrl || r.pageUrl || ''}`)
     .join('|');
+
+  const [reconnectTick, setReconnectTick] = useState(0);
+
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      setReconnectTick((t) => t + 1);
+    });
+    return () => sub.remove();
+  }, []);
 
   useEffect(() => {
     const valid = records.filter((r): r is WatchRecord => Boolean(r));
@@ -1001,7 +1036,7 @@ export function useCinemaRecordMedia(records: readonly (WatchRecord | undefined)
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- signature captures all relevant record fields
-  }, [signature]);
+  }, [signature, reconnectTick]);
 
   const retryRecordPoster = useCallback((record: WatchRecord) => {
     const targetPage = record.episodePageUrl || record.pageUrl || '';
@@ -1099,6 +1134,14 @@ export function useWebMediaInfo(
     posterUrl: getCachedWebPoster(pageUrl),
   });
 
+  const [reconnectTick, setReconnectTick] = useState(0);
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      setReconnectTick((t) => t + 1);
+    });
+    return () => sub.remove();
+  }, []);
+
   useEffect(() => {
     if (!pageUrl || !/^https?:\/\//i.test(pageUrl)) return undefined;
 
@@ -1132,7 +1175,7 @@ export function useWebMediaInfo(
     return () => {
       cancelled = true;
     };
-  }, [pageUrl, cleanCustom]);
+  }, [pageUrl, cleanCustom, reconnectTick]);
 
   const retryPoster = useCallback(() => {
     if (!pageUrl || !/^https?:\/\//i.test(pageUrl)) return;

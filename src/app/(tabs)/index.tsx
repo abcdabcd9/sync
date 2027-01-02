@@ -10,13 +10,18 @@ import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { useHealthData } from '../../hooks/useHealthData';
 import { useWatchHistory } from '../../hooks/browser/useWatchHistory';
+import { getCachedProfileSync } from '../../hooks/profile/useProfileCache';
 import { useOutboxProfileOverlay } from '../../services/offlineOutbox';
+import {
+  getHomePartnerCardSync,
+  setHomePartnerCardSync,
+} from '../../services/coldStartHydration';
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
 
 export default function HomeScreen() {
   const { isDark } = useAppTheme();
-  const { user, authEpoch } = useAuth()!;
+  const { user, authEpoch, isConvexAuthenticated } = useAuth()!;
   const {
     streakDays,
     motto,
@@ -24,36 +29,54 @@ export default function HomeScreen() {
     profile,
   } = useHealthData()!;
 
-  const liveMe = useQuery(api.users.getMe, user ? {} : 'skip');
-  const profileOverlay = useOutboxProfileOverlay(user?.id);
+  const uid = user?.id ?? null;
+  const cachedProfileSync = getCachedProfileSync(uid);
+  const preloadedPartnerCard = getHomePartnerCardSync(uid);
+
+  const liveMe = useQuery(api.users.getMe, uid && isConvexAuthenticated ? {} : 'skip');
+  const profileOverlay = useOutboxProfileOverlay(uid);
   const resolvedPartnerId =
-    liveMe !== undefined ? (liveMe?.partnerId ?? null) : (partnerId ?? null);
+    liveMe !== undefined
+      ? (liveMe?.partnerId ?? null)
+      : (partnerId ?? preloadedPartnerCard?.partnerId ?? cachedProfileSync?.bound_partner_id ?? null);
   const partnerRows = useQuery(
     api.users.getProfilesByIds,
-    user && resolvedPartnerId ? { ids: [resolvedPartnerId as Id<'users'>] } : 'skip',
+    uid && isConvexAuthenticated && resolvedPartnerId
+      ? { ids: [resolvedPartnerId as Id<'users'>] }
+      : 'skip',
   );
   const partnerHit = partnerRows?.[0] ?? null;
 
-  const partnerCardCacheKey =
-    user?.id && resolvedPartnerId ? `@home_partner_card_${user.id}_${resolvedPartnerId}` : null;
-  const [cachedPartnerCard, setCachedPartnerCard] = useState<{
+  // 兼容迁移旧双跳缓存 key（仅当单跳 V2 快照缺失时兜底一次）
+  const legacyPartnerCardKey =
+    uid && resolvedPartnerId && !preloadedPartnerCard
+      ? `@home_partner_card_${uid}_${resolvedPartnerId}`
+      : null;
+  const [legacyCard, setLegacyCard] = useState<{
     key: string;
     name: string | null;
     avatarUrl: string | null;
   } | null>(null);
 
   useEffect(() => {
-    if (!partnerCardCacheKey) return undefined;
+    if (!legacyPartnerCardKey || !uid || !resolvedPartnerId) return undefined;
     let cancelled = false;
-    AsyncStorage.getItem(partnerCardCacheKey)
+    AsyncStorage.getItem(legacyPartnerCardKey)
       .then((raw) => {
         if (cancelled || !raw) return;
         const parsed = JSON.parse(raw) as { name?: string | null; avatarUrl?: string | null };
         if (parsed && typeof parsed === 'object') {
-          setCachedPartnerCard({
-            key: partnerCardCacheKey,
+          const next = {
+            key: legacyPartnerCardKey,
             name: parsed.name ?? null,
             avatarUrl: parsed.avatarUrl ?? null,
+          };
+          setLegacyCard(next);
+          setHomePartnerCardSync(uid, {
+            partnerId: resolvedPartnerId,
+            partnerName: next.name,
+            partnerAvatarUrl: next.avatarUrl,
+            updatedAt: Date.now(),
           });
         }
       })
@@ -61,36 +84,77 @@ export default function HomeScreen() {
     return () => {
       cancelled = true;
     };
-  }, [partnerCardCacheKey]);
+  }, [legacyPartnerCardKey, uid, resolvedPartnerId]);
 
+  // 静默同步单跳快照：当云端确认解绑或搭子资料更新时立即落盘，保证下次重启第 0 帧原样复原
   useEffect(() => {
-    if (!partnerCardCacheKey || !partnerHit) return;
-    const name = partnerHit.nickname?.trim() || partnerHit.username?.trim() || null;
-    const avatarUrl = partnerHit.avatarUrl ?? null;
-    AsyncStorage.setItem(partnerCardCacheKey, JSON.stringify({ name, avatarUrl })).catch(() => {});
-  }, [partnerCardCacheKey, partnerHit]);
+    if (!uid) return;
+    if (liveMe !== undefined && !liveMe?.partnerId) {
+      setHomePartnerCardSync(uid, {
+        partnerId: null,
+        partnerName: null,
+        partnerAvatarUrl: null,
+        updatedAt: Date.now(),
+      });
+      return;
+    }
+    if (resolvedPartnerId && partnerHit) {
+      const name = partnerHit.nickname?.trim() || partnerHit.username?.trim() || null;
+      const avatarUrl = partnerHit.avatarUrl ?? null;
+      setHomePartnerCardSync(uid, {
+        partnerId: resolvedPartnerId,
+        partnerName: name,
+        partnerAvatarUrl: avatarUrl,
+        updatedAt: Date.now(),
+      });
+    }
+  }, [uid, liveMe, resolvedPartnerId, partnerHit]);
 
-  const { watchList } = useWatchHistory(user?.id ?? null, authEpoch);
+  const { watchList } = useWatchHistory(uid, authEpoch);
   const { featured } = useMemo(() => selectCinemaHomeHistory(watchList), [watchList]);
+
+  const userMetaNickname =
+    typeof user?.user_metadata?.nickname === 'string' ? user.user_metadata.nickname.trim() : '';
+  const userMetaAvatar =
+    typeof user?.user_metadata?.avatar_url === 'string' ? user.user_metadata.avatar_url : null;
 
   const selfDisplayName =
     profileOverlay?.nickname?.trim() ||
     liveMe?.nickname?.trim() ||
     profile?.nickname?.trim() ||
+    cachedProfileSync?.nickname?.trim() ||
     profile?.username?.trim() ||
+    userMetaNickname ||
     '';
   const selfInitial = selfDisplayName ? selfDisplayName.slice(0, 1).toUpperCase() : '';
   const selfAvatarUrl =
-    profileOverlay?.avatarLocalUri || liveMe?.avatarUrl || profile?.avatar_url || null;
-  const activeCachedPartner =
-    partnerCardCacheKey && cachedPartnerCard?.key === partnerCardCacheKey ? cachedPartnerCard : null;
+    profileOverlay?.avatarLocalUri ||
+    liveMe?.avatarUrl ||
+    profile?.avatar_url ||
+    cachedProfileSync?.avatar_url ||
+    userMetaAvatar ||
+    null;
+
+  const matchedPreloadedPartner =
+    resolvedPartnerId && preloadedPartnerCard?.partnerId === resolvedPartnerId
+      ? preloadedPartnerCard
+      : null;
+  const activeLegacyPartner =
+    legacyPartnerCardKey && legacyCard?.key === legacyPartnerCardKey ? legacyCard : null;
+
   const partnerDisplayName =
     partnerHit?.nickname?.trim() ||
     partnerHit?.username?.trim() ||
-    activeCachedPartner?.name ||
+    matchedPreloadedPartner?.partnerName ||
+    activeLegacyPartner?.name ||
     profile?.bound_partner_nickname ||
+    cachedProfileSync?.bound_partner_nickname ||
     null;
-  const partnerAvatarUrl = partnerHit?.avatarUrl ?? activeCachedPartner?.avatarUrl ?? null;
+  const partnerAvatarUrl =
+    partnerHit?.avatarUrl ??
+    matchedPreloadedPartner?.partnerAvatarUrl ??
+    activeLegacyPartner?.avatarUrl ??
+    null;
   const partnerInitial = partnerDisplayName ? partnerDisplayName.slice(0, 1).toUpperCase() : '';
 
   // 保持 Figma `247:428` 原稿固定副标题，不随当日饮水/三餐数据覆盖
@@ -129,8 +193,10 @@ export default function HomeScreen() {
       <SyncHomeView
         dark={isDark}
         subtitle={motto?.trim() || '与你的搭子，共享日常'}
+        selfId={uid}
         selfAvatarUrl={selfAvatarUrl}
         selfInitial={selfInitial}
+        partnerId={resolvedPartnerId}
         partnerBound={Boolean(resolvedPartnerId)}
         partnerName={partnerDisplayName}
         partnerAvatarUrl={partnerAvatarUrl}

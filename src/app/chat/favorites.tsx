@@ -23,6 +23,9 @@ import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { haptic } from '../../constants/haptics';
 import { useChatFavorites } from '../../hooks/chat/useChatFavorites';
+import { useAppSettings } from '../../hooks/useAppSettings';
+import { formatAgoraPreview } from '../../services/agoraChat';
+import type { MessageType } from '../../types/chat';
 import { useSignedMediaUrl, getSignedUrl } from '../../hooks/chat/useSignedMediaUrl';
 import { getMemoryLocalMedia, isLocalUri, normalizeFileUri, resolveLocalMedia } from '../../services/mediaCache';
 import InteractiveMediaViewer from '../../components/InteractiveMediaViewer';
@@ -106,10 +109,25 @@ function FavoriteThumbnail({ item, dark }: { item: FavoriteItem; dark: boolean }
     signedUrl ||
     (typeof rawThumb === 'string' && /^https?:\/\//i.test(rawThumb) ? rawThumb : null);
 
-  if (isMedia && thumbUri) {
+  const [thumbFailed, setThumbFailed] = useState(false);
+
+  if (isMedia && thumbUri && !thumbFailed) {
+    const isRemoteThumb = /^https?:\/\//i.test(thumbUri);
     return (
       <View style={[styles.iconBox, { overflow: 'hidden', backgroundColor: '#1a1a1a' }]}>
-        <Image source={{ uri: thumbUri }} style={StyleSheet.absoluteFill} contentFit="cover" cachePolicy="memory-disk" />
+        <Image
+          source={
+            isRemoteThumb
+              ? { uri: thumbUri, cacheKey: rawThumb || item.id }
+              : { uri: thumbUri }
+          }
+          style={StyleSheet.absoluteFill}
+          contentFit="cover"
+          cachePolicy="memory-disk"
+          transition={0}
+          recyclingKey={item.id}
+          onError={() => setThumbFailed(true)}
+        />
         {item.type === 'video' ? (
           <View style={styles.videoMiniPlay}>
             <Ionicons name="play" size={14} color="#FFFFFF" />
@@ -387,6 +405,13 @@ export default function ChatFavoritesScreen() {
       if (status.didJustFinish) {
         try { audioPlayer.pause(); } catch {}
         setPlayingAudioId(null);
+        void setAudioModeAsync({
+          allowsRecording: false,
+          playsInSilentMode: true,
+          shouldPlayInBackground: true,
+          interruptionMode: 'mixWithOthers',
+          shouldRouteThroughEarpiece: false,
+        }).catch(() => {});
       }
     });
     return () => {
@@ -415,13 +440,19 @@ export default function ChatFavoritesScreen() {
     haptic.success();
   }, [undoStack, favorites]);
 
+  const { settings: appSettings } = useAppSettings();
+
   const handleOpenSource = useCallback(
     (item: FavoriteItem) => {
       if (!item?.peerId) return;
       haptic.light();
       router.push({
         pathname: '/chat_room',
-        params: { targetId: item.peerId, targetName: item.peerName || '好友' },
+        params: {
+          targetId: item.peerId,
+          targetName: item.peerName || '好友',
+          ...(item.msgId ? { jumpMsgId: item.msgId } : {}),
+        },
       });
     },
     [router],
@@ -433,6 +464,13 @@ export default function ChatFavoritesScreen() {
         playSeqRef.current += 1;
         try { audioPlayer.pause(); } catch {}
         setPlayingAudioId(null);
+        void setAudioModeAsync({
+          allowsRecording: false,
+          playsInSilentMode: true,
+          shouldPlayInBackground: true,
+          interruptionMode: 'mixWithOthers',
+          shouldRouteThroughEarpiece: false,
+        }).catch(() => {});
         return;
       }
       const seq = ++playSeqRef.current;
@@ -457,7 +495,7 @@ export default function ChatFavoritesScreen() {
           playsInSilentMode: true,
           shouldPlayInBackground: true,
           interruptionMode: 'mixWithOthers',
-          shouldRouteThroughEarpiece: false,
+          shouldRouteThroughEarpiece: Boolean(appSettings.earpieceMode),
         }).catch(() => {});
         if (seq !== playSeqRef.current) return;
         setPlayingAudioId(item.id);
@@ -469,7 +507,7 @@ export default function ChatFavoritesScreen() {
         if (seq === playSeqRef.current) setPlayingAudioId(null);
       }
     },
-    [audioPlayer, playingAudioId],
+    [audioPlayer, playingAudioId, appSettings.earpieceMode],
   );
 
   const handlePreviewFavorite = useCallback(
@@ -567,7 +605,15 @@ export default function ChatFavoritesScreen() {
   }, [favorites]);
 
   const renderPreview = (item: FavoriteItem) => {
-    if (item.type === 'text') return item.text || '（空消息）';
+    if (item.type === 'text') {
+      return formatAgoraPreview({
+        id: item.id,
+        type: 'text' as MessageType,
+        text: item.text || '（空消息）',
+        isMe: false,
+        timestamp: item.savedAt,
+      });
+    }
     if (item.type === 'audio') return `语音 ${item.duration || 0}"`;
     return `[${TYPE_LABEL[item.type] || '消息'}]`;
   };
@@ -617,7 +663,7 @@ export default function ChatFavoritesScreen() {
         )}
 
         <View style={[styles.card, { backgroundColor: palette.cardBg }]}>
-          {favorites.count === 0 ? (
+          {!favorites.loaded ? null : favorites.count === 0 ? (
             <View style={styles.empty}>
               <SemanticIcon name="starOutline" size={38} color={palette.mutedText} />
               <Text style={[chatType.rowTitle, font('500'), { color: palette.primaryText }]}>
@@ -695,6 +741,9 @@ export default function ChatFavoritesScreen() {
       <Modal
         visible={previewMedia !== null}
         transparent
+        statusBarTranslucent
+        navigationBarTranslucent
+        supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
         animationType="none"
         onRequestClose={() => setPreviewMedia(null)}
       >
@@ -876,6 +925,8 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 20,
     right: 20,
+    maxWidth: 720,
+    alignSelf: 'center',
     zIndex: 30,
   },
   batchBar: {

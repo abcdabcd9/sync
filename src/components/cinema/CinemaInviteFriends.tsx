@@ -7,6 +7,8 @@ import { useQuery } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
 import { useAuth } from '../../hooks/useAuth';
 import { useCinema } from '../../hooks/useCinema';
+import { getCachedFriendsListSync } from '../../hooks/chat/useChatList';
+import { useOutboxAllFriendMetaOverlay } from '../../services/offlineOutbox';
 import { getCachedWebPoster, getCachedWebTitle } from '../../services/cinema/webPosterResolver';
 import { sendAgoraChatMessage } from '../../services/agoraChat';
 import { sendPushNotification } from '../../services/pushService';
@@ -28,9 +30,10 @@ export default function CinemaInviteFriends({
   fullscreen = false,
   onClose,
 }: CinemaInviteFriendsProps) {
-  const { user } = useAuth()!;
+  const { user, isConvexAuthenticated } = useAuth()!;
   const cinema = useCinema();
-  const convexFriends = useQuery(api.friends.listFriends, user ? {} : 'skip');
+  const convexFriends = useQuery(api.friends.listFriends, user && isConvexAuthenticated ? {} : 'skip');
+  const friendMetaOverlays = useOutboxAllFriendMetaOverlay(user?.id);
 
   const [query, setQuery] = useState('');
   const [invitedIds, setInvitedIds] = useState<Set<string>>(() => new Set());
@@ -38,7 +41,24 @@ export default function CinemaInviteFriends({
   const [cachedFriendsState, setCachedFriendsState] = useState<{
     ownerId: string;
     items: InviteFriendItem[];
-  } | null>(null);
+  } | null>(() => {
+    const uid = user?.id;
+    const mem = uid ? getCachedFriendsListSync(uid) : null;
+    if (!uid || !mem) return null;
+    return {
+      ownerId: uid,
+      items: mem.map((f) => {
+        const displayName = f.remark?.trim() || f.nickname?.trim() || f.username?.trim() || 'Sync 好友';
+        return {
+          id: f.id,
+          name: displayName,
+          initial: displayName.slice(0, 1).toUpperCase() || 'S',
+          avatarUrl: f.avatar_url ?? null,
+          subtitle: f.sync_id ? `Sync ID: ${f.sync_id}` : '',
+        };
+      }),
+    };
+  });
 
   const prevScopeRef = useRef(`${user?.id ?? ''}::${roomId ?? ''}`);
   useEffect(() => {
@@ -105,7 +125,10 @@ export default function CinemaInviteFriends({
   const friends = useMemo<InviteFriendItem[]>(() => {
     if (convexFriends) {
       return convexFriends.map((f) => {
-        const displayName = f.remark?.trim() || f.nickname?.trim() || f.username?.trim() || 'Sync 好友';
+        const overlay = friendMetaOverlays[f.id];
+        const effectiveRemark = overlay?.remark !== undefined ? overlay.remark : f.remark;
+        const displayName =
+          effectiveRemark?.trim() || f.nickname?.trim() || f.username?.trim() || 'Sync 好友';
         return {
           id: f.id,
           name: displayName,
@@ -115,8 +138,13 @@ export default function CinemaInviteFriends({
         };
       });
     }
-    return activeCached ?? [];
-  }, [convexFriends, activeCached]);
+    return (activeCached ?? []).map((item) => {
+      const overlay = friendMetaOverlays[item.id];
+      if (!overlay?.remark?.trim()) return item;
+      const name = overlay.remark.trim();
+      return { ...item, name, initial: name.slice(0, 1).toUpperCase() || 'S' };
+    });
+  }, [convexFriends, activeCached, friendMetaOverlays]);
 
   const filteredFriends = useMemo(() => {
     const keyword = query.trim().toLowerCase();

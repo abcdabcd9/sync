@@ -1,5 +1,5 @@
 import type { ChatSettingsParams } from '../../types/navigation';
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import { Platform, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -7,7 +7,6 @@ import { useQuery } from 'convex/react';
 
 import { api } from '../../../convex/_generated/api';
 import type { Id } from '../../../convex/_generated/dataModel';
-import { convexClient } from '../../services/convex';
 import { deleteAgoraConversation } from '../../services/agoraChat';
 import { enqueueOutboxOp, useOutboxFriendMetaOverlay } from '../../services/offlineOutbox';
 import { useAppTheme } from '../../context/ThemeContext';
@@ -15,6 +14,10 @@ import { useAuth } from '../../hooks/useAuth';
 import { useHealthData } from '../../hooks/useHealthData';
 import { haptic } from '../../constants/haptics';
 import { useChatPrefs } from '../../hooks/chat/useChatPrefs';
+import { getCachedFriendSync } from '../../hooks/chat/useChatList';
+import { clearChatMessagesMemory } from '../../hooks/chat/useChatMessages';
+import { clearChatDraft } from '../../components/ChatInputBar';
+import { clearVoiceTranscriptsForConversation } from '../../services/voiceTranscribe';
 import { CHAT_BACKGROUNDS, labelOf } from '../../constants/settings';
 import ChatAvatar from '../../components/chat/ChatAvatar';
 import ChatSubPageFrame from '../../components/chat/ChatSubPageFrame';
@@ -32,74 +35,57 @@ export default function ChatSettingsScreen() {
   const palette = isDark ? chatColors.dark : chatColors.light;
   const font = useSharedTypography();
   const router = useRouter();
-  const { user } = useAuth()!;
+  const { user, isConvexAuthenticated } = useAuth()!;
   const health = useHealthData();
   const { targetId, targetName } = useLocalSearchParams<{
     [Key in keyof ChatSettingsParams]: ChatSettingsParams[Key];
   }>();
 
   const prefs = useChatPrefs(user);
-  const liveFriends = useQuery(api.friends.listFriends, user && targetId ? {} : 'skip');
+  const liveFriends = useQuery(
+    api.friends.listFriends,
+    user && isConvexAuthenticated && targetId ? {} : 'skip',
+  );
   const liveFriend = liveFriends?.find((f) => f.id === targetId) ?? null;
+  const cachedFriend = getCachedFriendSync(user?.id, targetId);
   const metaOverlay = useOutboxFriendMetaOverlay(user?.id, targetId);
-
-  const profileScopeKey = `${user?.id ?? 'guest'}::${targetId ?? ''}`;
-  const [profileState, setProfileState] = useState<{
-    scope: string;
-    data: {
-      id: string;
-      nickname: string | null;
-      username: string | null;
-      sync_id: string | null;
-      avatar_url: string | null;
-    } | null;
-  }>({ scope: profileScopeKey, data: null });
-  const profile = profileState.scope === profileScopeKey ? profileState.data : null;
-
-  useEffect(() => {
-    let cancelled = false;
-    if (!user?.id || !targetId || !convexClient || !convexClient.connectionState().isWebSocketConnected) {
-      return () => { cancelled = true; };
-    }
-    const scopeSnap = profileScopeKey;
-    (async () => {
-      let timer: ReturnType<typeof setTimeout> | null = null;
-      try {
-        const rows = await Promise.race([
-          convexClient.query(api.users.getProfilesByIds, {
-            ids: [targetId as Id<'users'>],
-          }),
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error('PROFILE_QUERY_TIMEOUT')), 6000);
-          }),
-        ]);
-        const hit = rows?.[0];
-        if (!cancelled) {
-          setProfileState({
-            scope: scopeSnap,
-            data: hit
-              ? {
-                  id: hit.id,
-                  nickname: hit.nickname,
-                  username: hit.username,
-                  sync_id: hit.syncId,
-                  avatar_url: hit.avatarUrl,
-                }
-              : null,
-          });
-        }
-      } catch {
-        if (!cancelled) setProfileState({ scope: scopeSnap, data: null });
-      } finally {
-        if (timer) clearTimeout(timer);
+  const liveTargetProfiles = useQuery(
+    api.users.getProfilesByIds,
+    user && isConvexAuthenticated && targetId ? { ids: [targetId as Id<'users'>] } : 'skip',
+  );
+  const hitProfile = liveTargetProfiles?.[0] ?? null;
+  const profile = hitProfile
+    ? {
+        id: hitProfile.id,
+        nickname: hitProfile.nickname,
+        username: hitProfile.username,
+        sync_id: hitProfile.syncId,
+        avatar_url: hitProfile.avatarUrl,
       }
-    })();
-    return () => { cancelled = true; };
-  }, [user?.id, targetId, profileScopeKey]);
+    : null;
 
-  const liveRemark = metaOverlay?.remark !== undefined ? metaOverlay.remark : (liveFriend?.remark || '');
-  const displayName = liveRemark || profile?.nickname || liveFriend?.nickname || profile?.username || targetName || '好友';
-  const displayId = profile?.sync_id || liveFriend?.syncId || profile?.username || '';
+  const liveRemark =
+    metaOverlay?.remark !== undefined
+      ? metaOverlay.remark
+      : (liveFriend?.remark || cachedFriend?.remark || '');
+  const displayName =
+    liveRemark ||
+    profile?.nickname ||
+    liveFriend?.nickname ||
+    cachedFriend?.nickname ||
+    profile?.username ||
+    cachedFriend?.username ||
+    targetName ||
+    '好友';
+  const displayId =
+    profile?.sync_id ||
+    liveFriend?.syncId ||
+    cachedFriend?.sync_id ||
+    profile?.username ||
+    cachedFriend?.username ||
+    '';
+  const resolvedAvatarUrl =
+    profile?.avatar_url ?? liveFriend?.avatarUrl ?? cachedFriend?.avatar_url ?? null;
   const isMutedEffective =
     metaOverlay?.isMuted !== undefined
       ? Boolean(metaOverlay.isMuted)
@@ -160,6 +146,9 @@ export default function ChatSettingsScreen() {
             if (!user || !targetId) return;
             try {
               await deleteAgoraConversation(targetId, user.id);
+              clearChatMessagesMemory(user.id, targetId);
+              clearVoiceTranscriptsForConversation(user.id, targetId);
+              clearChatDraft(user.id, targetId);
 
               await AsyncStorage.multiRemove([
                 `@chatMessages_${user.id}_${targetId}`,
@@ -194,7 +183,7 @@ export default function ChatSettingsScreen() {
         <ChatAvatar
           seed={targetId || displayName}
           name={displayName}
-          avatarUrl={profile?.avatar_url ?? null}
+          avatarUrl={resolvedAvatarUrl}
           size={48}
           radius={14}
           dark={isDark}

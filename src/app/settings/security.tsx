@@ -12,6 +12,23 @@ import { api } from '../../../convex/_generated/api';
 import { convexClient } from '../../services/convex';
 import { clearMediaCacheForOwner } from '../../services/mediaCache';
 import { clearOutboxForUser } from '../../services/offlineOutbox';
+import { clearColdStartHydrationForUser, forgetLastActiveTabMemory } from '../../services/coldStartHydration';
+import { clearLocalProfileMediaMemory } from '../../services/avatarDiskCache';
+import { clearVoiceTranscriptsMemoryForUser } from '../../services/voiceTranscribe';
+import { clearSignedUrlCache } from '../../hooks/chat/useSignedMediaUrl';
+import { clearAllChatMessagesMemoryForUser } from '../../hooks/chat/useChatMessages';
+import { clearChatListMemoryForUser } from '../../hooks/chat/useChatList';
+import { clearAllChatDraftsForUser } from '../../components/ChatInputBar';
+import { clearHealthPrefsMemory } from '../../hooks/health/useHealthPrefsStore';
+import { clearHealthStorageMemory } from '../../hooks/health/useHealthStorage';
+import { clearHealthV2MemoryForUser } from '../../hooks/health/useHealthV2Store';
+import { clearPartnerHealthMemoryForUser } from '../../hooks/health/useHealthCloud';
+import { clearBrowserHistoryMemory } from '../../hooks/browser/useBrowserHistory';
+import { clearSkipIntroOutroMemory } from '../../hooks/browser/useSkipIntroOutro';
+import { clearBrowserLastUrlMemory } from '../../context/BrowserSessionContext';
+import { clearMomentsMemoryForUser } from '../moments';
+import { clearPrivateSpaceMemoryForUser } from '../private';
+import { prunePartnerPageMemory } from '../bind_partner';
 import { useAuth } from '../../hooks/useAuth';
 import { useAccountSwitcher } from '../../hooks/useAccountSwitcher';
 import SettingsPage, { GroupTitle } from '../../components/settings/SettingsPage';
@@ -63,94 +80,109 @@ const USER_SCOPED_V2_KEY_PREFIXES = [
 const USER_SCOPED_CHAT_CACHE_PREFIXES = [
   '@chatMessages_',   // 消息缓存（useChatMessages / invite_friend / bind_partner）
   '@deletedMsgIds_',  // 本地已删除消息 ID 集合
+  '@sync_chat_draft_v1_',       // 聊天草稿
+  '@sync_voice_transcript_v1_', // 语音转文字缓存
+  '@partner_health_v2_',        // 搭子健康缓存（viewerId_partnerId_date）
+  '@friend_moments_',           // 好友动态缓存（ownerId_friendId）
+  '@chat_bg_',                  // 聊天背景设置
 ];
 
 // 🚫 绝对不能删除的「全局 / 设备级」key（多账号共享或与账号无关）
-//
-// 🆔 B1-F 说明：
-//   · 旧全局健康 key（@water / @meals / ...）与旧全局浏览器 key
-//     （@browser_history / @browser_bookmarks）属于「无主历史数据」，
-//     按 P2 / P3 决策原地保留、绝不删除，因此继续列入全局白名单。
-//   · 新 V2 用户作用域 key 不在此列，由 USER_SCOPED_V2_KEY_PREFIXES 精确匹配。
-const GLOBAL_KEY_PREFIXES = [
+const GLOBAL_EXACT_KEYS = new Set([
   '@app_known_accounts', // 本机多账号档案
   '@app_theme_mode',     // 全局主题
-  '@app_settings',       // 全局偏好设置
+  '@app_settings',       // 全局设备级默认偏好（注意：@app_settings_user_<uid> 属于当前用户，必须允许清理）
   '@sync_device_id',     // 放映室设备 ID
   '@water', '@meals', '@maxWater', '@motto', '@mealGuides', // 健康数据（旧全局，保留）
   '@streak', '@lastCheckIn', '@lastActive',
   '@browser_bookmarks', '@browser_history', // 浏览器书签/历史（旧全局，保留）
-];
+]);
 
-const isGlobalKey = (key: string) => GLOBAL_KEY_PREFIXES.some((p) => key.startsWith(p));
+const isGlobalKey = (key: string) => GLOBAL_EXACT_KEYS.has(key);
 
 /**
  * 🆔 B1-F：判断 key 是否属于「当前用户」的 V2 命名空间。
  * 形如 `@sync_health_v2_<userId>_water` / `@sync_browser_history_v2_<userId>`。
- * 必须同时满足：命中 V2 前缀 + 以 `_${userId}` 或 `_${userId}_` 结尾/分隔，
- * 确保不会误删其他账号的 V2 key。
  */
 const isCurrentUserV2Key = (key: string, userId: string) => {
   if (!userId) return false;
   return USER_SCOPED_V2_KEY_PREFIXES.some((prefix) => {
     if (!key.startsWith(prefix)) return false;
     const rest = key.slice(prefix.length);
-    // 健康 key：`${userId}_water`；浏览器/资料 key：`${userId}`
     return rest === userId || rest.startsWith(`${userId}_`);
   });
 };
 
-// 🧹 M-6：判断是否为「当前用户」的聊天缓存
-//    Key 格式：@chatMessages_<userId>_<targetId> / @deletedMsgIds_<userId>_<targetId>
-//    必须同时满足：命中聊天缓存前缀 + 包含当前 user.id
-//    这样既能清掉自己的缓存，又不会误删其他账号的聊天记录。
-const isCurrentUserChatCache = (key: string, userId: string) =>
-  !!userId &&
-  USER_SCOPED_CHAT_CACHE_PREFIXES.some((p) => key.startsWith(p)) &&
-  key.includes(userId);
+// 🧹 M-6：严格按「归属主账号段」校验聊天与双人复合 key，
+//    Key 格式：`<prefix><ownerId>_<peerId>`（例如 @chatMessages_A_B 归属 A，绝不在 B 注销时误删）
+const isCurrentUserOwnedCompoundKey = (key: string, userId: string) => {
+  if (!userId) return false;
+  return USER_SCOPED_CHAT_CACHE_PREFIXES.some((prefix) => {
+    if (!key.startsWith(prefix)) return false;
+    const rest = key.slice(prefix.length);
+    return rest === userId || rest.startsWith(`${userId}_`) || rest.startsWith(`${userId}::`);
+  });
+};
 
 /**
- * 精准清理「当前用户」相关的本地状态，绝不误删全盘数据。
- *
- * 策略：
- *   1. 显式移除已知的用户级 key（收藏 / 会话偏好）
- *   2. 扫描全部 key，移除「包含当前 user.id」的 key（覆盖未来新增的用户级 key）
- *   3. 始终跳过全局 key，保证其他账号数据与设备级配置不受影响
- *   4. M-6 起聊天缓存 Key 已含 user.id，会随 ② 一并清除；
- *      其他账号的缓存因不含当前 user.id 而天然被排除
- *
- * @param {string} userId 当前登录用户 ID（必须在 signOut 之前取得）
+ * 判断任意未知前缀的 key 是否明确归属当前 userId（仅匹配 `_${userId}` 结尾或紧接子字段，
+ * 排除 `otherUserId_${userId}` 作为对方 peerId 出现在其他账号命名空间的情况）。
+ */
+const isSafeOwnedUserKey = (key: string, userId: string): boolean => {
+  if (!userId || !key.includes(userId)) return false;
+  if (isGlobalKey(key)) return false;
+  if (USER_SCOPED_V2_KEY_PREFIXES.some((p) => key.startsWith(p))) {
+    return isCurrentUserV2Key(key, userId);
+  }
+  if (USER_SCOPED_CHAT_CACHE_PREFIXES.some((p) => key.startsWith(p))) {
+    return isCurrentUserOwnedCompoundKey(key, userId);
+  }
+  // 常见用户单段归属键（以 _<userId> / ::<userId> 结尾，如 @app_settings_user_<uid>、@friends_list_<uid>、@sync_cinema_session_v1_<uid>）
+  return (
+    key.endsWith(`_${userId}`) ||
+    key.endsWith(`::${userId}`) ||
+    key.includes(`_${userId}_`) && !key.startsWith('@chat') && !key.startsWith('@deleted') && !key.startsWith('@partner_health')
+  );
+};
+
+/**
+ * 精准清理「当前用户」相关的本地存储与全模块内存镜像，绝不误删其他账号数据。
  */
 const clearCurrentUserLocalState = async (userId: string | null) => {
   if (!userId) return;
+
+  // 先清理全模块内存镜像，防止注销返回后闪现旧账号数据
+  clearColdStartHydrationForUser(userId);
+  forgetLastActiveTabMemory(userId);
+  clearLocalProfileMediaMemory(userId);
+  clearAllChatMessagesMemoryForUser(userId);
+  clearChatListMemoryForUser(userId);
+  clearVoiceTranscriptsMemoryForUser(userId);
+  clearAllChatDraftsForUser(userId);
+  clearHealthPrefsMemory(userId);
+  clearHealthStorageMemory(userId);
+  clearHealthV2MemoryForUser(userId);
+  clearPartnerHealthMemoryForUser(userId);
+  clearBrowserHistoryMemory(userId);
+  clearSkipIntroOutroMemory(userId);
+  clearBrowserLastUrlMemory(userId);
+  clearMomentsMemoryForUser(userId);
+  clearPrivateSpaceMemoryForUser(userId);
+  prunePartnerPageMemory(userId);
+  clearSignedUrlCache(userId);
 
   const keysToRemove = new Set<string>();
 
   // ① 显式用户级 key
   USER_SCOPED_KEY_PREFIXES.forEach((prefix) => keysToRemove.add(`${prefix}${userId}`));
 
-  // ② 扫描全部 key，过滤出包含当前 user.id 的 key
+  // ② 扫描全部 key，严格按主归属过滤当前 userId 的键（绝不误删其他账号以 userId 为对方 peer 的聊天/健康记录）
   try {
     const allKeys = await AsyncStorage.getAllKeys();
     allKeys.forEach((key) => {
-      if (!key.includes(userId)) return;
-      if (isGlobalKey(key)) return; // 全局 key 绝不删除
-      // 🆔 B1-F：V2 用户作用域 key 必须精确匹配当前用户命名空间，
-      //    防止「恰好包含该 id 字符串」的其他账号 key 被误删。
-      if (
-        USER_SCOPED_V2_KEY_PREFIXES.some((p) => key.startsWith(p)) &&
-        !isCurrentUserV2Key(key, userId)
-      ) {
-        return;
+      if (isSafeOwnedUserKey(key, userId)) {
+        keysToRemove.add(key);
       }
-      // 聊天缓存需额外确认前缀，避免误删「恰好包含该 id 字符串」的其他 key
-      if (
-        USER_SCOPED_CHAT_CACHE_PREFIXES.some((p) => key.startsWith(p)) &&
-        !isCurrentUserChatCache(key, userId)
-      ) {
-        return;
-      }
-      keysToRemove.add(key);
     });
   } catch {
     // 扫描失败时仍保留 ① 中的显式 key，继续执行移除

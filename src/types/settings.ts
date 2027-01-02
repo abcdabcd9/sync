@@ -53,6 +53,7 @@ export interface AppSettings {
   notifyMessage: boolean;
   notifyPartner: boolean;
   notifySound: boolean;
+  notifyVibrate: boolean;
 
   // —— 朋友权限 ——
   momentsVisibility: SettingsMomentsVisibility;
@@ -63,6 +64,7 @@ export interface AppSettings {
   chatBackground: SettingsChatBackground;
   earpieceMode: boolean;
   messagePreview: boolean;
+  enterToSend: boolean;
 
   // —— 自动下载 ——
   autoDownloadImage: boolean;
@@ -132,6 +134,7 @@ export interface ThemeContextValue {
   isDark: boolean;
   colors: ThemeColors;
   isThemeLoaded: boolean;
+  fontScale?: number;
 }
 
 // ---------------------------------------------------------------------------

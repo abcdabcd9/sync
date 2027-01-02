@@ -10,6 +10,8 @@ import React, {
   useRef,
 } from 'react';
 import type { ReactNode } from 'react';
+import { DeviceEventEmitter } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ConvexHttpClient } from 'convex/browser';
 import { useConvexAuth, useMutation, useQuery } from 'convex/react';
 import { useAuthActions, useAuthToken } from '@convex-dev/auth/react';
@@ -44,7 +46,8 @@ import { setMediaCacheOwner } from '../services/mediaCache';
 import { flushHealthV2ForSignOut, setHealthV2Owner } from './health/useHealthV2Store';
 import { flushHealthCloudForOwner } from './health/useHealthCloud';
 import { setAppSettingsOwner } from './useAppSettings';
-import { flushOutboxNow, setOutboxOwner } from '../services/offlineOutbox';
+import { enqueueOutboxOp, flushOutboxNow, setOutboxOwner } from '../services/offlineOutbox';
+import { clearColdStartHydrationForUser } from '../services/coldStartHydration';
 import { prefetchChatPrefs } from './chat/useChatPrefs';
 import { clearRemotePushBoundForUser } from './usePushNotifications';
 import { clearPendingChatLocation } from '../utils/location';
@@ -58,6 +61,45 @@ import type {
 } from '../types/auth';
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+// 仅存非敏感基础身份快照（绝不含令牌），用于长后台恢复 / 离线秒开时稳住 UI 与播放态，杜绝闪黑屏或误清空观影
+const WARM_AUTH_USER_STORAGE_KEY = '@sync_warm_auth_user_v1';
+
+async function readWarmAuthUserCache(): Promise<AuthUser | null> {
+  try {
+    const raw = await AsyncStorage.getItem(WARM_AUTH_USER_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AuthUser> | null;
+    if (parsed && typeof parsed.id === 'string' && parsed.id.length > 0) {
+      return {
+        id: parsed.id,
+        email: typeof parsed.email === 'string' ? parsed.email : null,
+        created_at: typeof parsed.created_at === 'string' ? parsed.created_at : undefined,
+        user_metadata:
+          parsed.user_metadata && typeof parsed.user_metadata === 'object'
+            ? parsed.user_metadata
+            : {},
+      };
+    }
+  } catch {}
+  return null;
+}
+
+async function writeWarmAuthUserCache(u: AuthUser | null): Promise<void> {
+  try {
+    if (!u) {
+      await AsyncStorage.removeItem(WARM_AUTH_USER_STORAGE_KEY);
+      return;
+    }
+    // 🔒 L-4 安全规范：热缓存绝不落盘明文 email，仅保存非敏感基础身份快照，email 由在线会话补齐
+    const sanitized: AuthUser = {
+      id: u.id,
+      email: null,
+      created_at: u.created_at,
+      user_metadata: u.user_metadata ?? {},
+    };
+    await AsyncStorage.setItem(WARM_AUTH_USER_STORAGE_KEY, JSON.stringify(sanitized));
+  } catch {}
+}
 
 export interface AuthProviderProps {
   children?: ReactNode;
@@ -132,6 +174,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const [authEpoch, setAuthEpoch] = useState(0);
   const [isIdentityTransitioning, setIsIdentityTransitioning] = useState(false);
   const [signOutError, setSignOutError] = useState<AuthErrorLike | null>(null);
+  const [warmUser, setWarmUser] = useState<AuthUser | null>(null);
+  const [warmHydrated, setWarmHydrated] = useState(false);
 
   const authEpochRef = useRef(0);
   const ownerIdRef = useRef<string | null>(null);
@@ -220,7 +264,31 @@ export function AuthProvider({ children }: AuthProviderProps) {
     return next;
   }, []);
 
-  const user = useMemo<AuthUser | null>(() => {
+  // 冷启动热恢复：若硬件加密存储中仍保有有效令牌，立即可用缓存身份秒开界面（离线或长后台唤醒零黑屏）
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [tokens, cached] = await Promise.all([
+          readActiveConvexStorageTokens(),
+          readWarmAuthUserCache(),
+        ]);
+        if (cancelled) return;
+        if (tokens && cached && !signOutInFlightRef.current) {
+          setWarmUser((prev) => prev ?? cached);
+        } else if (!tokens && cached) {
+          void writeWarmAuthUserCache(null);
+        }
+      } finally {
+        if (!cancelled) setWarmHydrated(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const liveUser = useMemo<AuthUser | null>(() => {
     if (!isAuthenticated || !me) return null;
     return {
       id: me.id,
@@ -234,18 +302,82 @@ export function AuthProvider({ children }: AuthProviderProps) {
     };
   }, [isAuthenticated, me]);
 
+  // 实时用户信息到达时同步更新内存与磁盘热缓存（仅在非登出/非切号态）
+  useEffect(() => {
+    if (!liveUser || signOutInFlightRef.current || switchInFlightRef.current) return;
+    setWarmUser((prev) => {
+      if (
+        prev &&
+        prev.id === liveUser.id &&
+        prev.email === liveUser.email &&
+        prev.user_metadata?.nickname === liveUser.user_metadata?.nickname &&
+        prev.user_metadata?.sync_id === liveUser.user_metadata?.sync_id &&
+        prev.user_metadata?.avatar_url === liveUser.user_metadata?.avatar_url
+      ) {
+        return prev;
+      }
+      return liveUser;
+    });
+    void writeWarmAuthUserCache(liveUser);
+  }, [liveUser]);
+
+  // 若底层鉴权确认已登出（例如服务端吊销会话导致 SessionWatcher 清除了 SecureStore 令牌），
+  // 校验 SecureStore 确实无令牌后清理热缓存；若令牌仍在（仅因后台休眠/断网抖动），绝不误清空身份！
+  useEffect(() => {
+    if (
+      !warmUser ||
+      convexAuthLoading ||
+      isAuthenticated ||
+      authToken ||
+      isIdentityTransitioning ||
+      switchInFlightRef.current ||
+      signOutInFlightRef.current
+    ) {
+      return;
+    }
+    let cancelled = false;
+    void readActiveConvexStorageTokens().then((tokens) => {
+      if (cancelled || switchInFlightRef.current || signOutInFlightRef.current) return;
+      if (!tokens) {
+        setWarmUser(null);
+        void writeWarmAuthUserCache(null);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [warmUser, convexAuthLoading, isAuthenticated, authToken, isIdentityTransitioning]);
+
+  const user = useMemo<AuthUser | null>(() => {
+    if (!liveUser) return warmUser;
+    // 若 liveUser 与 warmUser 字段完全一致，保持同一对象引用，避免子页面 [user] effect 误重跑（如关闭弹窗）
+    if (
+      warmUser &&
+      warmUser.id === liveUser.id &&
+      warmUser.email === liveUser.email &&
+      warmUser.user_metadata?.nickname === liveUser.user_metadata?.nickname &&
+      warmUser.user_metadata?.sync_id === liveUser.user_metadata?.sync_id &&
+      warmUser.user_metadata?.avatar_url === liveUser.user_metadata?.avatar_url
+    ) {
+      return warmUser;
+    }
+    return liveUser;
+  }, [liveUser, warmUser]);
+
   const session = useMemo<AuthSession | null>(() => {
-    if (!isAuthenticated || !user) return null;
+    if (!user) return null;
     return {
       access_token: authToken ?? 'convex-session',
       refresh_token: 'convex-managed',
       token_type: 'bearer',
       user,
     };
-  }, [isAuthenticated, user, authToken]);
+  }, [user, authToken]);
 
-  // 当已认证但 `getMe` 尚未首屏返回时保持 loading，防止未拿到 userId 就进入业务页
-  const isAuthLoading = convexAuthLoading || (isAuthenticated && me === undefined);
+  // 仅在「尚未拿到任何已确认/热缓存用户」的冷启动阶段报告 loading；
+  // 已有留存身份时，后台唤醒令牌刷新或 getMe 重新订阅绝不触发全屏黑屏遮罩！
+  const isAuthLoading =
+    !user && (convexAuthLoading || !warmHydrated || (isAuthenticated && me === undefined));
 
   // 使用 useLayoutEffect 先于所有子组件 useEffect 推进身份代际与缓存 owner，彻底消除父子挂载竞态
   useLayoutEffect(() => {
@@ -498,6 +630,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
             avatar_url: fetchedMe?.avatarUrl ?? null,
           },
         };
+        setWarmUser(nextUser);
+        void writeWarmAuthUserCache(nextUser);
         const nextSession: AuthSession = {
           access_token: rawTokens?.accessToken ?? 'convex-session',
           refresh_token: rawTokens?.refreshToken ?? 'convex-managed',
@@ -511,7 +645,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
           setProfileCacheOwner(uid, true);
           setMediaCacheOwner(uid, true);
           setHealthV2Owner(uid, true);
-          setOutboxOwner(uid);
+          setAppSettingsOwner(uid, true);
+          setOutboxOwner(uid, true);
           void ensureAgoraChatConnected(uid);
         }
         return { data: { user: nextUser, session: nextSession }, error: null };
@@ -661,7 +796,12 @@ export function AuthProvider({ children }: AuthProviderProps) {
             updateProfile({ email: normalized, username: normalized, nickname: defaultNick }),
             5000,
             'INIT_PROFILE_TIMEOUT',
-          ).catch(() => {});
+          ).catch(() => {
+            enqueueOutboxOp(fetchedMe.id, {
+              kind: 'profile.update',
+              payload: { nickname: defaultNick },
+            });
+          });
         }
         const uid = fetchedMe?.id ?? targetUidHint ?? '';
         if (!uid) {
@@ -703,6 +843,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
             sync_id: fetchedMe?.syncId ?? '',
           },
         };
+        setWarmUser(nextUser);
+        void writeWarmAuthUserCache(nextUser);
         const nextSession: AuthSession = {
           access_token: rawTokens?.accessToken ?? 'convex-session',
           refresh_token: rawTokens?.refreshToken ?? 'convex-managed',
@@ -803,7 +945,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
           };
         }
 
-        // 4. 安全保存当前账号双令牌并短时限刷出待同步队列，断开当前账号音视频/Agora（不吊销会话、不清除推送令牌）
+        // 4. 先通知放映厅等全局引擎主动保存并离开当前房间，再保存当前账号双令牌并短时限刷出待同步队列
+        DeviceEventEmitter.emit('SYNC_BEFORE_ACCOUNT_SWITCH', {
+          fromUserId: prevUid,
+          toUserId: targetUserId,
+        });
         if (prevUid) {
           const prevTokens = await readActiveConvexStorageTokens();
           if (prevTokens) {
@@ -835,6 +981,18 @@ export function AuthProvider({ children }: AuthProviderProps) {
         if (!confirmedMe?.id || confirmedMe.id !== targetUserId) {
           throw { code: 'SWITCH_VERIFY_FAILED', message: '账号切换验证超时，已恢复原账号' };
         }
+        const switchedUser: AuthUser = {
+          id: confirmedMe.id,
+          email: confirmedMe.email ?? (confirmedMe.username?.includes('@') ? confirmedMe.username : null),
+          created_at: new Date(confirmedMe.createdAt).toISOString(),
+          user_metadata: {
+            nickname: confirmedMe.nickname,
+            sync_id: confirmedMe.syncId,
+            avatar_url: confirmedMe.avatarUrl ?? null,
+          },
+        };
+        setWarmUser(switchedUser);
+        void writeWarmAuthUserCache(switchedUser);
         await rememberAccountGlobal({
           id: confirmedMe.id,
           email: confirmedMe.email ?? undefined,
@@ -880,6 +1038,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
     signOutInFlightRef.current = true;
     setIsIdentityTransitioning(true);
     setSignOutError(null);
+    setWarmUser(null);
+    void writeWarmAuthUserCache(null);
     const exitingUid = ownerIdRef.current;
     const online = isConvexOnline();
     try {
@@ -904,6 +1064,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       }
       if (exitingUid) {
         clearRemotePushBoundForUser(exitingUid);
+        clearColdStartHydrationForUser(exitingUid);
       }
       setActiveVaultUserId(null);
       clearActiveVaultDraft();
@@ -944,6 +1105,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       user,
       session,
       isAuthLoading,
+      isConvexAuthenticated: isAuthenticated,
       authError,
       retrySession,
       ownerId: user?.id ?? null,
@@ -959,6 +1121,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       user,
       session,
       isAuthLoading,
+      isAuthenticated,
       authError,
       retrySession,
       authEpoch,
