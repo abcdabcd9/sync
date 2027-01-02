@@ -159,7 +159,7 @@ export default function GlassSurface({ children, dark, style, radius = 40, blurT
   const containerStyle = android ? [shell, { elevation: 0 }] : shell;
   return (
     <View style={containerStyle}>
-      <View pointerEvents="none" style={[styles.material, corners]}>
+      <View key={dark ? 'glass-mat-dark' : 'glass-mat-light'} pointerEvents="none" style={[styles.material, corners]}>
         {opaque ? (
           <View style={[StyleSheet.absoluteFill, { backgroundColor: dark ? '#343537' : '#f1f1f3' }]} />
         ) : android ? (

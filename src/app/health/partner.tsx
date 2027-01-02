@@ -20,6 +20,11 @@ import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { useHealthData } from '../../hooks/useHealthData';
 import { getLocalDateKey } from '../../hooks/health/useHealthV2Store';
+import { getCachedProfileSync } from '../../hooks/profile/useProfileCache';
+import {
+  getHomePartnerCardSync,
+  registerColdStartUserHydrator,
+} from '../../services/coldStartHydration';
 import { haptic } from '../../constants/haptics';
 import GlassSurface from '../../components/ui/GlassSurface';
 import SemanticIcon from '../../components/ui/SemanticIcon';
@@ -32,6 +37,56 @@ import {
 } from '../../components/health/healthDesign';
 
 const MEALS = ['早餐', '午餐', '晚餐'] as const;
+
+type PartnerHealthRemoteSnapshot = {
+  authorized?: boolean;
+  allowedCategories?: string[];
+  record?: {
+    waterMl?: number;
+    waterGoalMl?: number;
+    meals?: { breakfast: boolean; lunch: boolean; dinner: boolean };
+    sleepHours?: number;
+    sleepMinutes?: number;
+    steps?: number;
+  } | null;
+  viewerId?: string;
+};
+
+const partnerHealthDetailMemory = new Map<string, PartnerHealthRemoteSnapshot>();
+const partnerHealthAuthMemory = new Map<string, { authorized: boolean; allowedCategories: string[] }>();
+
+// 注册到冷启动并行水合队列：在原生 Splash 退出前把搭子健康详情与授权快照预热进内存，首次进页绝不闪「待对方授权」
+registerColdStartUserHydrator('partner_health_detail', async (uid: string) => {
+  const partnerId =
+    getCachedProfileSync(uid)?.bound_partner_id ||
+    getHomePartnerCardSync(uid)?.partnerId ||
+    null;
+  if (!partnerId) return;
+  const todayKey = getLocalDateKey();
+  const detailKey = `@partner_health_detail_v1_${uid}_${partnerId}_${todayKey}`;
+  const authKey = `@partner_health_auth_v1_${uid}_${partnerId}`;
+  try {
+    const [rawDetail, rawAuth] = await Promise.all([
+      AsyncStorage.getItem(detailKey),
+      AsyncStorage.getItem(authKey),
+    ]);
+    if (rawDetail) {
+      const parsed = JSON.parse(rawDetail) as PartnerHealthRemoteSnapshot;
+      if (parsed && typeof parsed === 'object') {
+        partnerHealthDetailMemory.set(detailKey, parsed);
+      }
+    }
+    if (rawAuth) {
+      const parsedAuth = JSON.parse(rawAuth) as { authorized?: boolean; allowedCategories?: string[] };
+      if (parsedAuth && typeof parsedAuth === 'object') {
+        partnerHealthAuthMemory.set(authKey, {
+          authorized: Boolean(parsedAuth.authorized),
+          allowedCategories: Array.isArray(parsedAuth.allowedCategories) ? parsedAuth.allowedCategories : [],
+        });
+      }
+    }
+  } catch {}
+});
 
 function SevenDaySparkBars({
   color,
@@ -69,43 +124,87 @@ export default function PartnerHealthDetailScreen() {
   const geo = getHealthLayoutGeometry(layout, width);
   const horizontalInset = Math.max(geo.inset, insets.left + 12, insets.right + 12);
 
-  const { user } = useAuth()!;
+  const { user, isConvexAuthenticated } = useAuth()!;
   const { maxWater, partnerId } = useHealthData()!;
   const todayKey = getLocalDateKey();
   const partnerRemote = useQuery(
     api.health.getPartnerDay,
-    user && partnerId ? { partnerId: partnerId as Id<'users'>, date: todayKey } : 'skip',
+    user && isConvexAuthenticated && partnerId
+      ? { partnerId: partnerId as Id<'users'>, date: todayKey }
+      : 'skip',
   );
 
   const cacheKey =
     user?.id && partnerId ? `@partner_health_detail_v1_${user.id}_${partnerId}_${todayKey}` : null;
+  const authCacheKey =
+    user?.id && partnerId ? `@partner_health_auth_v1_${user.id}_${partnerId}` : null;
+
   const [cachedRemoteState, setCachedRemoteState] = useState<{
     key: string;
-    data: typeof partnerRemote;
-  } | null>(null);
+    data: PartnerHealthRemoteSnapshot;
+  } | null>(() => {
+    if (cacheKey && partnerHealthDetailMemory.has(cacheKey)) {
+      return { key: cacheKey, data: partnerHealthDetailMemory.get(cacheKey)! };
+    }
+    if (authCacheKey && partnerHealthAuthMemory.has(authCacheKey)) {
+      const a = partnerHealthAuthMemory.get(authCacheKey)!;
+      return { key: cacheKey ?? authCacheKey, data: { authorized: a.authorized, allowedCategories: a.allowedCategories, record: null } };
+    }
+    return null;
+  });
 
   useEffect(() => {
-    if (!cacheKey) return undefined;
+    if (!cacheKey || !authCacheKey) return undefined;
     let cancelled = false;
-    AsyncStorage.getItem(cacheKey)
-      .then((raw) => {
-        if (cancelled || !raw) return;
-        const parsed = JSON.parse(raw) as typeof partnerRemote;
-        if (parsed && typeof parsed === 'object') {
-          setCachedRemoteState({ key: cacheKey, data: parsed });
+    Promise.all([
+      AsyncStorage.getItem(cacheKey),
+      AsyncStorage.getItem(authCacheKey),
+    ])
+      .then(([rawDetail, rawAuth]) => {
+        if (cancelled) return;
+        if (rawDetail) {
+          const parsed = JSON.parse(rawDetail) as PartnerHealthRemoteSnapshot;
+          if (parsed && typeof parsed === 'object') {
+            partnerHealthDetailMemory.set(cacheKey, parsed);
+            setCachedRemoteState({ key: cacheKey, data: parsed });
+            return;
+          }
+        }
+        if (rawAuth) {
+          const parsedAuth = JSON.parse(rawAuth) as { authorized?: boolean; allowedCategories?: string[] };
+          if (parsedAuth && typeof parsedAuth === 'object') {
+            const authSnap = {
+              authorized: Boolean(parsedAuth.authorized),
+              allowedCategories: Array.isArray(parsedAuth.allowedCategories) ? parsedAuth.allowedCategories : [],
+            };
+            partnerHealthAuthMemory.set(authCacheKey, authSnap);
+            setCachedRemoteState({
+              key: cacheKey,
+              data: { ...authSnap, record: null },
+            });
+          }
         }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [cacheKey]);
+  }, [cacheKey, authCacheKey]);
 
   useEffect(() => {
-    if (!cacheKey || partnerRemote === undefined) return;
+    if (!cacheKey || !authCacheKey || partnerRemote === undefined) return;
     if (partnerRemote.viewerId && user?.id && partnerRemote.viewerId !== user.id) return;
+    partnerHealthDetailMemory.set(cacheKey, partnerRemote);
+    const authSnap = {
+      authorized: Boolean(partnerRemote.authorized),
+      allowedCategories: Array.isArray(partnerRemote.allowedCategories)
+        ? partnerRemote.allowedCategories
+        : [],
+    };
+    partnerHealthAuthMemory.set(authCacheKey, authSnap);
     AsyncStorage.setItem(cacheKey, JSON.stringify(partnerRemote)).catch(() => {});
-  }, [cacheKey, partnerRemote, user?.id]);
+    AsyncStorage.setItem(authCacheKey, JSON.stringify(authSnap)).catch(() => {});
+  }, [cacheKey, authCacheKey, partnerRemote, user?.id]);
 
   const effectiveRemote =
     partnerRemote !== undefined
@@ -125,7 +224,7 @@ export default function PartnerHealthDetailScreen() {
   const activityAllowed = isAuthorized && allowedSet.has('activity');
 
   const partnerWater = waterAllowed ? (remoteRec?.waterMl ?? 0) : 0;
-  const partnerMealsDone = dietAllowed && remoteRec
+  const partnerMealsDone = dietAllowed && remoteRec?.meals
     ? [remoteRec.meals.breakfast, remoteRec.meals.lunch, remoteRec.meals.dinner].filter(Boolean).length
     : 0;
   const partnerSleepHours = sleepAllowed ? (remoteRec?.sleepHours ?? 0) : 0;

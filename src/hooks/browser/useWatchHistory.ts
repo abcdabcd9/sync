@@ -210,17 +210,63 @@ const enqueuePersist = (key: string, store: WatchStore, version: number, list: W
   return store.queue;
 };
 
+export async function preloadWatchHistory(userId: string | null | undefined): Promise<void> {
+  const key = buildWatchHistoryKey(userId);
+  if (!key) return;
+  const store = getStore(key);
+  if (!store || store.loaded) return;
+  try {
+    if (!store.hydrationRead) {
+      store.hydrationRead = AsyncStorage.getItem(key);
+    }
+    const raw = await store.hydrationRead;
+    if (store.loaded) return;
+    let diskList: WatchRecord[] = [];
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      diskList = normalizeWatchList(parsed, WATCH_HISTORY_LIMIT);
+    }
+    const { list, destructive } = replayPendingOps(diskList, store.pendingOps, WATCH_HISTORY_LIMIT);
+    store.pendingOps = [];
+    store.list = list;
+    store.loaded = true;
+    store.loadFailed = false;
+    store.hydrationRead = undefined;
+    if (destructive) {
+      store.version += 1;
+      void enqueuePersist(key, store, store.version, list);
+    }
+    notify(key, list);
+  } catch {
+    store.hydrationRead = undefined;
+  }
+}
+
 export function useWatchHistory(
   userId: string | null = null,
   authEpoch = 0,
   { reportLoadStatus = false }: { reportLoadStatus?: boolean } = {},
 ) {
-  const [watchList, setWatchList] = useState<WatchRecord[]>([]);
-
   // 🆔 当前 owner 的存储 key（无 userId 时为 null）
   const watchKey = useMemo(() => buildWatchHistoryKey(userId), [userId]);
-  const [hydration, setHydration] = useState<{ key: string; status: 'ready' | 'error' }>();
-  const loadStatus: 'ready' | 'error' | 'loading' = !reportLoadStatus || !watchKey ? 'ready' : hydration?.key === watchKey ? hydration.status : 'loading';
+  const initialStore = watchKey ? getStore(watchKey) : null;
+  const [watchList, setWatchList] = useState<WatchRecord[]>(() =>
+    initialStore?.loaded ? initialStore.list : [],
+  );
+  const [hydration, setHydration] = useState<{ key: string; status: 'ready' | 'error' } | undefined>(() =>
+    watchKey && initialStore?.loaded
+      ? { key: watchKey, status: initialStore.loadFailed ? 'error' : 'ready' }
+      : undefined,
+  );
+  const storeLoadedNow = watchKey ? Boolean(getStore(watchKey)?.loaded) : false;
+  const loadStatus: 'ready' | 'error' | 'loading' =
+    !reportLoadStatus || !watchKey
+      ? 'ready'
+      : hydration?.key === watchKey
+        ? hydration.status
+        : storeLoadedNow
+          ? (getStore(watchKey)?.loadFailed ? 'error' : 'ready')
+          : 'loading';
 
   // 🔁 同步 ref：供异步回调读取最新 key / owner / 列表
   const keysRef = useRef({ watchKey });
@@ -251,7 +297,9 @@ export function useWatchHistory(
   const [prevOwner, setPrevOwner] = useState(userId);
   if (prevOwner !== userId) {
     setPrevOwner(userId);
-    setWatchList([]);
+    const nextKey = buildWatchHistoryKey(userId);
+    const nextStore = nextKey ? getStore(nextKey) : null;
+    setWatchList(nextStore?.loaded ? nextStore.list : []);
   }
 
   // 📖 读取观看历史（按 owner；脏数据直接丢弃）

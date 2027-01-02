@@ -68,6 +68,24 @@ export default defineSchema({
     .index("by_to_status", ["toUserId", "status"])
     .index("by_from_to", ["fromUserId", "toUserId"]),
 
+  // 4b. 健康搭子邀请状态机（必须经受邀方显式确认，严禁单方面强绑）
+  partnerInvites: defineTable({
+    fromUserId: v.id("users"),
+    toUserId: v.id("users"),
+    clientMsgId: v.optional(v.string()),
+    status: v.union(
+      v.literal("pending"),
+      v.literal("accepted"),
+      v.literal("rejected"),
+      v.literal("cancelled"),
+    ),
+    createdAt: v.number(),
+    respondedAt: v.optional(v.number()),
+  })
+    .index("by_from_status", ["fromUserId", "status"])
+    .index("by_to_status", ["toUserId", "status"])
+    .index("by_pair", ["fromUserId", "toUserId"]),
+
   // 5. 独立健康数据授权（granterId 授权 granteeId 查看指定健康分类）
   healthAuthorizations: defineTable({
     granterId: v.id("users"),
@@ -273,6 +291,7 @@ export default defineSchema({
     mediaUrl: v.optional(v.string()),
     thumbnailUrl: v.optional(v.string()),
     duration: v.optional(v.number()),
+    replyToJson: v.optional(v.string()),
     isRead: v.boolean(),
     isRecalled: v.optional(v.boolean()),
     deletedFor: v.optional(v.array(v.id("users"))),

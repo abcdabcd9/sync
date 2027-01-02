@@ -48,6 +48,8 @@ export default function GlassOverlay({
       animationType="fade"
       onRequestClose={onDismiss}
       statusBarTranslucent
+      navigationBarTranslucent
+      supportedOrientations={['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right']}
     >
       <View style={styles.backdrop}>
         <Pressable

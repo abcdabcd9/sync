@@ -90,6 +90,7 @@ export interface UseBrowserNavigationResult {
   updateNavigationAvailability: (state: { canGoBack?: boolean; canGoForward?: boolean }) => void;
   loadUrlInWebView: (url: string) => void;
   injectUrl: (url: string, options?: { forceReload?: boolean }) => void;
+  resetToStartPage: () => void;
   recordLoadedPage: AddHistory;
   goCinema: (beforeNavigate?: () => boolean | void) => void;
 }
@@ -200,11 +201,11 @@ export function useBrowserNavigation({
   }, [canGoBack, navigation]);
 
   // 🔗 跳转影院（iOS 延迟 150ms，规避原生转场与 WebView 卸载竞争）
-  //    阶段 5：/cinema 已变为大厅，投屏后进入大厅选择/创建房间
+  //    使用 push 保留底层 WebView 栈帧，从影院点「换片」返回浏览器时秒回原剧集页零重载
   const goCinema = useCallback((beforeNavigate?: () => boolean | void) => {
     const navigate = () => {
       if (typeof beforeNavigate === 'function' && beforeNavigate() === false) return;
-      router.replace('/cinema');
+      router.push('/cinema');
     };
     if (Platform.OS === 'ios') {
       if (submitTimerRef.current) clearTimeout(submitTimerRef.current);
@@ -216,6 +217,18 @@ export function useBrowserNavigation({
       navigate();
     }
   }, [router]);
+
+  const resetToStartPage = useCallback(() => {
+    actualLoadedUrl.current = null;
+    actualLoadedTitle.current = '';
+    requestedUrlRef.current = '';
+    canGoBackRef.current = false;
+    canGoForwardRef.current = false;
+    setCurrentUrl('');
+    setInputUrl('');
+    setCanGoBack(false);
+    setCanGoForward(false);
+  }, []);
 
   // A requested URI is not an observed WebView URI. When a SPA changed the native
   // page but the React source URI did not change, assigning the same state is a no-op.
@@ -342,6 +355,7 @@ export function useBrowserNavigation({
     recordLoadedPage,
     loadUrlInWebView,
     injectUrl,
+    resetToStartPage,
     goCinema,
   };
 }

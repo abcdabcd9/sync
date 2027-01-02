@@ -121,13 +121,14 @@ export function isPeerMutedSnapshot(userId: string | null | undefined, peerId: s
 }
 
 /** 身份就绪时预热该账号的本地免打扰与置顶配置，确保冷启动/切号首条来信即刻遵守免打扰设置 */
-export function prefetchChatPrefs(userId: string | null | undefined): void {
-  if (!userId) return;
+export function prefetchChatPrefs(userId: string | null | undefined): Promise<void> {
+  if (!userId) return Promise.resolve();
   const storageKey = `${KEY_PREFIX}${userId}`;
   const bucket = getBucket(storageKey);
   if (!bucket.loaded) {
-    void hydrateBucket(storageKey);
+    return hydrateBucket(storageKey);
   }
+  return Promise.resolve();
 }
 
 /** 清理某好友在本地聊天偏好中的所有残留（删好友时调用） */

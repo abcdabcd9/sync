@@ -138,6 +138,8 @@ export interface AuthContextValue {
   user: AuthUser | null;
   session: AuthSession | null;
   isAuthLoading: boolean;
+  /** Convex WebSocket 令牌是否已正式完成服务端鉴权（避免冷启动 warmUser 窗口期触发未鉴权 useQuery） */
+  isConvexAuthenticated: boolean;
   /** 安全存储 / 会话恢复失败信息；null 表示无错误 */
   authError: AuthErrorLike | null;
   retrySession: () => Promise<void>;

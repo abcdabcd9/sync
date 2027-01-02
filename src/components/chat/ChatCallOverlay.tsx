@@ -32,6 +32,7 @@ import { useAppTheme } from '../../context/ThemeContext';
 import { haptic } from '../../constants/haptics';
 import GlassSurface from '../ui/GlassSurface';
 import { useSharedTypography } from '../ui/sharedTypography';
+import ChatAvatar from './ChatAvatar';
 import { chatColors } from './chatDesign';
 
 export type CallKind = 'audio' | 'video';
@@ -44,6 +45,7 @@ export interface ChatCallOverlayProps {
   direction?: CallDirection;
   peerId?: string;
   peerName: string;
+  peerAvatarUrl?: string | null;
   /** 接听来电时传入由 Convex `calls.getIncomingCall` 提供的信令 ID 与频道名 */
   incomingCallId?: Id<'callSignals'>;
   incomingChannelName?: string;
@@ -73,6 +75,7 @@ export default function ChatCallOverlay({
   direction = 'outgoing',
   peerId,
   peerName,
+  peerAvatarUrl,
   incomingCallId,
   incomingChannelName,
   asOverlay = false,
@@ -357,7 +360,6 @@ export default function ChatCallOverlay({
 
   if (!visible) return null;
 
-  const initialChar = (peerName || '友').trim().slice(0, 1).toUpperCase();
   const isVideo = kind === 'video';
   const statusText = !RTC_SUPPORTED
     ? 'Expo Go 预览模式暂不支持实时音视频通话，请使用开发版或正式版'
@@ -505,8 +507,6 @@ export default function ChatCallOverlay({
 
   const remoteCanvasBg = isDark ? '#1e242d' : '#d6dee8';
   const localPreviewBg = isDark ? '#323a46' : '#a9b6c7';
-  const avatarBoxBg = isDark ? '#2b394a' : '#dfe8f3';
-  const avatarTextColor = isDark ? '#8db7e5' : '#4b6d91';
   const showVideoCanvas = isVideo && (phase === 'calling' || phase === 'connected');
 
   const overlayBody = (
@@ -601,10 +601,16 @@ export default function ChatCallOverlay({
           </>
         ) : (
           <View style={styles.audioCenter}>
-            <View style={[styles.audioAvatarBox, { backgroundColor: avatarBoxBg }]}>
-              <Text style={[styles.audioAvatarChar, font('500'), { color: avatarTextColor }]}>
-                {initialChar}
-              </Text>
+            <View style={styles.audioAvatarWrap}>
+              <ChatAvatar
+                seed={peerId || peerName || 'peer'}
+                cacheEntityId={peerId ?? null}
+                name={peerName || '好友'}
+                avatarUrl={peerAvatarUrl}
+                size={112}
+                radius={28}
+                dark={isDark}
+              />
             </View>
             <Text style={[styles.peerTitle, font('700'), { color: palette.primaryText }]}>
               {peerName || '好友'}
@@ -883,6 +889,9 @@ export default function ChatCallOverlay({
       visible
       transparent={false}
       animationType="slide"
+      statusBarTranslucent
+      navigationBarTranslucent
+      supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
       onRequestClose={() => {
         if (phase === 'ended') handleReturnToChat();
         else handleTransitionToEnded(phase === 'connected' ? 'completed' : 'cancelled');
@@ -916,6 +925,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: -40,
+  },
+  audioAvatarWrap: {
+    marginBottom: 22,
   },
   audioAvatarBox: {
     width: 112,

@@ -1,7 +1,13 @@
 import { Alert, Linking } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
+import * as FileSystem from 'expo-file-system/legacy';
 import { safeManipulateImage, type ImageManipulatorAction } from './safeImageManipulator';
-import { File, Paths } from 'expo-file-system';
+
+const AVATAR_CACHE_DIR = `${FileSystem.documentDirectory ?? ''}avatar_cache/`;
+
+function sanitizeProfileSegment(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'unknown';
+}
 
 /**
  * 拉起系统原生态图片选择器（iOS 14+ PHPicker / iPadOS / Android 13+ Photo Picker）：
@@ -79,9 +85,28 @@ export async function saveNormalizedProfileImage(
   }
 
   try {
-    const dest = new File(Paths.document, `${prefix}_${userId}_${Date.now()}.jpg`);
-    new File(readyUri).copy(dest);
-    return dest.uri;
+    if (FileSystem.documentDirectory) {
+      const dirInfo = await FileSystem.getInfoAsync(AVATAR_CACHE_DIR);
+      if (!dirInfo.exists) {
+        await FileSystem.makeDirectoryAsync(AVATAR_CACHE_DIR, { intermediates: true });
+      }
+      const kind = prefix === 'profile_avatar' ? 'avatar' : 'cover';
+      const safeUid = sanitizeProfileSegment(userId);
+      const destUri = `${AVATAR_CACHE_DIR}${safeUid}_${kind}_${Date.now()}.jpg`;
+      await FileSystem.copyAsync({ from: readyUri, to: destUri });
+      // 顺带清理文档根目录下历史遗留的同前缀旧孤儿文件
+      try {
+        const rootEntries = await FileSystem.readDirectoryAsync(FileSystem.documentDirectory);
+        const legacyPrefix = `${prefix}_${userId}_`;
+        for (const name of rootEntries) {
+          if (name.startsWith(legacyPrefix) && name.endsWith('.jpg')) {
+            void FileSystem.deleteAsync(`${FileSystem.documentDirectory}${name}`, { idempotent: true }).catch(() => {});
+          }
+        }
+      } catch {}
+      return destUri;
+    }
+    return readyUri;
   } catch {
     return readyUri;
   }

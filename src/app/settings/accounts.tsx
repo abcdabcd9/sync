@@ -7,8 +7,11 @@ import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import { useAccountSwitcher } from '../../hooks/useAccountSwitcher';
 import { convexDeploymentUrl } from '../../services/convex';
+import { isRtcCallActive } from '../../services/agoraRtc';
+import { useOutboxProfileOverlay } from '../../services/offlineOutbox';
 import { clearRemotePushBoundForUser } from '../../hooks/usePushNotifications';
 import {
+  getVaultPresenceSnapshot,
   hasAccountSession,
   revokeAndRemoveAccountSession,
   subscribeAccountVault,
@@ -50,6 +53,7 @@ export default function AccountsSettingsScreen() {
   const router = useRouter();
   const { user, switchAccount } = useAuth()!;
   const { accounts, isLoading, forgetAccount } = useAccountSwitcher();
+  const pendingSelfProfile = useOutboxProfileOverlay(user?.id);
 
   const secondaryUnread = useSyncExternalStore(
     subscribeSecondaryUnread,
@@ -59,7 +63,9 @@ export default function AccountsSettingsScreen() {
 
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
-  const [vaultStatus, setVaultStatus] = useState<Record<string, boolean>>({});
+  const [vaultStatus, setVaultStatus] = useState<Record<string, boolean>>(() =>
+    getVaultPresenceSnapshot(),
+  );
   const [mountedAt] = useState(() => Date.now());
 
   // 实时检查每个本机账号是否拥有有效的免密保险箱会话
@@ -84,17 +90,11 @@ export default function AccountsSettingsScreen() {
     };
   }, [accounts]);
 
-  const handleSwitch = async (account: KnownAccount) => {
-    if (switchingId || removingId) return;
-    if (account.id === user?.id) {
-      haptic.light();
-      return;
-    }
-
+  const executeSwitch = async (account: KnownAccount) => {
     haptic.medium();
     setSwitchingId(account.id);
     try {
-      const res = await switchAccount(account.id);
+      const res = await switchAccount(account.id, { waitForOnlineMs: 3000 });
       if (res.ok) {
         haptic.success();
         if (router.canDismiss()) router.dismissAll();
@@ -134,6 +134,33 @@ export default function AccountsSettingsScreen() {
     } finally {
       setSwitchingId(null);
     }
+  };
+
+  const handleSwitch = async (account: KnownAccount) => {
+    if (switchingId || removingId) return;
+    if (account.id === user?.id) {
+      haptic.light();
+      return;
+    }
+    if (isRtcCallActive()) {
+      haptic.warning();
+      Alert.alert(
+        '当前正在通话中',
+        `切换到「${displayNameOf(account)}」将会挂断当前音视频通话，确定继续吗？`,
+        [
+          { text: '取消', style: 'cancel' },
+          {
+            text: '继续切换',
+            style: 'destructive',
+            onPress: () => {
+              void executeSwitch(account);
+            },
+          },
+        ],
+      );
+      return;
+    }
+    await executeSwitch(account);
   };
 
   const handleForget = (account: KnownAccount) => {
@@ -213,6 +240,13 @@ export default function AccountsSettingsScreen() {
             const lastUsed = formatLastUsed(account.lastUsedAt, mountedAt);
             const hasSession = isCurrent || Boolean(vaultStatus[account.id]);
             const unread = isCurrent ? 0 : (secondaryUnread[account.id] ?? 0);
+            const effectiveNickname =
+              (isCurrent && pendingSelfProfile?.nickname?.trim()) ||
+              account.nickname ||
+              account.syncId ||
+              '未命名账号';
+            const effectiveAvatarUrl =
+              (isCurrent && pendingSelfProfile?.avatarLocalUri) || (account.avatarUrl ?? null);
 
             return (
               <View key={account.id} style={styles.rowWrap}>
@@ -232,7 +266,7 @@ export default function AccountsSettingsScreen() {
                     }}
                     disabled={switchingId !== null || removingId !== null}
                     accessibilityRole="button"
-                    accessibilityLabel={`切换到 ${displayNameOf(account)}`}
+                    accessibilityLabel={`切换到 ${effectiveNickname}`}
                   >
                     <View style={styles.avatarWrap}>
                       {isBusy ? (
@@ -242,8 +276,9 @@ export default function AccountsSettingsScreen() {
                       ) : (
                         <ChatAvatar
                           seed={account.id}
-                          name={displayNameOf(account)}
-                          avatarUrl={account.avatarUrl ?? null}
+                          cacheEntityId={account.id}
+                          name={effectiveNickname}
+                          avatarUrl={effectiveAvatarUrl}
                           size={44}
                           radius={14}
                           dark={isDark}
@@ -264,7 +299,7 @@ export default function AccountsSettingsScreen() {
                           style={[profileType.rowTitle, font('500'), styles.name, { color: palette.primaryText }]}
                           numberOfLines={1}
                         >
-                          {account.nickname || account.syncId || '未命名账号'}
+                          {effectiveNickname}
                         </Text>
                         {isCurrent ? (
                           <View style={[styles.badge, { backgroundColor: palette.accentSoft }]}>

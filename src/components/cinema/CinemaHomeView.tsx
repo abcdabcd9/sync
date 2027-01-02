@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  DeviceEventEmitter,
   ScrollView,
   StyleSheet,
   Text,
@@ -127,6 +128,14 @@ export default function CinemaHomeView({
 
   const [failedPosterUrls, setFailedPosterUrls] = useState<Record<string, true>>({});
   const retriedPosterRecordsRef = React.useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      setFailedPosterUrls({});
+      retriedPosterRecordsRef.current.clear();
+    });
+    return () => sub.remove();
+  }, []);
   const handlePosterLoadError = (record: WatchRecord, url: string) => {
     setFailedPosterUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
     if (onPosterError && !retriedPosterRecordsRef.current.has(record.id)) {
@@ -165,10 +174,11 @@ export default function CinemaHomeView({
       ]}
     >
       <Image
-        key={heroUseRemote ? heroRemotePoster : 'hero-placeholder'}
         source={heroSource}
         contentFit="cover"
-        transition={180}
+        cachePolicy="memory-disk"
+        transition={0}
+        recyclingKey={featured?.id ? `cinema-hero-${featured.id}` : 'cinema-hero-placeholder'}
         style={StyleSheet.absoluteFill}
         onError={
           featured && heroUseRemote
@@ -428,10 +438,11 @@ export default function CinemaHomeView({
                     ]}
                   >
                     <Image
-                      key={useRemote ? remotePoster : `thumb-placeholder-${idx}`}
                       source={thumbSource}
                       contentFit="cover"
-                      transition={180}
+                      cachePolicy="memory-disk"
+                      transition={0}
+                      recyclingKey={`cinema-thumb-${item.id}`}
                       style={StyleSheet.absoluteFill}
                       onError={
                         useRemote ? () => handlePosterLoadError(item, remotePoster) : undefined

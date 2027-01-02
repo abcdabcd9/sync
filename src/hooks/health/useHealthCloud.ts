@@ -207,6 +207,9 @@ export interface HealthCloudApi {
     pId: string | null | undefined,
     onRevoked?: (() => void) | null
   ) => () => void;
+  subscribePartnerBinding: (
+    onPartnerChanged: (nextPartnerId: string | null) => void
+  ) => () => void;
   syncToCloud: (newWater: number, newMeals: MealsStatus, recordDateOverride?: string | null) => void;
   enqueuePending: (
     newWater: number,
@@ -218,16 +221,73 @@ export interface HealthCloudApi {
   hasPendingFor: (ownerId: string | null | undefined, recordDate: string | null | undefined) => Promise<boolean>;
 }
 
+// 按 viewerId + partnerId + date 严格隔离的伴侣当日健康同步内存镜像（杜绝跨账号泄漏与第 0 帧闪 0）
+const partnerHealthDayMemory = new Map<string, PartnerHealthData>();
+const partnerBindingMemory = new Map<string, string | null>();
+
+function buildPartnerHealthMemKey(viewerId: string, partnerId: string, date: string): string {
+  return `${viewerId}::${partnerId}::${date}`;
+}
+
+export function getCachedPartnerHealthSync(
+  viewerId: string | null | undefined,
+  partnerId: string | null | undefined,
+  date: string,
+): PartnerHealthData | null {
+  if (!viewerId || !partnerId) return null;
+  return partnerHealthDayMemory.get(buildPartnerHealthMemKey(viewerId, partnerId, date)) ?? null;
+}
+
+export async function preloadPartnerHealthCache(
+  viewerId: string | null | undefined,
+  partnerId: string | null | undefined,
+  date: string,
+): Promise<PartnerHealthData | null> {
+  if (!viewerId) return null;
+  partnerBindingMemory.set(viewerId, partnerId ?? null);
+  if (!partnerId) return null;
+  const cacheKey = `@partner_health_v2_${viewerId}_${partnerId}_${date}`;
+  try {
+    const raw = await AsyncStorage.getItem(cacheKey);
+    if (raw) {
+      const parsed = JSON.parse(raw) as PartnerHealthData;
+      if (parsed && typeof parsed === 'object') {
+        partnerHealthDayMemory.set(buildPartnerHealthMemKey(viewerId, partnerId, date), parsed);
+        return parsed;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+export function clearPartnerHealthMemoryForUser(viewerId: string | null | undefined): void {
+  if (!viewerId) return;
+  partnerBindingMemory.delete(viewerId);
+  const prefix = `${viewerId}::`;
+  for (const k of [...partnerHealthDayMemory.keys()]) {
+    if (k.startsWith(prefix)) partnerHealthDayMemory.delete(k);
+  }
+}
+
 export function useHealthCloud(
   user: HealthCloudUser | null | undefined,
   getDateStr: () => string,
   authEpoch: number = 0
 ): HealthCloudApi {
-  const [partnerData, setPartnerData] = useState<PartnerHealthData>({
-    waterAmount: 0,
-    mealsStatus: EMPTY_MEALS,
-  });
-  const [partnerId, setPartnerId] = useState<string | null>(null);
+  const initialViewerId = user?.id ?? null;
+  const initialPartnerId = initialViewerId ? partnerBindingMemory.get(initialViewerId) ?? null : null;
+  const initialPartnerData =
+    initialViewerId && initialPartnerId
+      ? getCachedPartnerHealthSync(initialViewerId, initialPartnerId, getDateStr())
+      : null;
+
+  const [partnerData, setPartnerData] = useState<PartnerHealthData>(() =>
+    initialPartnerData ?? {
+      waterAmount: 0,
+      mealsStatus: EMPTY_MEALS,
+    },
+  );
+  const [partnerId, setPartnerId] = useState<string | null>(() => initialPartnerId);
 
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 🛡️ T6-B 第二轮复审 14-01（BLOCKER）：pending 改为「按 ownerId + recordDate 隔离」的多槽容器。
@@ -829,7 +889,7 @@ export function useHealthCloud(
   }, [user]);
 
   /**
-   * ⚡ 核心修复：拉取伴侣的今日记录 (Cache-First 离线秒开架构 + 按 viewerId 隔离防切号误删)
+   * ⚡ 核心修复：拉取伴侣的今日记录 (Cache-First 离线秒开架构 + 严格按 viewerId fail-closed 隔离)
    */
   const fetchPartnerRecord = useCallback(async (
     pId: string | null | undefined,
@@ -838,7 +898,6 @@ export function useHealthCloud(
     const viewerId = userRef.current?.id ?? null;
     if (!pId || !viewerId) return null;
     const cacheKey = `@partner_health_v2_${viewerId}_${pId}_${date}`;
-    const legacyCacheKey = `@partner_health_${pId}_${date}`;
 
     const gen = authGenerationRef.current;
     const epoch = authEpochRef.current;
@@ -847,13 +906,20 @@ export function useHealthCloud(
       epoch !== authEpochRef.current ||
       userRef.current?.id !== viewerId;
 
-    // 1. 离线缓存优先加载（第 0 帧秒开，断网绝不显示 0）
+    // 1. 离线缓存优先加载（严格仅读当前 viewerId 的 V2 键，绝不回退无主旧键防止跨账号泄漏）
     try {
-      const cachedStr =
-        (await AsyncStorage.getItem(cacheKey)) ?? (await AsyncStorage.getItem(legacyCacheKey));
-      if (cachedStr && !isStale()) {
+      const memHit = partnerHealthDayMemory.get(buildPartnerHealthMemKey(viewerId, pId, date));
+      if (memHit && !isStale()) {
         claimStateOwner();
-        setPartnerData(JSON.parse(cachedStr) as PartnerHealthData);
+        setPartnerData(memHit);
+      } else {
+        const cachedStr = await AsyncStorage.getItem(cacheKey);
+        if (cachedStr && !isStale()) {
+          const parsed = JSON.parse(cachedStr) as PartnerHealthData;
+          partnerHealthDayMemory.set(buildPartnerHealthMemKey(viewerId, pId, date), parsed);
+          claimStateOwner();
+          setPartnerData(parsed);
+        }
       }
     } catch {}
 
@@ -884,6 +950,7 @@ export function useHealthCloud(
           waterAmount: row.water_amount || 0,
           mealsStatus: row.meals_status || EMPTY_MEALS,
         };
+        partnerHealthDayMemory.set(buildPartnerHealthMemKey(viewerId, pId, date), newData);
         claimStateOwner();
         setPartnerData(newData);
         AsyncStorage.setItem(cacheKey, JSON.stringify(newData)).catch(() => {});
@@ -1001,6 +1068,40 @@ export function useHealthCloud(
     }
   }, []);
 
+  /**
+   * 🔔 搭子绑定关系全生命周期实时感知（未绑定 -> 已绑定、已绑定 -> 解绑/换绑 全部毫秒级推送）
+   */
+  const subscribePartnerBinding = useCallback((
+    onPartnerChanged: (nextPartnerId: string | null) => void
+  ): (() => void) => {
+    const expectedUserId = userRef.current?.id ?? null;
+    if (!expectedUserId || !convexClient) return () => {};
+
+    const epoch = authEpochRef.current;
+    try {
+      const watch = convexClient.watchQuery(api.users.getMe, {});
+      let lastSeen: string | null | undefined = undefined;
+      const unsub = watch.onUpdate(() => {
+        if (epoch !== authEpochRef.current || userRef.current?.id !== expectedUserId) return;
+        let me: ReturnType<typeof watch.localQueryResult>;
+        try {
+          me = watch.localQueryResult();
+        } catch {
+          return;
+        }
+        if (me === undefined || !me || me.id !== expectedUserId) return;
+        const nextPid = me.partnerId ?? null;
+        if (lastSeen === nextPid && partnerIdRef.current === nextPid) return;
+        lastSeen = nextPid;
+        partnerBindingMemory.set(expectedUserId, nextPid);
+        onPartnerChanged(nextPid);
+      });
+      return unsub;
+    } catch {
+      return () => {};
+    }
+  }, []);
+
   /** ⚡ 伴侣健康数据实时推送订阅（Convex watchQuery，严格按 viewerId 防切号串写/误删） */
   const subscribePartner = useCallback((
     pId: string | null | undefined,
@@ -1036,10 +1137,12 @@ export function useHealthCloud(
             waterAmount: res.record.waterMl || 0,
             mealsStatus: fromConvexMeals(res.record.meals),
           };
+          partnerHealthDayMemory.set(buildPartnerHealthMemKey(expectedUserId, pId, date), newData);
           claimStateOwnerRef.current?.();
           setPartnerData(newData);
           AsyncStorage.setItem(cacheKey, JSON.stringify(newData)).catch(() => {});
         } else if (!res.authorized || !res.record) {
+          partnerHealthDayMemory.delete(buildPartnerHealthMemKey(expectedUserId, pId, date));
           claimStateOwnerRef.current?.();
           setPartnerData({ waterAmount: 0, mealsStatus: EMPTY_MEALS });
           AsyncStorage.removeItem(cacheKey).catch(() => {});
@@ -1156,6 +1259,7 @@ export function useHealthCloud(
       applyPartnerRecord,
       subscribePartner,
       subscribeAuthorization,
+      subscribePartnerBinding,
       syncToCloud,
       // 🛡️ TASK-P0.3 / B4-L4-R1（L4-03 / I-10）：供 useHealthData 在外层 500ms
       //    防抖排队时立即入队落盘（enqueuePending），到点再 scheduleFlush。
@@ -1168,7 +1272,7 @@ export function useHealthCloud(
   }, [
     partnerData, partnerId, stateOwnerKey, currentOwnerKey, authGeneration, bindPartner, clearPartner,
     fetchMyRecord, fetchPartnerRecord, applyPartnerRecord, subscribePartner, subscribeAuthorization,
-    syncToCloud, enqueuePending, scheduleFlush, flushNow, hasPendingFor,
+    subscribePartnerBinding, syncToCloud, enqueuePending, scheduleFlush, flushNow, hasPendingFor,
   ]);
 }
 // --- END OF FILE src/hooks/health/useHealthCloud.ts ---

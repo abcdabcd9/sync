@@ -164,6 +164,7 @@ export default function InviteFriendsContent({
             {friends.map((friend, index) => (
               <InviteFriendRow
                 key={friend.id}
+                entityId={friend.id}
                 friend={friend.name}
                 initial={friend.initial}
                 avatarUrl={friend.avatarUrl}

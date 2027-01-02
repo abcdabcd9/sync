@@ -31,7 +31,7 @@ const DISCONNECT_GRACE_MS = 4_000;
 const SELF_HEAL_COOLDOWN_MS = 5_000;
 const FORCE_PULL_COOLDOWN_MS = 5_000;
 const RECONNECT_RETRY_MS = 2_000;
-const MAX_EXTRAPOLATE_SEC = 120;
+const MAX_EXTRAPOLATE_SEC = 600;
 const DEVICE_ID_STORAGE_KEY = '@sync_device_id';
 
 function isForbiddenRoomError(err: unknown): boolean {
@@ -77,6 +77,8 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
   const [dataOwnerKey, setDataOwnerKey] = useState<string>(ownerKey);
 
   const lastSeenSeqRef = useRef<number>(-1);
+  const clockOffsetMsRef = useRef<number>(0);
+  const hasClockSampleRef = useRef<boolean>(false);
   const activeRoomIdRef = useRef<string | null>(null);
   const snapshotReaderRef = useRef<(() => void) | null>(null);
   const triggerReconnectRef = useRef<(() => void) | null>(null);
@@ -272,6 +274,17 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
       }
       if (!snap) return;
 
+      // ⏱️ 平滑估算服务端时钟相对本机时钟的偏移（serverNow - Date.now()），消除跨设备时钟漂移
+      if (typeof snap.serverNow === 'number' && Number.isFinite(snap.serverNow)) {
+        const sample = snap.serverNow - Date.now();
+        if (!hasClockSampleRef.current) {
+          clockOffsetMsRef.current = sample;
+          hasClockSampleRef.current = true;
+        } else {
+          clockOffsetMsRef.current = clockOffsetMsRef.current * 0.75 + sample * 0.25;
+        }
+      }
+
       const room = snap.room;
       if (room?.endedAt) {
         isRoomEnded = true;
@@ -325,7 +338,8 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
 
       if (forcePull || (isFirstSnapshot && room.stateSeq > 0) || seqAdvanced) {
         lastSeenSeqRef.current = Math.max(lastSeenSeqRef.current, room.stateSeq);
-        if (!fromOtherDevice && !forcePull) return;
+        // 避免同设备断网重连时的 forcePull 把本机刚推进的新进度倒拉回自己断线前的旧快照
+        if (!fromOtherDevice && !isFirstSnapshot) return;
         if (!room.mediaUrl && (isFirstSnapshot || forcePull)) return;
 
         // ⏱️ 断网重连 / 首次进房拉齐时，用服务端同一时钟外推正在播放的进度，
@@ -344,7 +358,10 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
         const targetTime = shouldExtrapolate
           ? room.positionSec + serverElapsedSec
           : room.positionSec;
-        const effectiveSentAt = shouldExtrapolate ? Date.now() : room.updatedAt;
+        // 转为本机时钟坐标系，使消费端 `Date.now() - sentAt` 严格等于真实服务端飞行延迟而非设备时钟差
+        const effectiveSentAt = shouldExtrapolate
+          ? Date.now()
+          : room.updatedAt - Math.round(clockOffsetMsRef.current);
 
         const rawAction = room.lastAction as PlaybackCommandType;
         // 重连自动拉齐（forcePull）使用 PLAY/PAUSE：同源且误差 ≤2.5s 时零抖动不 seek，
@@ -470,6 +487,13 @@ export function useSyncRoom(roomId: string | null, reconnectSignal: number = 0):
     if (type === 'SYNC_REQUEST') {
       snapshotReaderRef.current?.();
       return;
+    }
+
+    // 断网期间直接丢弃瞬态周期心跳 AUTO_SYNC，防止重连瞬间旧心跳洪峰倒拉对方进度
+    if (type === 'AUTO_SYNC' && typeof convexClient.connectionState === 'function') {
+      try {
+        if (!convexClient.connectionState().isWebSocketConnected) return;
+      } catch {}
     }
 
     convexClient

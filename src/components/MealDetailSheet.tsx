@@ -4,6 +4,7 @@ import { useAppTheme } from '../context/ThemeContext';
 import { useHealthData } from '../hooks/useHealthData';
 import { SPRING, DURATION } from '../constants/motion';
 import { haptic } from '../constants/haptics';
+import { healthColors } from './health/healthDesign';
 
 interface MealDetailSheetProps {
   meal: string | null;
@@ -34,7 +35,8 @@ export default function MealDetailSheet({
   onConfirm,
   onUndo,
 }: MealDetailSheetProps) {
-  const { colors: palette } = useAppTheme();
+  const { isDark } = useAppTheme();
+  const palette = isDark ? healthColors.dark : healthColors.light;
   const { mealGuides } = useHealthData()!; // This sheet is rendered below HealthProvider.
   
   const [isVisible, setIsVisible] = useState(false);
@@ -155,7 +157,15 @@ export default function MealDetailSheet({
   const bullets = lines.slice(1);
 
   return (
-    <Modal visible={modalVisible} transparent animationType="none" onRequestClose={handleClose}>
+    <Modal
+      visible={modalVisible}
+      transparent
+      animationType="none"
+      statusBarTranslucent
+      navigationBarTranslucent
+      supportedOrientations={['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right']}
+      onRequestClose={handleClose}
+    >
       {/* 巧妙修复：直接对带有深色背景的父容器应用 opacity 动画，完美兼容 Native Driver */}
       <Animated.View style={[styles.overlay, { opacity: opacityAnim }]}>
         <Pressable style={StyleSheet.absoluteFill} onPress={handleClose} />
@@ -163,19 +173,19 @@ export default function MealDetailSheet({
         <Animated.View 
           style={[
             styles.card, 
-            { backgroundColor: palette.card, transform: [{ scale: scaleAnim }] }
+            { backgroundColor: palette.cardBg, transform: [{ scale: scaleAnim }] }
           ]} 
         >
           <Pressable onPress={(e) => e.stopPropagation()}>
-            <Text style={[styles.title, { color: palette.textPrimary }]}>{internalMeal} 饮食建议</Text>
+            <Text style={[styles.title, { color: palette.primaryText }]}>{internalMeal} 饮食建议</Text>
             
-            <View style={[styles.guideBox, { backgroundColor: palette.background }]}>
-              <Text style={[styles.rule, { color: palette.primary }]}>{rule}</Text>
+            <View style={[styles.guideBox, { backgroundColor: palette.pageBg }]}>
+              <Text style={[styles.rule, { color: palette.accent }]}>{rule}</Text>
               
               {bullets.length > 0 ? bullets.map((line, index) => (
-                <Text key={index} style={[styles.line, { color: palette.textPrimary }]}>{line}</Text>
+                <Text key={index} style={[styles.line, { color: palette.primaryText }]}>{line}</Text>
               )) : (
-                <Text style={[styles.line, { color: palette.textSecondary, textAlign: 'center' }]}>
+                <Text style={[styles.line, { color: palette.secondaryText, textAlign: 'center' }]}>
                   请前往“我的 - 偏好设置”定制专属食谱
                 </Text>
               )}
@@ -183,10 +193,10 @@ export default function MealDetailSheet({
 
             <TouchableOpacity
               activeOpacity={Platform.OS === 'android' ? 1 : 0.75}
-              style={[styles.actionBtn, { backgroundColor: checked ? palette.background : palette.primary }]}
+              style={[styles.actionBtn, { backgroundColor: checked ? palette.pageBg : palette.accent }]}
               onPress={handleAction}
             >
-              <Text style={[styles.actionText, { color: checked ? palette.primary : '#FFFFFF' }]}>
+              <Text style={[styles.actionText, { color: checked ? palette.accent : '#FFFFFF' }]}>
                 {checked ? '撤销打卡' : '确认打卡'}
               </Text>
             </TouchableOpacity>
@@ -208,6 +218,7 @@ const styles = StyleSheet.create({
   },
   card: { 
     width: '100%', 
+    maxWidth: 400,
     borderRadius: 24, 
     padding: 24, 
     ...Platform.select({

@@ -1722,7 +1722,7 @@ export default function ChatMediaPickerSheet({
           ) : (
             <FlatList
               data={assets}
-              extraData={selectedIds}
+              extraData={{ selectedIds, isDark }}
               key={columns}
               numColumns={columns}
               keyExtractor={(item) => item.id}
@@ -1975,6 +1975,7 @@ export default function ChatMediaPickerSheet({
       supportedOrientations={ALL_MODAL_ORIENTATIONS}
       animationType="none"
       statusBarTranslucent
+      navigationBarTranslucent
       onRequestClose={() => {
         if (previewIndex !== null) {
           closePreview();

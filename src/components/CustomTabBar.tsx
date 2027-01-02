@@ -1,6 +1,7 @@
 // 文件：src/components/CustomTabBar.tsx
 import React, { type ComponentProps, useContext, useEffect, useRef, useState } from 'react';
-import { View, Text, Pressable, StyleSheet, Platform, Keyboard, Animated, useWindowDimensions } from 'react-native';
+import { View, Text, Pressable, StyleSheet, Platform, Keyboard, Animated, DeviceEventEmitter, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { BlurView } from 'expo-blur';
 import { type Tabs, useRouter } from 'expo-router'; // 👈 增加路由 Hook 用于保底跳转
@@ -8,6 +9,8 @@ import { type Tabs, useRouter } from 'expo-router'; // 👈 增加路由 Hook �
 import { useAppTheme } from '../context/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import { useOwnerKey } from '../hooks/useOwnerKey';
+import { getCachedChatListSync } from '../hooks/chat/useChatList';
+import { getAppSettingsSnapshot } from '../hooks/useAppSettings';
 import { haptic } from '../constants/haptics';
 import CinemaHomeDock from './cinema/CinemaHomeDock';
 import { CINEMA_HOME_ROUTE } from './cinema/cinemaHomeDesign';
@@ -48,14 +51,21 @@ export default function CustomTabBar({
   const { ownerKey, isOwnerKeyCurrent } = useOwnerKey();
   const cinemaHomeBlurTarget = useContext(CinemaHomeBlurContext);
   const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const compact = getDeviceLayout(width, height) === 'compact';
   const android = Platform.OS === 'android';
   const iOS = Platform.OS === 'ios';
   const androidPhone = android && compact;
   const iPhone = iOS && compact;
 
-  // 🍎 全局未读消息数量状态
-  const [unread, setUnread] = useState({ ownerKey, count: 0 });
+  // 🍎 全局未读消息数量状态（第 0 帧同步命中冷启动已预热的会话未读总和，零红点晚弹闪烁）
+  const [unread, setUnread] = useState(() => {
+    const cached = getCachedChatListSync(user?.id);
+    const initialSum = cached?.unreadCounts
+      ? Object.values(cached.unreadCounts).reduce((acc, v) => acc + (typeof v === 'number' ? v : 0), 0)
+      : 0;
+    return { ownerKey, count: initialSum };
+  });
 
   const currentRouteName = state.routes[state.index]!.name;
   const isChatTab = currentRouteName === 'chat';
@@ -120,10 +130,13 @@ export default function CustomTabBar({
             ownerKey,
             count: (prev.ownerKey === ownerKey ? prev.count : 0) + fromOthers,
           }));
-          if (!isChatTabRef.current) {
+          if (!isChatTabRef.current && getAppSettingsSnapshot().notifyVibrate !== false) {
             haptic.success();
           }
         }
+      },
+      onMessagesRecalled() {
+        void fetchUnread();
       },
       onSelfReadConversation() {
         void fetchUnread();
@@ -138,10 +151,14 @@ export default function CustomTabBar({
         void fetchUnread();
       },
     });
+    const reconnectSub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      if (active) void fetchUnread();
+    });
 
     return () => {
       active = false;
       unsub();
+      reconnectSub.remove();
     };
   }, [user?.id, ownerKey]);
 
@@ -237,8 +254,14 @@ export default function CustomTabBar({
   });
 
   // eb30ee1 CustomTabBar.js: Android uses an unblurred row inside a themed clipping layer.
+  const fallbackBottom = Math.max(insets.bottom + 8, Platform.OS === 'ios' ? 28 : 20);
   return (
-    <Animated.View style={[styles.dockPositioner, { transform: [{ translateY: slideAnim }] }]}>
+    <Animated.View
+      style={[
+        styles.dockPositioner,
+        { bottom: fallbackBottom, transform: [{ translateY: slideAnim }] },
+      ]}
+    >
       <View style={[styles.shadowLayer, { shadowColor: palette.dockShadow }, android && styles.androidNoShadow]}>
         <View style={[styles.glassClipping, { borderColor: palette.dockBorder, backgroundColor: android ? palette.dockBackground : 'transparent' }]}>
           {iPhone ? (

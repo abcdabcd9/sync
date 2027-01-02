@@ -122,6 +122,49 @@ export const convexClient: ConvexReactClient | null = convexDeploymentUrl
     })
   : null;
 
+interface ReconnectableSyncLike {
+  webSocketManager?: {
+    tryReconnectImmediately?: () => void;
+    closeAndReconnect?: (reason: string) => void;
+  };
+}
+
+let lastForegroundNudgeAt = 0;
+
+/**
+ * 移动端前后台切换快速唤醒 Convex WebSocket：
+ * - 回前台若连接已断开，立即取消退避并尝试重连（零副作用，不打断健康连接）；
+ * - 若后台驻留 ≥ 90s 且连接自称仍在线，主动触发 `closeAndReconnect` + `tryReconnectImmediately`
+ *   刷新可能已被系统/运营商静默掐断的半开 TCP 僵尸连接（本地查询缓存不清空，零白屏、零订阅泄漏）。
+ */
+export function nudgeConvexOnForeground(backgroundDurationMs: number = 0): void {
+  if (!convexClient) return;
+  const now = Date.now();
+  if (now - lastForegroundNudgeAt < 1500) return;
+  lastForegroundNudgeAt = now;
+
+  try {
+    const sync = (convexClient as unknown as { sync?: ReconnectableSyncLike }).sync;
+    const state = convexClient.connectionState();
+    if (!state.isWebSocketConnected) {
+      sync?.webSocketManager?.tryReconnectImmediately?.();
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        try {
+          window.dispatchEvent(new Event('online'));
+        } catch {}
+      }
+      return;
+    }
+
+    if (backgroundDurationMs >= 90_000) {
+      sync?.webSocketManager?.closeAndReconnect?.('ForegroundHalfOpenRefresh');
+      sync?.webSocketManager?.tryReconnectImmediately?.();
+    }
+  } catch {
+    // 唤醒异常绝不影响主流程
+  }
+}
+
 export const convexAuthApi = {
   refreshSession: api.auth.refreshSession,
   signOut: api.auth.signOut,

@@ -325,6 +325,9 @@ export default function CinemaDownloadsScreen() {
                         <Image
                           source={{ uri: item.thumbnailUri }}
                           contentFit="cover"
+                          cachePolicy="memory-disk"
+                          transition={0}
+                          recyclingKey={item.id}
                           style={StyleSheet.absoluteFill}
                         />
                       ) : (

@@ -21,6 +21,7 @@ import { useHealthStorage } from './health/useHealthStorage';
 import { useHealthCloud } from './health/useHealthCloud';
 import { useStreak } from './health/useStreak';
 import {
+  getCachedProfileSync,
   readProfileCache,
   writeProfileCache,
   normalizeProfile,
@@ -129,7 +130,7 @@ export function HealthProvider({ children }: HealthProviderProps) {
   const {
     partnerData, partnerId, authGeneration, setPartnerId, bindPartner, clearPartner,
     fetchMyRecord, fetchPartnerRecord, applyPartnerRecord,
-    subscribePartner, subscribeAuthorization, syncToCloud, flushNow, hasPendingFor,
+    subscribePartner, subscribePartnerBinding, syncToCloud, flushNow, hasPendingFor,
     // 🛡️ TASK-P0.3 / B4-L4-R1（L4-03 / I-10）：外层 500ms 防抖排队时立即入队落盘。
     enqueuePending, scheduleFlush,
   } = cloud;
@@ -162,9 +163,13 @@ export function HealthProvider({ children }: HealthProviderProps) {
   // 每次打开自增，作为「选中实例」唯一标识（同账号连续打开不同餐次 / 重开同一餐次均可区分）
   const selectionSeqRef = useRef(0);
 
-  // 👤 个人资料（Cache-First）：断网时永远保留本地缓存，绝不重置为 null
-  const [profile, setProfile] = useState<ProfileCacheRecord | null>(null);
-  const [profileLoading, setProfileLoading] = useState(true);
+  // 👤 个人资料（Cache-First）：第 0 帧同步命中内存镜像，断网时永远保留本地缓存，绝不重置为 null
+  const [profile, setProfile] = useState<ProfileCacheRecord | null>(() =>
+    getCachedProfileSync(user?.id),
+  );
+  const [profileLoading, setProfileLoading] = useState(() =>
+    Boolean(user?.id && !getCachedProfileSync(user?.id)),
+  );
 
   // 🛡️ 竞态守卫：用户一旦产生任何交互，云端回包就不再允许覆盖本地状态
   const userInteractedRef = useRef(false);
@@ -226,8 +231,9 @@ export function HealthProvider({ children }: HealthProviderProps) {
   const [prevProfileOwner, setPrevProfileOwner] = useState<string>(currentOwnerKey);
   if (prevProfileOwner !== currentOwnerKey) {
     setPrevProfileOwner(currentOwnerKey);
-    setProfile(null);
-    setProfileLoading(!!user?.id);
+    const nextMem = getCachedProfileSync(user?.id);
+    setProfile(nextMem);
+    setProfileLoading(Boolean(user?.id && !nextMem));
     setDateAnomalyNotice(null);
   }
 
@@ -291,6 +297,10 @@ export function HealthProvider({ children }: HealthProviderProps) {
           avatar_url: me.avatarUrl ?? null,
           cover_url: me.coverUrl ?? null,
           bound_partner_id: me.partnerId ?? null,
+          bound_partner_nickname:
+            me.partnerId && cached?.bound_partner_id === me.partnerId
+              ? (cached?.bound_partner_nickname ?? null)
+              : null,
           last_id_modified_at: me.syncIdUpdatedAt
             ? new Date(me.syncIdUpdatedAt).toISOString()
             : null,
@@ -347,18 +357,22 @@ export function HealthProvider({ children }: HealthProviderProps) {
         const pId = me?.partnerId ?? null;
 
         if (pId) {
-          bindPartner(pId);
+          if (pId !== partnerId) {
+            bindPartner(pId);
+          }
           setProfile(prev => {
-            if (!prev) return prev;
+            if (!prev || prev.bound_partner_id === pId) return prev;
             const next = { ...prev, bound_partner_id: pId };
             writeProfileCache(next);
             return next;
           });
         } else {
-          clearPartner(partnerId);
+          if (partnerId) {
+            clearPartner(partnerId);
+          }
           setProfile(prev => {
             if (!prev || !prev.bound_partner_id) return prev;
-            const next = { ...prev, bound_partner_id: null };
+            const next = { ...prev, bound_partner_id: null, bound_partner_nickname: null };
             writeProfileCache(next);
             return next;
           });
@@ -412,83 +426,129 @@ export function HealthProvider({ children }: HealthProviderProps) {
   useEffect(() => { loadAllDataRef.current = loadAllData; });
 
   useEffect(() => {
-    // 仅在 userId 或 authEpoch 真实变化时重载，避免保存推送 Token / 改头像触发重复全量重载与重置交互标记
-    const t = setTimeout(() => { loadAllDataRef.current(); }, 0);
-    return () => clearTimeout(t);
+    // 仅在 userId 或 authEpoch 真实变化时立即同步加载本地数据（零 setTimeout 延迟）
+    void loadAllDataRef.current();
   }, [user?.id, authEpoch]);
 
   // 👤 个人资料独立加载：与健康数据解耦，断网时也能第 0 帧显示缓存
   useEffect(() => {
     loadProfile();
-  }, [loadProfile, user?.id]);
+  }, [loadProfile, user?.id, authEpoch]);
 
-  // 🌐 监听全局断网重连信号：联网恢复瞬间自动把离线饮水/三餐待同步队列补传上云
+  // 🌐 监听全局断网重连信号：先补传离线待发队列，再静默校准服务器时间并刷新本人与搭子当日健康数据
   useEffect(() => {
+    const listenerOrigin = originSnapshot;
     const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
-      void flushNow();
+      void (async () => {
+        await flushNow();
+        if (!isIdentityCurrent(listenerOrigin)) return;
+        const beforeDay = getDateStr();
+        const calibrated = await calibrate().catch(() => false);
+        if (!isIdentityCurrent(listenerOrigin)) return;
+        const curDay = getDateStr();
+        if (calibrated && curDay !== beforeDay) {
+          await loadAllDataRef.current();
+          return;
+        }
+        if (user && convexClient && convexClient.connectionState().isWebSocketConnected) {
+          const hasPending = await hasPendingFor(user.id, curDay).catch(() => false);
+          if (!hasPending && !userInteractedRef.current && isIdentityCurrent(listenerOrigin)) {
+            const myData = await fetchMyRecord(curDay).catch(() => null);
+            if (myData && isIdentityCurrent(listenerOrigin)) {
+              const pendingPrefs = getPendingHealthPlanPrefs(user.id);
+              hydrateFromCloud(
+                {
+                  waterAmount: myData.water_amount,
+                  mealsStatus: myData.meals_status,
+                  maxWater: pendingPrefs?.waterGoalMl ?? myData.max_water,
+                  motto: pendingPrefs?.motto ?? myData.motto,
+                } as HydrateFromCloudData,
+                user.id,
+                getSessionEpoch(),
+              );
+            }
+          }
+          if (partnerId && isIdentityCurrent(listenerOrigin)) {
+            const pData = await fetchPartnerRecord(partnerId, curDay).catch(() => null);
+            if (pData && isIdentityCurrent(listenerOrigin)) {
+              applyPartnerRecord(pData);
+            }
+          }
+        }
+      })();
     });
     return () => sub.remove();
-  }, [flushNow]);
+  }, [
+    flushNow,
+    calibrate,
+    getDateStr,
+    user,
+    partnerId,
+    hasPendingFor,
+    fetchMyRecord,
+    hydrateFromCloud,
+    getSessionEpoch,
+    fetchPartnerRecord,
+    applyPartnerRecord,
+    originSnapshot,
+    isIdentityCurrent,
+  ]);
 
   useEffect(() => {
     // 🛡️ Round 4A / CR4-02：AppState 监听器在**注册时**绑定来源身份。
     //    该 effect 依赖 [user, ...]，身份切换会重建监听器；旧监听器在 remove 前
     //    仍可能收到事件并执行在途 RPC 回调，因此每个异步边界都要用此快照校验。
     const listenerOrigin = originSnapshot;
+    let fgDeferredTimer: ReturnType<typeof setTimeout> | null = null;
+    let fgRafId: number | null = null;
+    const cancelFgDeferred = () => {
+      if (fgRafId !== null) {
+        cancelAnimationFrame(fgRafId);
+        fgRafId = null;
+      }
+      if (fgDeferredTimer) {
+        clearTimeout(fgDeferredTimer);
+        fgDeferredTimer = null;
+      }
+    };
 
     const subscription = AppState.addEventListener('change', nextAppState => {
       if (nextAppState === 'active') {
         // 🛡️ Round 4A / CR4-02：事件到达时先校验来源身份（同步路径）。
         if (!isIdentityCurrent(listenerOrigin)) return;
 
-        // 切回前台先静默补传离线期间的待同步记录
-        void flushNow();
+        // 延后到回前台首屏渲染与转场动画完成后再做健康数据对账，避免与观影解码/界面恢复抢占主线程
+        cancelFgDeferred();
+        fgRafId = requestAnimationFrame(() => {
+          fgRafId = null;
+          fgDeferredTimer = setTimeout(() => {
+            fgDeferredTimer = null;
+            if (AppState.currentState !== 'active' || !isIdentityCurrent(listenerOrigin)) return;
 
-        // App 切回前台时，会顺带执行 loadAllData 里的最新一次对表校准！
-        const currentDayStr = getDateStr();
-        if (lastActiveDate && lastActiveDate !== currentDayStr) {
-          loadAllDataRef.current();
-        } else if (user && convexClient && convexClient.connectionState().isWebSocketConnected) {
-          let timer: ReturnType<typeof setTimeout> | null = null;
-          Promise.race([
-            convexClient.query(api.users.getMe, {}),
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new Error('fg-me-timeout')), 6000);
-            }),
-          ])
-            .then((me) => {
-              if (!isIdentityCurrent(listenerOrigin)) return;
-              if (me && me.id !== listenerOrigin.userId) return;
-              const pId = me?.partnerId ?? null;
-              if (pId) {
-                if (pId !== partnerId) bindPartner(pId);
-                fetchPartnerRecord(pId, getDateStr())
-                  .then((rec) => {
-                    if (!isIdentityCurrent(listenerOrigin)) return;
-                    if (rec) applyPartnerRecord(rec);
-                  })
-                  .catch(() => {});
-              } else if (partnerId) {
-                clearPartner(partnerId);
-                setProfile(prev => {
-                  if (!prev || !prev.bound_partner_id) return prev;
-                  const next = { ...prev, bound_partner_id: null };
-                  writeProfileCache(next);
-                  return next;
-                });
-              }
-            })
-            .catch(() => {})
-            .finally(() => {
-              if (timer) clearTimeout(timer);
-            });
-        }
+            // App 切回前台时仅在跨日时执行全量 loadAllData 校准（常规断网重连由 SYNC_NETWORK_RECONNECTED 统一承接，避免重复惊群）
+            const currentDayStr = getDateStr();
+            if (lastActiveDate && lastActiveDate !== currentDayStr) {
+              loadAllDataRef.current();
+            } else if (partnerId && user && convexClient && convexClient.connectionState().isWebSocketConnected) {
+              fetchPartnerRecord(partnerId, currentDayStr)
+                .then((rec) => {
+                  if (!isIdentityCurrent(listenerOrigin)) return;
+                  if (rec) applyPartnerRecord(rec);
+                })
+                .catch(() => {});
+            }
+          }, 420);
+        });
       } else if (nextAppState === 'background' || nextAppState === 'inactive') {
+        cancelFgDeferred();
         // 🚨 进入后台前，强制提交还在防抖队列里的数据，防止丢失
         flushNow();
       }
     });
-    return () => subscription.remove();
+    return () => {
+      cancelFgDeferred();
+      subscription.remove();
+    };
   }, [
     lastActiveDate, getDateStr, flushNow, user, partnerId,
     bindPartner, clearPartner, fetchPartnerRecord, applyPartnerRecord,
@@ -514,26 +574,51 @@ export function HealthProvider({ children }: HealthProviderProps) {
     return subscribePartner(partnerId, todayStr);
   }, [partnerId, todayStr, authGeneration, authEpoch, subscribePartner]);
 
-  // 🔔 T6.1/FIX-05：授权撤销实时感知。
-  //    对方解绑时 partner_authorizations 的 status 由 accepted 变为 revoked，
-  //    迁移 27 已把该表加入 Realtime 白名单，这里订阅并立即失效本地状态：
-  //      · clearPartner 自增授权代际 → 在途 fetch / 实时回调全部作废
-  //      · 清空 profile 缓存里的 bound_partner_id 指针
-  //    这样「双方都在前台」时也能即时看到搭子卡片消失，无需等切后台再回来。
+  // 🔔 全生命周期实时感知搭子绑定与解绑（即使当前处于未绑定态，对方接受邀请也能毫秒级实时生效！）
   useEffect(() => {
-    if (!partnerId) return;
-    return subscribeAuthorization(partnerId, () => {
-      clearPartner(partnerId);
-      setProfile(prev => {
-        if (!prev || !prev.bound_partner_id) return prev;
-        const next = { ...prev, bound_partner_id: null };
-        writeProfileCache(next);
-        return next;
-      });
+    if (!user?.id) return;
+    const listenerOrigin = originSnapshot;
+    return subscribePartnerBinding((nextPartnerId) => {
+      if (!isIdentityCurrent(listenerOrigin)) return;
+      if (nextPartnerId) {
+        if (nextPartnerId !== partnerId) {
+          bindPartner(nextPartnerId);
+          setProfile((prev) => {
+            if (!prev || prev.bound_partner_id === nextPartnerId) return prev;
+            const next = { ...prev, bound_partner_id: nextPartnerId };
+            writeProfileCache(next);
+            return next;
+          });
+          fetchPartnerRecord(nextPartnerId, getDateStr())
+            .then((rec) => {
+              if (!isIdentityCurrent(listenerOrigin)) return;
+              if (rec) applyPartnerRecord(rec);
+            })
+            .catch(() => {});
+        }
+      } else if (partnerId) {
+        clearPartner(partnerId);
+        setProfile((prev) => {
+          if (!prev || !prev.bound_partner_id) return prev;
+          const next = { ...prev, bound_partner_id: null, bound_partner_nickname: null };
+          writeProfileCache(next);
+          return next;
+        });
+      }
     });
-    // 🛡️ TASK-P0.3 / B3-05：authEpoch 纳入依赖，同账号新会话必须重建授权订阅，
-    //    避免旧会话订阅的复验结果清空新会话的搭子状态。
-  }, [partnerId, authEpoch, subscribeAuthorization, clearPartner]);
+  }, [
+    user?.id,
+    partnerId,
+    authEpoch,
+    subscribePartnerBinding,
+    bindPartner,
+    clearPartner,
+    fetchPartnerRecord,
+    applyPartnerRecord,
+    getDateStr,
+    originSnapshot,
+    isIdentityCurrent,
+  ]);
 
   // 🎯 饮水写入：本地 state 立即更新（零延迟，数字不跳动）+ 云端 500ms 防抖同步
   //

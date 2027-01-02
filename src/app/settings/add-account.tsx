@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -9,10 +10,12 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { useAppTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
+import { useAccountSwitcher } from '../../hooks/useAccountSwitcher';
 import { haptic } from '../../constants/haptics';
 import SettingsPage, { Group, GroupTitle } from '../../components/settings/SettingsPage';
 import { useSharedTypography } from '../../components/ui/sharedTypography';
@@ -29,37 +32,21 @@ export default function AddAccountScreen() {
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
   const router = useRouter();
-  const { signIn, signUp } = useAuth()!;
+  const { user, signIn, signUp } = useAuth()!;
+  const { accounts } = useAccountSwitcher();
   const params = useLocalSearchParams<{ hintName?: string; hintEmailMasked?: string }>();
 
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   const isRegister = mode === 'register';
+  const atAccountCap = !params.hintName && accounts.length >= 5;
 
-  const handleSubmit = async () => {
-    const cleanEmail = email.trim();
-    if (!cleanEmail.includes('@')) {
-      haptic.error();
-      setErrorMsg('请输入有效的邮箱地址');
-      return;
-    }
-    if (!password) {
-      haptic.error();
-      setErrorMsg('请输入密码');
-      return;
-    }
-    if (isRegister) {
-      if ([...password].length < 8 || !/[a-zA-Z]/.test(password) || !/\d/.test(password)) {
-        haptic.error();
-        setErrorMsg('密码需至少 8 位且包含字母与数字');
-        return;
-      }
-    }
-
+  const executeAuth = async (cleanEmail: string) => {
     setErrorMsg('');
     setLoading(true);
     try {
@@ -82,10 +69,50 @@ export default function AddAccountScreen() {
     }
   };
 
+  const handleSubmit = async () => {
+    const cleanEmail = email.trim();
+    if (!cleanEmail.includes('@')) {
+      haptic.error();
+      setErrorMsg('请输入有效的邮箱地址');
+      return;
+    }
+    if (!params.hintName && user?.email && cleanEmail.toLowerCase() === user.email.trim().toLowerCase()) {
+      haptic.warning();
+      setErrorMsg('该邮箱已是当前正在使用的账号，无需重复添加');
+      return;
+    }
+    if (!password) {
+      haptic.error();
+      setErrorMsg('请输入密码');
+      return;
+    }
+    if (isRegister) {
+      if ([...password].length < 8 || !/[a-zA-Z]/.test(password) || !/\d/.test(password)) {
+        haptic.error();
+        setErrorMsg('密码需至少 8 位且包含字母与数字');
+        return;
+      }
+    }
+
+    if (atAccountCap) {
+      Alert.alert(
+        '本机账号数已达上限',
+        '本机最多保留 5 个免密切换账号。继续添加将自动移除最久未使用的非当前账号，确定继续吗？',
+        [
+          { text: '取消', style: 'cancel' },
+          { text: '继续添加', onPress: () => void executeAuth(cleanEmail) },
+        ],
+      );
+      return;
+    }
+
+    await executeAuth(cleanEmail);
+  };
+
   return (
     <KeyboardAvoidingView
       style={{ flex: 1 }}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <SettingsPage
         title={params.hintName ? `验证「${params.hintName}」` : isRegister ? '注册新账号' : '添加本机账号'}
@@ -134,14 +161,33 @@ export default function AddAccountScreen() {
                 setPassword(v);
                 if (errorMsg) setErrorMsg('');
               }}
-              secureTextEntry
+              secureTextEntry={!showPassword}
               returnKeyType="done"
               onSubmitEditing={() => {
                 if (!loading) void handleSubmit();
               }}
             />
+            <Pressable
+              onPress={() => setShowPassword((v) => !v)}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel={showPassword ? '隐藏密码' : '显示密码'}
+              style={styles.eyeBtn}
+            >
+              <Ionicons
+                name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+                size={20}
+                color={palette.mutedText}
+              />
+            </Pressable>
           </View>
         </Group>
+
+        {atAccountCap ? (
+          <Text style={[profileType.caption, font('400'), styles.capHint, { color: palette.secondaryText }]}>
+            提示：本机已保存 5 个账号，继续添加将自动移除最久未使用的非当前账号。
+          </Text>
+        ) : null}
 
         {errorMsg ? (
           <Text style={[styles.errorText, font('400'), { color: palette.danger }]}>{errorMsg}</Text>
@@ -215,6 +261,16 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 16,
     height: '100%',
+  },
+  eyeBtn: {
+    paddingHorizontal: 4,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  capHint: {
+    marginTop: 10,
+    paddingHorizontal: 4,
+    lineHeight: 18,
   },
   errorText: {
     marginTop: 10,

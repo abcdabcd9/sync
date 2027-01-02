@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useQuery } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
@@ -20,11 +20,37 @@ export default function PrivacySettingsScreen() {
   const { isDark } = useAppTheme();
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
-  const { user } = useAuth()!;
+  const { user, isConvexAuthenticated } = useAuth()!;
   const { settings, updateSetting } = useAppSettings();
-  const liveMe = useQuery(api.users.getMe, user ? {} : 'skip');
+  const liveMe = useQuery(api.users.getMe, user && isConvexAuthenticated ? {} : 'skip');
   const profileOverlay = useOutboxProfileOverlay(user?.id);
   const [visModalVisible, setVisModalVisible] = useState(false);
+
+  // 将云端多端变更静默回写本地设置（仅在未被本地离线队列覆盖时），保证后续离线打开与多端一致
+  useEffect(() => {
+    if (!liveMe) return;
+    if (
+      profileOverlay?.allowFriendRequest === undefined &&
+      liveMe.allowFriendRequest !== undefined &&
+      liveMe.allowFriendRequest !== settings.allowFriendRequest
+    ) {
+      updateSetting('allowFriendRequest', liveMe.allowFriendRequest);
+    }
+    if (
+      profileOverlay?.allowSearch === undefined &&
+      liveMe.allowSearch !== undefined &&
+      liveMe.allowSearch !== settings.allowSearch
+    ) {
+      updateSetting('allowSearch', liveMe.allowSearch);
+    }
+  }, [
+    liveMe,
+    profileOverlay?.allowFriendRequest,
+    profileOverlay?.allowSearch,
+    settings.allowFriendRequest,
+    settings.allowSearch,
+    updateSetting,
+  ]);
 
   // 本地优先：离线队列有待同步变更时严格覆盖云端旧值，联网自动回放零闪回
   const allowFriendRequestVal =

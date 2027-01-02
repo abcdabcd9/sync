@@ -30,10 +30,10 @@ export default function DownloadSettingsScreen() {
           onValueChange={(v) => updateSetting('autoDownloadVideo', v)}
         />
         <SwitchRow
-          title="文件"
-          desc="收到文件消息时自动下载到本地"
-          value={settings.autoDownloadFile}
-          onValueChange={(v) => updateSetting('autoDownloadFile', v)}
+          title="文件（敬请期待）"
+          desc="文件消息传输功能即将上线，目前暂不可用"
+          value={false}
+          disabled
           isLast
         />
       </Group>

@@ -1,10 +1,12 @@
 // --- START OF FILE src/context/ThemeContext.tsx ---
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, type ReactNode } from 'react';
-import { useColorScheme } from 'react-native';
+import { Appearance, Platform, useColorScheme } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { NavigationBar } from 'expo-navigation-bar';
 
 import { getPalette } from '../constants/colors';
 import { SIZES, TYPOGRAPHY } from '../constants/theme';
+import { useAppSettings } from '../hooks/useAppSettings';
 import type { ThemeColors, ThemeContextValue, ThemeMode } from '../types/settings';
 
 /**
@@ -51,6 +53,8 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
 
   // 原生系统配色（仅在 themeMode === 'system' 时被采用）
   const systemScheme = useColorScheme();
+  const { settings } = useAppSettings();
+  const fontScale = settings.careMode ? 1.18 : 1;
 
   // 1️⃣ 启动时读取持久化的模式
   useEffect(() => {
@@ -91,9 +95,40 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
     return systemScheme === 'dark';
   }, [themeMode, systemScheme]);
 
-  // 4️⃣ 整合调色板：colors.js 提供色值，theme.js 提供尺寸与排版
+  // 3.5️⃣ 同步原生系统外观（iOS UIUserInterfaceStyle / Android AppCompatDelegate & 底部导航栏按钮）：
+  //      解决系统深色模式下应用内切浅色时，Android 厂商强制深色反色或 iOS 原生玻璃/弹窗仍停留在暗色导致文字和头像丢失。
+  useEffect(() => {
+    if (!isThemeLoaded) return;
+    try {
+      if (typeof Appearance?.setColorScheme === 'function') {
+        Appearance.setColorScheme(themeMode === 'system' ? 'unspecified' : themeMode);
+      }
+    } catch {}
+  }, [themeMode, isThemeLoaded]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !isThemeLoaded) return;
+    try {
+      if (typeof NavigationBar?.setStyle === 'function') {
+        // expo-navigation-bar 语义：'light' = 浅色图标（配深色底），'dark' = 深色图标（配浅色底）
+        NavigationBar.setStyle(isDark ? 'light' : 'dark');
+      }
+    } catch {}
+  }, [isDark, isThemeLoaded]);
+
+  // 4️⃣ 整合调色板：colors.js 提供色值，theme.js 提供尺寸与排版（关怀模式按 fontScale 联动缩放）
   const colors = useMemo<ThemeColors>(() => {
     const palette = getPalette(isDark);
+    const typography =
+      fontScale === 1
+        ? TYPOGRAPHY
+        : {
+            ...TYPOGRAPHY,
+            largeTitle: {
+              ...TYPOGRAPHY.largeTitle,
+              fontSize: Math.round(TYPOGRAPHY.largeTitle.fontSize * fontScale),
+            },
+          };
     return {
       ...palette,
       // 语义别名，方便新代码使用
@@ -102,9 +137,9 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
       radiusCard: SIZES.radiusCard,
       radiusList: SIZES.radiusList,
       padding: SIZES.padding,
-      typography: TYPOGRAPHY,
+      typography,
     };
-  }, [isDark]);
+  }, [isDark, fontScale]);
 
   const value = useMemo<ThemeContextValue>(() => ({
     themeMode,
@@ -112,7 +147,8 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
     isDark,
     colors,
     isThemeLoaded,
-  }), [themeMode, setThemeMode, isDark, colors, isThemeLoaded]);
+    fontScale,
+  }), [themeMode, setThemeMode, isDark, colors, isThemeLoaded, fontScale]);
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }

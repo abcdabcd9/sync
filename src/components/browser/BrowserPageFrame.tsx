@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo, type ReactNode } from 'react';
 import { StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
 import { haptic } from '../../constants/haptics';
 import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
@@ -59,6 +60,7 @@ export default function BrowserPageFrame({
 
   return (
     <View style={[styles.root, { backgroundColor: colors.canvas }]}>
+      <StatusBar style={dark ? 'light' : 'dark'} />
       <View style={styles.root}>
         <View style={styles.body}>
           <View style={[styles.column, { maxWidth: geometry.columnWidth, width: width - 2 * geometry.contentInset }]}>

@@ -69,6 +69,7 @@ export type KnownMessageSubtype =
   | 'SYNC_PARTNER_INVITE'
   | 'SYNC_PARTNER_ACCEPTED'
   | 'SYNC_PARTNER_REJECTED'
+  | 'SYNC_PARTNER_CANCELLED'
   | 'SYNC_PARTNER_UNBOUND'
   | 'SYNC_PARTNER_EXPIRED'
   | 'SYNC_SYSTEM'
@@ -104,6 +105,18 @@ export type MessageRow = MessagesRow;
  *   - `timestamp` 是 `new Date(created_at).getTime()` 的**毫秒数字**
  *   - 字段名改为 camelCase
  */
+/** 被引用消息的精简快照（随消息一起持久化并跨端同步） */
+export interface ChatReplyQuote {
+  msgId: string;
+  senderName: string;
+  type: string;
+  preview: string;
+  /** 局部选词引用时，选中片段前方的语境文字（淡入过渡展示） */
+  contextBefore?: string;
+  /** 局部选词引用时，选中片段后方的语境文字（淡出过渡展示） */
+  contextAfter?: string;
+}
+
 export interface ChatMessage {
   id: string;
   type: MessageType;
@@ -112,6 +125,7 @@ export interface ChatMessage {
   mediaUrl: string | null;
   thumbnailUrl: string | null;
   duration: number;
+  replyTo?: ChatReplyQuote | null;
   isMe: boolean;
   /** 毫秒时间戳（`new Date(created_at).getTime()`） */
   timestamp: number;

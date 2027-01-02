@@ -10,12 +10,15 @@
 //
 // 该 symbol 是「02 · 普通模式播放器」页面唯一可读的邀请控件，作为权威视觉基准。
 
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { DeviceEventEmitter, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { glassControlColors, glassControlMetrics, glassControlType, typeStyle } from './glassControls';
 import { useSharedTypography } from './sharedTypography';
+import { useLocalAvatarUri } from '../../services/avatarDiskCache';
 
 type InviteFriendRowProps = {
+  entityId?: string;
   friend: string;
   initial: string;
   avatarUrl?: string | null;
@@ -30,6 +33,7 @@ type InviteFriendRowProps = {
 };
 
 export default function InviteFriendRow({
+  entityId,
   friend,
   initial,
   avatarUrl,
@@ -49,6 +53,17 @@ export default function InviteFriendRow({
   const action = glassControlMetrics.inviteAction;
   const divider = glassControlMetrics.inviteDivider;
   const blocked = disabled || invited;
+  const { uri: resolvedAvatarUri, markBroken } = useLocalAvatarUri(entityId ?? null, avatarUrl ?? null, 'avatar');
+  const [failedUri, setFailedUri] = useState<string | null>(null);
+
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      setFailedUri(null);
+    });
+    return () => sub.remove();
+  }, []);
+
+  const showImage = Boolean(resolvedAvatarUri && failedUri !== resolvedAvatarUri);
 
   return (
     <View style={[styles.row, { height: compact ? 68 : height, backgroundColor: compact ? 'transparent' : palette.surface }]}>
@@ -63,29 +78,32 @@ export default function InviteFriendRow({
           },
         ]}
       >
-        {avatarUrl ? (
+        {/* 始终保留底层首字母兜底，图片加载失败或离线时不出现空白圆 */}
+        <Text
+          numberOfLines={1}
+          style={[
+            typeStyle(glassControlType.avatarInitial),
+            type('500'),
+            styles.avatarInitial,
+            { color: palette.avatarText },
+          ]}
+        >
+          {initial}
+        </Text>
+        {showImage && resolvedAvatarUri ? (
           <Image
-            source={{ uri: avatarUrl }}
+            source={{ uri: resolvedAvatarUri }}
             style={StyleSheet.absoluteFill}
             contentFit="cover"
             cachePolicy="memory-disk"
             transition={0}
+            recyclingKey={entityId || friend}
+            onError={() => {
+              markBroken(resolvedAvatarUri);
+              setFailedUri(resolvedAvatarUri);
+            }}
           />
-        ) : (
-          // §8.3：首字母头像用 flex 居中 + 关闭 Android 字体额外内边距，
-          // 不再用 marginLeft 视觉补偿，保证真机/占位头像字符都真正居中。
-          <Text
-            numberOfLines={1}
-            style={[
-              typeStyle(glassControlType.avatarInitial),
-              type('500'),
-              styles.avatarInitial,
-              { color: palette.avatarText },
-            ]}
-          >
-            {initial}
-          </Text>
-        )}
+        ) : null}
       </View>
 
       <View style={styles.labels}>

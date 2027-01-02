@@ -1,6 +1,10 @@
 // --- START OF FILE src/hooks/useAccountSwitcher.ts ---
 import { useCallback, useEffect, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { convexDeploymentUrl } from '../services/convex';
+import { revokeAndRemoveAccountSession } from '../services/accountSessionVault';
+import { pauseSecondaryWatcher } from '../services/multiAccountWatcher';
+import { clearRemotePushBoundForUser } from './usePushNotifications';
 
 /**
  * 🔀 本地多账号档案（Account Switcher）
@@ -175,11 +179,23 @@ async function readAll(): Promise<KnownAccount[]> {
 
 async function writeAll(list: KnownAccount[]): Promise<void> {
   const normalized = normalize(list);
+  const keptIds = new Set(normalized.map((a) => a.id));
+  const evictedIds = list
+    .map((a) => a?.id)
+    .filter((id): id is string => typeof id === 'string' && id.length > 0 && !keptIds.has(id));
+
   notifyAccountListeners(normalized);
   try {
     await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
   } catch (e) {
     console.warn('⚠️ 保存本地账号档案失败:', (e as { message?: string } | null | undefined)?.message ?? e);
+  }
+
+  // LRU 淘汰超出 5 个上限的最久未用账号时，同步清理其后台监听、推送绑定与保险箱凭证，杜绝孤儿会话继续收推送
+  for (const evictedId of evictedIds) {
+    pauseSecondaryWatcher(evictedId);
+    clearRemotePushBoundForUser(evictedId);
+    void revokeAndRemoveAccountSession(evictedId, convexDeploymentUrl).catch(() => {});
   }
 }
 

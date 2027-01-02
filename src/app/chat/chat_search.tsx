@@ -177,14 +177,21 @@ export default function ChatSearchScreen() {
     }
   }, [keyword, currentUserId, targetId, ownerKey, isOwnerKeyCurrent]);
 
-  const handleOpenChat = useCallback(() => {
-    if (!targetId) return;
-    haptic.light();
-    router.push({
-      pathname: '/chat_room',
-      params: { targetId, targetName: targetName || '好友' },
-    });
-  }, [router, targetId, targetName]);
+  const handleOpenChat = useCallback(
+    (msgId?: string) => {
+      if (!targetId) return;
+      haptic.light();
+      router.push({
+        pathname: '/chat_room',
+        params: {
+          targetId,
+          targetName: targetName || '好友',
+          ...(msgId ? { jumpMsgId: msgId } : {}),
+        },
+      });
+    },
+    [router, targetId, targetName],
+  );
 
   return (
     <ChatSubPageFrame dark={isDark} title="查找聊天记录">
@@ -241,7 +248,7 @@ export default function ChatSearchScreen() {
           results.map((m, index) => (
             <Pressable
               key={m.id}
-              onPress={handleOpenChat}
+              onPress={() => handleOpenChat(m.id)}
               accessibilityRole="button"
               accessibilityLabel={`查看消息：${m.text}`}
               style={({ pressed }) => [

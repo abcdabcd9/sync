@@ -1,17 +1,19 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  Image,
+  DeviceEventEmitter,
   ScrollView,
   StyleSheet,
   Text,
   View,
   useWindowDimensions,
 } from 'react-native';
+import { Image } from 'expo-image';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import SemanticIcon from '../ui/SemanticIcon';
 import SpringGlassPressable from '../ui/SpringGlassPressable';
 import { getDeviceLayout } from '../ui/adaptiveLayout';
 import { useSharedTypography } from '../ui/sharedTypography';
+import { useLocalAvatarUri } from '../../services/avatarDiskCache';
 import {
   getSyncHomeGeometry,
   syncHomeColors,
@@ -21,8 +23,10 @@ import {
 export interface SyncHomeViewProps {
   dark: boolean;
   subtitle: string;
+  selfId?: string | null;
   selfAvatarUrl: string | null;
   selfInitial: string;
+  partnerId?: string | null;
   partnerBound: boolean;
   partnerName: string | null;
   partnerAvatarUrl: string | null;
@@ -54,8 +58,10 @@ interface QuickEntrySpec {
 export default function SyncHomeView({
   dark,
   subtitle,
+  selfId,
   selfAvatarUrl,
   selfInitial,
+  partnerId,
   partnerBound,
   partnerName,
   partnerAvatarUrl,
@@ -119,6 +125,31 @@ export default function SyncHomeView({
 
   const partnerTitle = partnerBound && partnerName ? partnerName : '我的搭子';
   const partnerSubtitle = partnerBound ? '查看聊天与互动' : '绑定你的专属搭子';
+  const { uri: resolvedSelfAvatarUri, markBroken: markSelfAvatarBroken } = useLocalAvatarUri(
+    selfId ?? null,
+    selfAvatarUrl,
+    'avatar',
+  );
+  const { uri: resolvedPartnerAvatarUri, markBroken: markPartnerAvatarBroken } = useLocalAvatarUri(
+    partnerBound ? (partnerId ?? null) : null,
+    partnerBound ? partnerAvatarUrl : null,
+    'avatar',
+  );
+  const [failedSelfAvatar, setFailedSelfAvatar] = useState<string | null>(null);
+  const [failedPartnerAvatar, setFailedPartnerAvatar] = useState<string | null>(null);
+
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('SYNC_NETWORK_RECONNECTED', () => {
+      setFailedSelfAvatar(null);
+      setFailedPartnerAvatar(null);
+    });
+    return () => sub.remove();
+  }, []);
+
+  const showSelfAvatar = Boolean(resolvedSelfAvatarUri && failedSelfAvatar !== resolvedSelfAvatarUri);
+  const showPartnerAvatar = Boolean(
+    partnerBound && resolvedPartnerAvatarUri && failedPartnerAvatar !== resolvedPartnerAvatarUri,
+  );
 
   const partnerCard = (
     <SpringGlassPressable
@@ -132,12 +163,24 @@ export default function SyncHomeView({
       <View style={styles.partnerTopRow}>
         <View style={styles.avatarPair}>
           <View style={[styles.avatarCircle, { backgroundColor: palette.avatarMe }]}>
-            {selfAvatarUrl ? (
-              <Image source={{ uri: selfAvatarUrl }} style={StyleSheet.absoluteFill} />
-            ) : selfInitial ? (
+            {selfInitial ? (
               <Text style={[styles.avatarInitial, font('500'), { color: palette.avatarText }]}>
                 {selfInitial}
               </Text>
+            ) : null}
+            {showSelfAvatar && resolvedSelfAvatarUri ? (
+              <Image
+                source={{ uri: resolvedSelfAvatarUri }}
+                style={[StyleSheet.absoluteFill, { width: '100%', height: '100%' }]}
+                contentFit="cover"
+                cachePolicy="memory-disk"
+                transition={0}
+                recyclingKey={selfId ? `home-self-${selfId}` : 'home-self'}
+                onError={() => {
+                  markSelfAvatarBroken(resolvedSelfAvatarUri);
+                  setFailedSelfAvatar(resolvedSelfAvatarUri);
+                }}
+              />
             ) : null}
           </View>
           <View
@@ -147,12 +190,24 @@ export default function SyncHomeView({
               { backgroundColor: palette.avatarPartner, borderColor: palette.cardBg },
             ]}
           >
-            {partnerBound && partnerAvatarUrl ? (
-              <Image source={{ uri: partnerAvatarUrl }} style={StyleSheet.absoluteFill} />
-            ) : partnerBound && partnerInitial ? (
+            {partnerBound && partnerInitial ? (
               <Text style={[styles.avatarInitial, font('500'), { color: palette.avatarText }]}>
                 {partnerInitial}
               </Text>
+            ) : null}
+            {showPartnerAvatar && resolvedPartnerAvatarUri ? (
+              <Image
+                source={{ uri: resolvedPartnerAvatarUri }}
+                style={[StyleSheet.absoluteFill, { width: '100%', height: '100%' }]}
+                contentFit="cover"
+                cachePolicy="memory-disk"
+                transition={0}
+                recyclingKey={partnerId ? `home-partner-${partnerId}` : 'home-partner'}
+                onError={() => {
+                  markPartnerAvatarBroken(resolvedPartnerAvatarUri);
+                  setFailedPartnerAvatar(resolvedPartnerAvatarUri);
+                }}
+              />
             ) : null}
           </View>
         </View>

@@ -17,6 +17,7 @@ import * as Clipboard from 'expo-clipboard';
 import { useAppTheme } from '../../context/ThemeContext';
 import { useHealthData } from '../../hooks/useHealthData';
 import { useHealthV2Store } from '../../hooks/health/useHealthV2Store';
+import { getHealthPrefsSync, setHealthPrefsSync } from '../../hooks/health/useHealthPrefsStore';
 import { useAuth } from '../../hooks/useAuth';
 import { useQuery } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
@@ -70,8 +71,8 @@ const DEFAULT_HEALTH_PREFS: HealthPrefsState = {
     medication: false,
   },
   sharingPerms: {
-    water: true,
-    diet: true,
+    water: false,
+    diet: false,
     activity: false,
     sleep: false,
     body: false,
@@ -108,20 +109,38 @@ export default function HealthSettingsScreen() {
   const { isDark } = useAppTheme();
   const palette = isDark ? profileColors.dark : profileColors.light;
   const font = useSharedTypography();
-  const { user } = useAuth()!;
+  const { user, isConvexAuthenticated } = useAuth()!;
   const { waterAmount, maxWater, updateMaxWater, motto, updateMotto, mealsStatus, mealGuides, updateMealGuide, streakDays, resetToday, partnerId } =
     useHealthData()!;
   const { data: v2Data, updateData: updateV2 } = useHealthV2Store(user?.id);
   const cloudAuth = useQuery(
     api.health.getMyAuthorization,
-    user && partnerId ? { granteeId: partnerId as Id<'users'> } : 'skip',
+    user && isConvexAuthenticated && partnerId ? { granteeId: partnerId as Id<'users'> } : 'skip',
   );
   const authOverlay = useOutboxPartnerAuthOverlay(user?.id, partnerId);
 
   const prefsKey = `@health_v2_prefs_${user?.id || 'guest'}`;
-  const [prefsState, setPrefsState] = useState<{ key: string; data: HealthPrefsState }>({
-    key: prefsKey,
-    data: DEFAULT_HEALTH_PREFS,
+  const [prefsState, setPrefsState] = useState<{ key: string; data: HealthPrefsState }>(() => {
+    const preloaded = getHealthPrefsSync(user?.id);
+    return {
+      key: prefsKey,
+      data: {
+        ...DEFAULT_HEALTH_PREFS,
+        ...(preloaded as unknown as Partial<HealthPrefsState>),
+        summaryItems: {
+          ...DEFAULT_HEALTH_PREFS.summaryItems,
+          ...((preloaded.summaryItems as Record<string, boolean> | undefined) || {}),
+        },
+        reminders: {
+          ...DEFAULT_HEALTH_PREFS.reminders,
+          ...((preloaded.reminders as Record<string, boolean> | undefined) || {}),
+        },
+        sharingPerms: {
+          ...DEFAULT_HEALTH_PREFS.sharingPerms,
+          ...(preloaded.sharingPerms || {}),
+        },
+      },
+    };
   });
   const prefs = prefsState.key === prefsKey ? prefsState.data : DEFAULT_HEALTH_PREFS;
   const setPrefs = React.useCallback(
@@ -129,10 +148,13 @@ export default function HealthSettingsScreen() {
       setPrefsState((prev) => {
         const base = prev.key === prefsKey ? prev.data : DEFAULT_HEALTH_PREFS;
         const next = typeof updater === 'function' ? updater(base) : updater;
+        if (user?.id) {
+          setHealthPrefsSync(user.id, next as unknown as Record<string, unknown>);
+        }
         return { key: prefsKey, data: next };
       });
     },
-    [prefsKey],
+    [prefsKey, user],
   );
   const [activeSubModal, setActiveSubModal] = useState<HealthSubModal>(null);
 

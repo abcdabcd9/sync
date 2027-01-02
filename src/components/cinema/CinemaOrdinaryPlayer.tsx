@@ -10,10 +10,10 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-import { Image } from 'expo-image';
 import { VideoView, type VideoPlayer, type VideoThumbnail } from 'expo-video';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import ChatAvatar from '../chat/ChatAvatar';
 import EpisodeChip from '../ui/EpisodeChip';
 import GlassSurface from '../ui/GlassSurface';
 import SemanticIcon from '../ui/SemanticIcon';
@@ -53,6 +53,8 @@ export interface CinemaOrdinaryPlayerProps {
   connectionLabel: string;
   onlineLabel: string;
   connected: boolean;
+  /** 三态连接指示灯颜色（online=绿 / reconnecting=橙红 / waiting=灰） */
+  statusTone?: 'online' | 'reconnecting' | 'waiting';
   roomMembers: CinemaRoomMember[];
   episodes: { id: string; label: string }[];
   currentEpisodeIndex: number;
@@ -123,6 +125,7 @@ export default function CinemaOrdinaryPlayer({
   connectionLabel,
   onlineLabel,
   connected,
+  statusTone,
   roomMembers,
   episodes,
   currentEpisodeIndex,
@@ -519,9 +522,8 @@ export default function CinemaOrdinaryPlayer({
     </View>
   );
 
-  // ── 4. 双人观影房间状态卡（R3-05：真实成员头像 + 降级占位） ──
+  // ── 4. 双人观影房间状态卡（R3-05：真实成员头像走永久磁盘缓存 + 降级占位） ──
   const renderMemberAvatar = (member: CinemaRoomMember, index: number) => {
-    const initial = member.name.trim().slice(0, 1).toUpperCase();
     const bgColor = index === 0 ? palette.roomAvatarS : palette.roomAvatarA;
     const isUnknownRemote = !member.isSelf && !member.avatarUrl && member.name === '房间成员';
     return (
@@ -536,12 +538,18 @@ export default function CinemaOrdinaryPlayer({
           },
         ]}
       >
-        {member.avatarUrl ? (
-          <Image source={{ uri: member.avatarUrl }} style={StyleSheet.absoluteFill} />
-        ) : isUnknownRemote ? (
+        {isUnknownRemote ? (
           <SemanticIcon name="person" size={18} color="#ffffff" />
         ) : (
-          <Text style={[styles.roomAvatarText, type('600')]}>{initial || 'S'}</Text>
+          <ChatAvatar
+            seed={member.id || member.name}
+            cacheEntityId={member.id && member.id !== 'remote' ? member.id : null}
+            name={member.name || 'S'}
+            avatarUrl={member.avatarUrl}
+            size={36}
+            radius={18}
+            dark={isDark}
+          />
         )}
       </View>
     );
@@ -602,7 +610,14 @@ export default function CinemaOrdinaryPlayer({
           <View
             style={[
               styles.statusDot,
-              { backgroundColor: connected ? palette.statusOnline : palette.secondaryText },
+              {
+                backgroundColor:
+                  (statusTone ?? (connected ? 'online' : 'waiting')) === 'online'
+                    ? palette.statusOnline
+                    : statusTone === 'reconnecting'
+                      ? '#ff9500'
+                      : palette.secondaryText,
+              },
             ]}
           />
           <Text style={[typeStyle(glassControlType.roomMeta), type('400'), { color: palette.secondaryText }]}>

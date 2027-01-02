@@ -1,5 +1,6 @@
 // --- START OF FILE src/hooks/chat/useChatList.ts ---
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { DeviceEventEmitter } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -16,7 +17,7 @@ import {
 } from '../../services/agoraChat';
 import { useOutboxAllFriendMetaOverlay } from '../../services/offlineOutbox';
 import { useOwnerKey } from '../useOwnerKey';
-import type { MessageRow } from '../../types/chat';
+import type { MessageRow, MessageSubtype, MessageType } from '../../types/chat';
 
 const chatListCacheKey = (userId: string): string => `@chatList_${userId}`;
 const friendsListCacheKey = (userId: string): string => `@friends_list_${userId}`;
@@ -87,8 +88,142 @@ export interface FriendProfile {
   nickname?: string | null;
   sync_id?: string | null;
   avatar_url?: string | null;
+  bio?: string | null;
+  cover_url?: string | null;
   remark?: string | null;
   is_starred?: boolean;
+  isMuted?: boolean;
+  isBlocked?: boolean;
+  hideMyMoments?: boolean;
+  hideTheirMoments?: boolean;
+}
+
+// ⚡ 模块级同步内存镜像（按 userId 隔离）：冷启动 Splash 期间由 prefetchChatList 预热，
+//    保证聊天列表 / 联系人 / 详情页 / 聊天设置 / 聊天室第 0 帧零网络、零骨架屏秒开。
+const chatListMemoryStore = new Map<string, ChatListCachePayload>();
+const friendsListMemoryStore = new Map<string, FriendProfile[]>();
+
+export function getCachedChatListSync(userId: string | null | undefined): ChatListCachePayload | null {
+  if (!userId) return null;
+  return chatListMemoryStore.get(userId) ?? null;
+}
+
+export function getCachedFriendsListSync(userId: string | null | undefined): FriendProfile[] | null {
+  if (!userId) return null;
+  return friendsListMemoryStore.get(userId) ?? chatListMemoryStore.get(userId)?.friends ?? null;
+}
+
+export function getCachedFriendSync(
+  userId: string | null | undefined,
+  friendId: string | null | undefined,
+): FriendProfile | null {
+  if (!userId || !friendId) return null;
+  const list = getCachedFriendsListSync(userId);
+  if (!list) return null;
+  return list.find((f) => String(f.id) === String(friendId)) ?? null;
+}
+
+export function patchCachedFriendSync(
+  userId: string | null | undefined,
+  friendId: string | null | undefined,
+  patch: Partial<FriendProfile>,
+): void {
+  if (!userId || !friendId) return;
+  const list = getCachedFriendsListSync(userId);
+  if (!list) return;
+  let changed = false;
+  const next = list.map((f) => {
+    if (String(f.id) !== String(friendId)) return f;
+    changed = true;
+    return { ...f, ...patch };
+  });
+  if (!changed) return;
+  friendsListMemoryStore.set(userId, next);
+  const prevChat = chatListMemoryStore.get(userId);
+  if (prevChat) {
+    chatListMemoryStore.set(userId, { ...prevChat, friends: next });
+  }
+  void writeFriendsListCache(userId, next);
+}
+
+export function removeCachedFriendSync(
+  userId: string | null | undefined,
+  friendId: string | null | undefined,
+): void {
+  if (!userId || !friendId) return;
+  const prevFriends = friendsListMemoryStore.get(userId);
+  if (prevFriends) {
+    const filtered = prevFriends.filter((f) => String(f.id) !== String(friendId));
+    friendsListMemoryStore.set(userId, filtered);
+    void writeFriendsListCache(userId, filtered);
+  }
+  const prevChat = chatListMemoryStore.get(userId);
+  if (prevChat) {
+    const nextFriends = Array.isArray(prevChat.friends)
+      ? prevChat.friends.filter((f) => String(f.id) !== String(friendId))
+      : [];
+    const nextFriendsMap = { ...(prevChat.friendsMap ?? {}) };
+    delete nextFriendsMap[friendId];
+    const nextLatest = { ...(prevChat.latestMessages ?? {}) };
+    delete nextLatest[friendId];
+    const nextTimes = { ...(prevChat.lastMsgTimes ?? {}) };
+    delete nextTimes[friendId];
+    const nextUnread = { ...(prevChat.unreadCounts ?? {}) };
+    delete nextUnread[friendId];
+    const nextChat: ChatListCachePayload = {
+      ...prevChat,
+      friends: nextFriends,
+      friendsMap: nextFriendsMap,
+      latestMessages: nextLatest,
+      lastMsgTimes: nextTimes,
+      unreadCounts: nextUnread,
+      cachedAt: Date.now(),
+    };
+    chatListMemoryStore.set(userId, nextChat);
+    void writeChatListCache(userId, nextChat);
+  } else {
+    void readChatListCache(userId).then((disk) => {
+      if (!disk) return;
+      const nextFriends = Array.isArray(disk.friends)
+        ? disk.friends.filter((f) => String(f.id) !== String(friendId))
+        : [];
+      const nextFriendsMap = { ...(disk.friendsMap ?? {}) };
+      delete nextFriendsMap[friendId];
+      const nextLatest = { ...(disk.latestMessages ?? {}) };
+      delete nextLatest[friendId];
+      const nextTimes = { ...(disk.lastMsgTimes ?? {}) };
+      delete nextTimes[friendId];
+      const nextUnread = { ...(disk.unreadCounts ?? {}) };
+      delete nextUnread[friendId];
+      const nextChat: ChatListCachePayload = {
+        ...disk,
+        friends: nextFriends,
+        friendsMap: nextFriendsMap,
+        latestMessages: nextLatest,
+        lastMsgTimes: nextTimes,
+        unreadCounts: nextUnread,
+        cachedAt: Date.now(),
+      };
+      chatListMemoryStore.set(userId, nextChat);
+      void writeChatListCache(userId, nextChat);
+    });
+  }
+}
+
+export async function prefetchChatList(userId: string | null | undefined): Promise<void> {
+  if (!userId) return;
+  const [cached, cachedFriends] = await Promise.all([
+    readChatListCache(userId),
+    readFriendsListCache(userId),
+  ]);
+  if (cached) {
+    chatListMemoryStore.set(userId, cached);
+  }
+  if (cachedFriends) {
+    friendsListMemoryStore.set(userId, cachedFriends);
+  } else if (cached?.friends) {
+    friendsListMemoryStore.set(userId, cached.friends);
+  }
 }
 
 export interface FriendRelation {
@@ -129,31 +264,47 @@ export interface ChatListApi {
 
 export const formatPreview = (msg: MessageRow | null | undefined): string => {
   if (!msg) return '点击进入会话...';
-  if (msg.type === 'image') return '[图片]';
-  if (msg.type === 'video') return '[视频]';
-  if (msg.type === 'audio') return '[语音]';
-  if (msg.type === 'location') return '[位置]';
-  if (msg.type === 'cinema_invite') return '[邀请同步观影]';
-  if (msg.subtype === 'SYNC_CINEMA_ENDED') return '[本次同步放映已结束]';
-  if (msg.subtype === 'SYNC_PARTNER_INVITE') return '[健康搭子邀请]';
-  if (msg.subtype === 'SYNC_PARTNER_ACCEPTED') return '你们已成为健康搭子！';
-  if (msg.subtype === 'SYNC_PARTNER_REJECTED') return '已拒绝健康搭子邀请';
-  if (msg.subtype === 'SYNC_PARTNER_UNBOUND') return '已解除健康守护伴侣关系';
-  if (msg.subtype === 'SYNC_SYSTEM') return msg.text || '暂无新消息';
-  return msg.text || '暂无新消息';
+  return formatAgoraPreview({
+    id: String(msg.id ?? ''),
+    type: (msg.type || 'text') as MessageType,
+    subtype: (msg.subtype ?? null) as MessageSubtype,
+    text: msg.text ?? null,
+    isMe: false,
+    timestamp: Date.now(),
+  });
 };
+
+export function clearChatListMemoryForUser(userId: string | null | undefined): void {
+  if (!userId) return;
+  chatListMemoryStore.delete(userId);
+  friendsListMemoryStore.delete(userId);
+}
 
 /**
  * 会话列表数据层（Convex 好友关系 + Agora Chat 实时会话摘要与未读数）
  */
 export function useChatList(user: ChatListUser | null | undefined): ChatListApi {
-  const [friends, setFriends] = useState<FriendProfile[]>([]);
-  const [requests, setRequests] = useState<FriendRequestWithProfile[]>([]);
-  const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
-  const [friendsMap, setFriendsMap] = useState<Record<string, FriendRelation>>({});
-  const [latestMessages, setLatestMessages] = useState<Record<string, string>>({});
-  const [lastMsgTimes, setLastMsgTimes] = useState<Record<string, number>>({});
-  const [loading, setLoading] = useState(true);
+  const initialUid = user?.id ?? null;
+  const initialChatMem = initialUid ? chatListMemoryStore.get(initialUid) : undefined;
+  const initialFriendsMem = initialUid
+    ? (friendsListMemoryStore.get(initialUid) ?? initialChatMem?.friends ?? null)
+    : null;
+
+  const [friends, setFriends] = useState<FriendProfile[]>(() => initialFriendsMem ?? []);
+  const [requests, setRequests] = useState<FriendRequestWithProfile[]>(() => initialChatMem?.requests ?? []);
+  const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>(
+    () => initialChatMem?.unreadCounts ?? {},
+  );
+  const [friendsMap, setFriendsMap] = useState<Record<string, FriendRelation>>(
+    () => initialChatMem?.friendsMap ?? {},
+  );
+  const [latestMessages, setLatestMessages] = useState<Record<string, string>>(
+    () => initialChatMem?.latestMessages ?? {},
+  );
+  const [lastMsgTimes, setLastMsgTimes] = useState<Record<string, number>>(
+    () => initialChatMem?.lastMsgTimes ?? {},
+  );
+  const [loading, setLoading] = useState(() => Boolean(initialUid && !initialChatMem && !initialFriendsMem));
 
   const { ownerKey, isOwnerKeyCurrent } = useOwnerKey();
   const [dataOwnerKey, setDataOwnerKey] = useState<string>(ownerKey);
@@ -161,21 +312,34 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
   // 维护 agoraUserId -> convexUserId 反查表，便于 Agora 实时回调精准定位会话
   const agoraToConvexRef = useRef<Map<string, string>>(new Map());
   // 仅在首次挂载 / 切号时读一次本地缓存，避免后续实时刷新被旧缓存回弹覆盖（杜绝删好友后鬼影闪现）
-  const cacheHydratedOwnerRef = useRef<string | null>(null);
+  const cacheHydratedOwnerRef = useRef<string | null>(
+    initialChatMem || initialFriendsMem ? ownerKey : null,
+  );
+  const latestMessagesRef = useRef(latestMessages);
+  const lastMsgTimesRef = useRef(lastMsgTimes);
+  const unreadCountsRef = useRef(unreadCounts);
+  useEffect(() => {
+    latestMessagesRef.current = latestMessages;
+    lastMsgTimesRef.current = lastMsgTimes;
+    unreadCountsRef.current = unreadCounts;
+  }, [latestMessages, lastMsgTimes, unreadCounts]);
 
   const prevOwnerKeyRef = useRef<string>(ownerKey);
   useEffect(() => {
     if (prevOwnerKeyRef.current === ownerKey) return;
     prevOwnerKeyRef.current = ownerKey;
-    cacheHydratedOwnerRef.current = null;
     agoraToConvexRef.current.clear();
-    setFriends([]);
-    setRequests([]);
-    setUnreadCounts({});
-    setFriendsMap({});
-    setLatestMessages({});
-    setLastMsgTimes({});
-    setLoading(Boolean(user?.id));
+    const uid = user?.id ?? null;
+    const memChat = uid ? chatListMemoryStore.get(uid) : undefined;
+    const memFriends = uid ? (friendsListMemoryStore.get(uid) ?? memChat?.friends ?? null) : null;
+    cacheHydratedOwnerRef.current = memChat || memFriends ? ownerKey : null;
+    setFriends(memFriends ?? []);
+    setRequests(memChat?.requests ?? []);
+    setUnreadCounts(memChat?.unreadCounts ?? {});
+    setFriendsMap(memChat?.friendsMap ?? {});
+    setLatestMessages(memChat?.latestMessages ?? {});
+    setLastMsgTimes(memChat?.lastMsgTimes ?? {});
+    setLoading(Boolean(uid && !memChat && !memFriends));
     setDataOwnerKey(ownerKey);
   }, [ownerKey, user?.id]);
 
@@ -189,12 +353,16 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
     const ownerKeySnapshot = ownerKey;
     const isStale = (): boolean => !isOwnerKeyCurrent(ownerKeySnapshot);
 
-    // 1️⃣ 仅首屏 / 切号后读一次本地缓存秒开，实时更新阶段不再用旧缓存回写状态
+    // 1️⃣ 仅首屏 / 切号后并行读一次本地缓存秒开，实时更新阶段不再用旧缓存回写状态
     if (!skipCacheHydration && cacheHydratedOwnerRef.current !== ownerKeySnapshot) {
       cacheHydratedOwnerRef.current = ownerKeySnapshot;
-      const cached = await readChatListCache(currentUserId);
+      const [cached, cachedFriends] = await Promise.all([
+        readChatListCache(currentUserId),
+        readFriendsListCache(currentUserId),
+      ]);
       if (isStale()) return;
       if (cached) {
+        chatListMemoryStore.set(currentUserId, cached);
         if (Array.isArray(cached.friends)) setFriends(cached.friends);
         if (cached.friendsMap && typeof cached.friendsMap === 'object') setFriendsMap(cached.friendsMap);
         if (Array.isArray(cached.requests)) setRequests(cached.requests);
@@ -203,10 +371,8 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
         if (cached.unreadCounts && typeof cached.unreadCounts === 'object') setUnreadCounts(cached.unreadCounts);
         setLoading(false);
       }
-
-      const cachedFriends = await readFriendsListCache(currentUserId);
-      if (isStale()) return;
       if (cachedFriends) {
+        friendsListMemoryStore.set(currentUserId, cachedFriends);
         setFriends(cachedFriends);
         setLoading(false);
       }
@@ -242,8 +408,14 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
           nickname: f.nickname,
           sync_id: f.syncId,
           avatar_url: f.avatarUrl,
+          bio: f.bio ?? null,
+          cover_url: f.coverUrl ?? null,
           remark: f.remark ?? null,
           is_starred: Boolean(f.isStarred),
+          isMuted: Boolean(f.isMuted),
+          isBlocked: Boolean(f.isBlocked),
+          hideMyMoments: Boolean(f.hideMyMoments),
+          hideTheirMoments: Boolean(f.hideTheirMoments),
         });
         fMap[f.id] = {
           user_id: currentUserId,
@@ -272,6 +444,12 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
         },
       }));
 
+      // 若 Agora 摘要请求超时或刚建连返回空对象，严禁抹除已缓存的预览/时间/未读数
+      const hasAnySummary = Object.keys(agoraSummaries).length > 0;
+      const prevLatest = latestMessagesRef.current;
+      const prevTimes = lastMsgTimesRef.current;
+      const prevUnread = unreadCountsRef.current;
+
       const latestMap: Record<string, string> = {};
       const timeMap: Record<string, number> = {};
       const nextUnread: Record<string, number> = {};
@@ -283,6 +461,10 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
           if (summary.preview) latestMap[f.id] = summary.preview;
           if (summary.lastTimestamp > 0) timeMap[f.id] = summary.lastTimestamp;
           if (summary.unreadCount > 0) nextUnread[f.id] = summary.unreadCount;
+        } else if (!hasAnySummary) {
+          if (prevLatest[f.id]) latestMap[f.id] = prevLatest[f.id]!;
+          if (prevTimes[f.id]) timeMap[f.id] = prevTimes[f.id]!;
+          if (prevUnread[f.id]) nextUnread[f.id] = prevUnread[f.id]!;
         }
       }
 
@@ -294,7 +476,7 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
       setLastMsgTimes(timeMap);
       setUnreadCounts(nextUnread);
 
-      writeChatListCache(currentUserId, {
+      const cachePayload: ChatListCachePayload = {
         friends: nextFriends,
         friendsMap: fMap,
         requests: nextRequests,
@@ -302,7 +484,10 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
         lastMsgTimes: timeMap,
         unreadCounts: nextUnread,
         cachedAt: Date.now(),
-      });
+      };
+      chatListMemoryStore.set(currentUserId, cachePayload);
+      friendsListMemoryStore.set(currentUserId, nextFriends);
+      writeChatListCache(currentUserId, cachePayload);
       writeFriendsListCache(currentUserId, nextFriends);
     } catch (e) {
       console.warn('离线状态，继续使用本地缓存会话列表', (e as { message?: unknown } | null)?.message ?? e);
@@ -325,10 +510,19 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
     void ensureAgoraChatConnected(uid);
 
     const patchChatListCache = (mutator: (prev: ChatListCachePayload) => ChatListCachePayload) => {
+      const baseMem = chatListMemoryStore.get(uid);
+      if (baseMem) {
+        const nextPayload = { ...mutator(baseMem), cachedAt: Date.now() };
+        chatListMemoryStore.set(uid, nextPayload);
+        void writeChatListCache(uid, nextPayload);
+        return;
+      }
       void readChatListCache(uid).then((prev) => {
         if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
         const base: ChatListCachePayload = prev ?? {};
-        void writeChatListCache(uid, { ...mutator(base), cachedAt: Date.now() });
+        const nextPayload = { ...mutator(base), cachedAt: Date.now() };
+        chatListMemoryStore.set(uid, nextPayload);
+        void writeChatListCache(uid, nextPayload);
       });
     };
 
@@ -424,26 +618,70 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
     });
   }, [user?.id, ownerKey, isOwnerKeyCurrent, fetchAll]);
 
-  // 订阅 Convex 好友关系 + 好友申请实时变更（watchQuery 零轮询，删除/通过/收到申请毫秒级同步）
+  // 订阅 Convex 好友关系 + 好友申请实时变更（250ms 防抖 + 在途合并，彻底消除冷启动与重连瞬间的 3~4 轮并发惊群）
   useEffect(() => {
     if (!user?.id || !convexClient) return undefined;
     const ownerKeySnapshot = ownerKey;
     const watchFriends = convexClient.watchQuery(api.friends.listFriends, {});
     const watchRequests = convexClient.watchQuery(api.friends.listPendingRequests, {});
-    const onLiveChange = () => {
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let inFlight = false;
+    let queuedAgain = false;
+
+    const triggerCoalescedRefresh = () => {
       if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
-      void fetchAll(true);
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        if (!isOwnerKeyCurrent(ownerKeySnapshot)) return;
+        if (inFlight) {
+          queuedAgain = true;
+          return;
+        }
+        inFlight = true;
+        void fetchAll(true).finally(() => {
+          inFlight = false;
+          if (queuedAgain && isOwnerKeyCurrent(ownerKeySnapshot)) {
+            queuedAgain = false;
+            triggerCoalescedRefresh();
+          }
+        });
+      }, 250);
     };
-    const unsubFriends = watchFriends.onUpdate(onLiveChange);
-    const unsubRequests = watchRequests.onUpdate(onLiveChange);
+
+    const unsubFriends = watchFriends.onUpdate(triggerCoalescedRefresh);
+    const unsubRequests = watchRequests.onUpdate(triggerCoalescedRefresh);
+    const reconnectSub = DeviceEventEmitter.addListener(
+      'SYNC_NETWORK_RECONNECTED',
+      triggerCoalescedRefresh,
+    );
     return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
       unsubFriends();
       unsubRequests();
+      reconnectSub.remove();
     };
   }, [user?.id, ownerKey, isOwnerKeyCurrent, fetchAll]);
 
-  // 叠加离线队列中的好友元信息修改（备注/免打扰/星标/拉黑），保证离线改完原地立刻生效且联网零闪回
+  // 叠加离线队列中的好友元信息修改（同时覆盖 friendsMap 与 friends[]，保证所有下游零延迟生效且联网零闪回）
   const pendingMetaOverlay = useOutboxAllFriendMetaOverlay(user?.id);
+  const effectiveFriends = (() => {
+    const keys = Object.keys(pendingMetaOverlay);
+    if (keys.length === 0) return friends;
+    return friends.map((f) => {
+      const ov = pendingMetaOverlay[f.id];
+      if (!ov) return f;
+      return {
+        ...f,
+        ...(ov.remark !== undefined ? { remark: ov.remark } : {}),
+        ...(ov.isStarred !== undefined ? { is_starred: ov.isStarred } : {}),
+        ...(ov.isMuted !== undefined ? { isMuted: ov.isMuted } : {}),
+        ...(ov.isBlocked !== undefined ? { isBlocked: ov.isBlocked } : {}),
+        ...(ov.hideMyMoments !== undefined ? { hideMyMoments: ov.hideMyMoments } : {}),
+        ...(ov.hideTheirMoments !== undefined ? { hideTheirMoments: ov.hideTheirMoments } : {}),
+      };
+    });
+  })();
   const effectiveFriendsMap = (() => {
     const keys = Object.keys(pendingMetaOverlay);
     if (keys.length === 0) return friendsMap;
@@ -462,7 +700,7 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
     return merged;
   })();
 
-  const conversations = [...friends].sort((a, b) => {
+  const conversations = [...effectiveFriends].sort((a, b) => {
     const timeA = lastMsgTimes[a.id] || 0;
     const timeB = lastMsgTimes[b.id] || 0;
     return timeB - timeA;
@@ -478,7 +716,7 @@ export function useChatList(user: ChatListUser | null | undefined): ChatListApi 
   );
 
   return {
-    friends,
+    friends: effectiveFriends,
     requests,
     unreadCounts,
     friendsMap: effectiveFriendsMap,

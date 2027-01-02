@@ -14,7 +14,7 @@ import { getAppSettingsSnapshot } from './useAppSettings';
 import { useAuth } from './useAuth';
 import { getActiveChatConvexPeerId } from '../services/agoraChat';
 import { isPeerMutedSnapshot } from './chat/useChatPrefs';
-import { showInAppNotification } from '../services/inAppNotificationBus';
+import { setPendingNotificationNav, showInAppNotification } from '../services/inAppNotificationBus';
 import { readKnownAccounts } from './useAccountSwitcher';
 
 const PUSH_BOUND_STORAGE_KEY = '@sync_remote_push_bound_v1';
@@ -117,7 +117,16 @@ Notifications.setNotificationHandler({
     const s = getAppSettingsSnapshot();
     const data = (notification?.request?.content?.data ?? {}) as PushNotificationData;
     const isCall = data?.type === 'call';
+    const isHealth = data?.type === 'health';
     if (!isCall && s.notifyMessage === false) {
+      return {
+        shouldShowBanner: false,
+        shouldShowList: false,
+        shouldPlaySound: false,
+        shouldSetBadge: false,
+      };
+    }
+    if (isHealth && s.notifyPartner === false) {
       return {
         shouldShowBanner: false,
         shouldShowList: false,
@@ -280,16 +289,19 @@ export function usePushNotifications(): void {
 
     const navigateFromData = (data: PushNotificationData | null | undefined) => {
       if (!data) return;
-      // 点击发给本机其他账号的系统推送（即使当前处于登出态）：自动等待 WS 恢复并免密切到对应接收账号，清理旧栈后直达目标会话
+      // 点击发给本机其他账号的系统推送（即使当前处于登出态）：登记待跳转目标并免密切号，待 RootNavigation 遮罩撤除后原子直达，彻底消除 60ms 覆盖竞态
       if (data.recipientId && data.recipientId !== userId) {
+        setPendingNotificationNav({
+          recipientId: data.recipientId,
+          type: data.type,
+          targetId: data.targetId,
+          targetName: data.targetName,
+          roomId: data.roomId,
+        });
         void switchAccount(data.recipientId, { waitForOnlineMs: 4000 }).then((res) => {
           if (!mountedRef.current) return;
-          if (res.ok) {
-            if (router.canDismiss()) router.dismissAll();
-            setTimeout(() => {
-              if (mountedRef.current) pushRouteFromData(data);
-            }, 60);
-          } else {
+          if (!res.ok) {
+            setPendingNotificationNav(null);
             router.push('/settings/accounts');
           }
         });
@@ -321,6 +333,10 @@ export function usePushNotifications(): void {
             ),
           ]);
           if (!cancelled) {
+            // 若本机 Push Token 发生轮换，必须清空旧绑定集合以触发所有副号重新上报新 Token
+            if (activeDevicePushToken && activeDevicePushToken !== token) {
+              remotePushBoundUserIds.clear();
+            }
             activeDevicePushToken = token;
             remotePushBoundUserIds.add(targetUid);
             persistRemotePushBindings();
@@ -373,6 +389,7 @@ export function usePushNotifications(): void {
 
       const s = getAppSettingsSnapshot();
       if (s.notifyMessage === false) return;
+      if (data?.type === 'health' && s.notifyPartner === false) return;
 
       const isForCurrentAccount = !data?.recipientId || data.recipientId === userId;
       if (isForCurrentAccount && data?.type === 'chat' && data?.targetId) {
