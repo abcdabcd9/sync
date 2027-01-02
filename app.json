@@ -2,7 +2,7 @@
   "expo": {
     "name": "Sync",
     "slug": "my-app",
-    "version": "2.1.0",
+    "version": "2.2.0",
     "orientation": "default",
     "userInterfaceStyle": "automatic",
     "icon": "./assets/icon-white.png",
